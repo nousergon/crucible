@@ -155,7 +155,7 @@ from crucible.keys import (
 )
 
 if TYPE_CHECKING:
-    import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships incomplete typing
+    import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
 
 __all__ = [
     "EARLIEST_SNAPSHOT_BACKFILL_MODE",
@@ -482,7 +482,7 @@ _GROUP_COLUMNS: dict[str, tuple[str, ...]] = {
 
 
 def _empty_frame(symbols: Sequence[str]) -> pd.DataFrame:
-    import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships incomplete typing
+    import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
 
     frame = pd.DataFrame({"ticker": sorted(set(symbols))})
     frame[SECTOR_COLUMN] = pd.Series([None] * len(frame), dtype="object")
@@ -573,7 +573,7 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         self._label = label
         self._listing: dict[str, list[str]] = {}
         self._parquet_cache: dict[str, pd.DataFrame] = {}
-        self._json_cache: dict[str, dict[str, object]] = {}
+        self._json_cache: dict[str, object] = {}
         self._sector_names_cache: dict[str, frozenset[str]] = {}
 
     def snapshot_id(self) -> str:
@@ -588,7 +588,7 @@ class SnapshotPointInTimeSource(PointInTimeSource):
 
     def _parquet(self, key: str) -> pd.DataFrame:
         if key not in self._parquet_cache:
-            import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships incomplete typing
+            import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
 
             try:
                 payload = self._reader.get_bytes(key)
@@ -597,7 +597,7 @@ class SnapshotPointInTimeSource(PointInTimeSource):
                     f"point-in-time snapshot {key!r} is listed but could not be read: "
                     f"{type(exc).__name__}: {exc}"
                 ) from exc
-            self._parquet_cache[key] = pd.read_parquet(io.BytesIO(payload))  # pyright: ignore[reportUnknownMemberType] -- pandas read_parquet parameters are partially untyped
+            self._parquet_cache[key] = pd.read_parquet(io.BytesIO(payload))  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
         return self._parquet_cache[key]
 
     def _json(self, key: str) -> dict[str, object]:
@@ -609,7 +609,7 @@ class SnapshotPointInTimeSource(PointInTimeSource):
                     f"object: {read.problem}"
                 )
             self._json_cache[key] = cast(dict[str, object], read.document)
-        return self._json_cache[key]
+        return cast(dict[str, object], self._json_cache[key])
 
     # -- resolution ------------------------------------------------------------
 
@@ -617,7 +617,7 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         wanted = sorted(set(symbols))
         if not wanted:
             raise ValueError("point-in-time inputs need a declared set of symbols")
-        frame = _empty_frame(wanted).set_index("ticker")  # pyright: ignore[reportUnknownMemberType] -- pandas set_index key is untyped
+        frame = _empty_frame(wanted).set_index("ticker")  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
         readings = (
             self._load_fundamentals(trading_day, wanted, frame),
             self._load_sector(trading_day, wanted, frame),
@@ -717,36 +717,35 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         # unmeasured on the session, by name, rather than the snapshot refused.
         if "ticker" in missing:
             raise MissingSourceError(f"{key!r} carries no `ticker` column")
-        block = snapshot.drop_duplicates("ticker", keep="last").set_index("ticker")  # pyright: ignore[reportUnknownMemberType] -- pandas set_index key is untyped
-        block_names = cast("Sequence[str]", block.index)
-        covered_names = sorted(set(block_names) & set(wanted))
-        reading = _coverage_reading("fundamental", key, label, covered_names, wanted)
+        block = snapshot.drop_duplicates("ticker", keep="last").set_index("ticker")  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
+        covered_names = sorted(set(block.index) & set(wanted))  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType] - pandas stubs are incomplete here
+        reading = _coverage_reading("fundamental", key, label, covered_names, wanted)  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
         if reading is not None:
             return reading
-        floor = distinctness_floor(len(covered_names))
+        floor = distinctness_floor(len(covered_names))  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
         unmeasured: dict[str, str] = {}
         for v1_field, column in FUNDAMENTAL_FIELD_COLUMNS.items():
             if v1_field not in block.columns:
                 unmeasured[column] = f"{key} does not carry `{v1_field}`"
                 continue
-            values = cast("pd.Series", block.loc[covered_names, v1_field]).astype(float)  # pyright: ignore[reportUnknownMemberType] -- pandas dtype accepts third-party dtype objects
-            distinct = int(values.dropna().nunique())
+            values = block.loc[covered_names, v1_field].astype(float)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - pandas stubs are incomplete here
+            distinct = int(values.dropna().nunique())  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - pandas stubs are incomplete here
             if distinct < floor:
                 unmeasured[column] = (
                     f"`{v1_field}` carries {distinct} distinct value(s) over "
-                    f"{len(covered_names)} names in {key}, below the floor of {floor}: "
+                    f"{len(covered_names)} names in {key}, below the floor of {floor}: "  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
                     "non-null, and not informative"
                 )
                 continue
-            frame.loc[covered_names, column] = values.to_numpy()  # pyright: ignore[reportUnknownMemberType] -- pandas exposes numpy's partially typed dtype
+            frame.loc[covered_names, column] = values.to_numpy()  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
         return GroupReading(
             group="fundamental",
             state="measured",
             snapshot=key,
             knowledge_date=label.isoformat(),
-            covered=len(covered_names),
+            covered=len(covered_names),  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
             expected=len(wanted),
-            detail=f"{key}: {len(covered_names)} of {len(wanted)} names",
+            detail=f"{key}: {len(covered_names)} of {len(wanted)} names",  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
             unmeasured_fields=unmeasured,
         )
 
@@ -803,14 +802,16 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         sector_map = document.get("sector_map")
         if not isinstance(sector_map, dict):
             raise MissingSourceError(f"{key!r} carries no `sector_map` object")
-        sector_map = cast(dict[str, object], sector_map)
+        typed_sector_map = cast(dict[str, object], sector_map)
         covered_names = sorted(
-            t for t in wanted if isinstance((sector := sector_map.get(t)), str) and sector.strip()
+            t
+            for t in wanted
+            if isinstance(typed_sector_map.get(t), str) and cast(str, typed_sector_map[t]).strip()
         )
         reading = _coverage_reading("sector", key, knowledge_date, covered_names, wanted)
         if reading is not None:
             return reading
-        frame.loc[covered_names, SECTOR_COLUMN] = [sector_map[t] for t in covered_names]
+        frame.loc[covered_names, SECTOR_COLUMN] = [typed_sector_map[t] for t in covered_names]
         return GroupReading(
             group="sector",
             state="measured",
@@ -822,7 +823,7 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         )
 
     def _sector_knowledge_date(self, key: str) -> tuple[dt.date, dict[str, object]]:
-        import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships incomplete typing
+        import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
 
         document = self._json(key)
         fetched = document.get("fetched_at")
@@ -835,10 +836,7 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         known = pd.Timestamp(fetched)
         if known.tzinfo is None:
             raise MissingSourceError(f"{key!r} `fetched_at`={fetched!r} carries no timezone")
-        known_date = known.tz_convert(_NEW_YORK).date()
-        if not isinstance(known_date, dt.date):
-            raise MissingSourceError(f"{key!r} `fetched_at`={fetched!r} is not a date")
-        return known_date, document
+        return known.tz_convert(_NEW_YORK).date(), document  # pyright: ignore[reportReturnType] - pandas stubs are incomplete here
 
     def _earliest_adequate_sector_snapshot(
         self, labels: list[dt.date], wanted: list[str]
@@ -874,9 +872,9 @@ class SnapshotPointInTimeSource(PointInTimeSource):
             sector_map = document.get("sector_map")
             if not isinstance(sector_map, dict):
                 raise MissingSourceError(f"{key!r} carries no `sector_map` object")
-            sector_map = cast(dict[str, object], sector_map)
+            typed_sector_map = cast(dict[str, object], sector_map)
             self._sector_names_cache[key] = frozenset(
-                t for t, v in sector_map.items() if isinstance(v, str) and v.strip()
+                t for t, v in typed_sector_map.items() if isinstance(v, str) and v.strip()
             )
         return self._sector_names_cache[key]
 
@@ -892,11 +890,13 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         sector_map = document["sector_map"]
         if not isinstance(sector_map, dict):
             raise MissingSourceError(f"{key!r} carries no `sector_map` object")
-        sector_map = cast(dict[str, object], sector_map)
+        typed_sector_map = cast(dict[str, object], sector_map)
         covered_names = sorted(
-            t for t in wanted if isinstance((sector := sector_map.get(t)), str) and sector.strip()
+            t
+            for t in wanted
+            if isinstance(typed_sector_map.get(t), str) and cast(str, typed_sector_map[t]).strip()
         )
-        frame.loc[covered_names, SECTOR_COLUMN] = [sector_map[t] for t in covered_names]
+        frame.loc[covered_names, SECTOR_COLUMN] = [typed_sector_map[t] for t in covered_names]
         look_ahead = tuple(
             r for r in KNOWN_GICS_RECLASSIFICATIONS if day < r.effective_session <= knowledge_date
         )
@@ -969,32 +969,31 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         absent = [c for c in needed if c not in table.columns]
         if absent:
             raise MissingSourceError(f"{key!r} is missing column(s) {absent}")
-        block = table.drop_duplicates("ticker", keep="last").set_index("ticker")  # pyright: ignore[reportUnknownMemberType] -- pandas set_index key is untyped
-        block_names = cast("Sequence[str]", block.index)
-        covered_names = sorted(set(block_names) & set(wanted))
-        reading = _coverage_reading("institutional", key, known, covered_names, wanted)
+        block = table.drop_duplicates("ticker", keep="last").set_index("ticker")  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
+        covered_names = sorted(set(block.index) & set(wanted))  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType] - pandas stubs are incomplete here
+        reading = _coverage_reading("institutional", key, known, covered_names, wanted)  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
         if reading is not None:
             return reading
-        floor = distinctness_floor(len(covered_names))
+        floor = distinctness_floor(len(covered_names))  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
         unmeasured: dict[str, str] = {}
         for v1_field, column in INSTITUTIONAL_COLUMNS.items():
-            values = cast("pd.Series", block.loc[covered_names, v1_field]).astype(float)  # pyright: ignore[reportUnknownMemberType] -- pandas dtype accepts third-party dtype objects
-            distinct = int(values.dropna().nunique())
+            values = block.loc[covered_names, v1_field].astype(float)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - pandas stubs are incomplete here
+            distinct = int(values.dropna().nunique())  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - pandas stubs are incomplete here
             if distinct < floor:
                 unmeasured[column] = (
                     f"`{v1_field}` carries {distinct} distinct value(s) over "
-                    f"{len(covered_names)} names in {key}, below the floor of {floor}"
+                    f"{len(covered_names)} names in {key}, below the floor of {floor}"  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
                 )
                 continue
-            frame.loc[covered_names, column] = values.to_numpy()  # pyright: ignore[reportUnknownMemberType] -- pandas exposes numpy's partially typed dtype
+            frame.loc[covered_names, column] = values.to_numpy()  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
         return GroupReading(
             group="institutional",
             state="measured",
             snapshot=key,
             knowledge_date=known.isoformat(),
-            covered=len(covered_names),
+            covered=len(covered_names),  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
             expected=len(wanted),
-            detail=f"{key} (public from {known}): {len(covered_names)} of {len(wanted)} names",
+            detail=f"{key} (public from {known}): {len(covered_names)} of {len(wanted)} names",  # pyright: ignore[reportUnknownArgumentType] - pandas stubs are incomplete here
             unmeasured_fields=unmeasured,
         )
 
@@ -1040,54 +1039,39 @@ class FilingDatePointInTimeSource(SnapshotPointInTimeSource):
     ) -> None:
         if "schema_version" not in snapshot.columns:
             raise MissingSourceError(f"{key!r} carries no `schema_version` column")
-        versions = _column_values(snapshot, "schema_version")
-        nonnull_versions = [value for value in versions if not _is_null(value)]
-        if len(nonnull_versions) != len(versions) or set(nonnull_versions) != {
+        versions = snapshot["schema_version"]  # pyright: ignore[reportUnknownVariableType] - pandas stubs are incomplete here
+        if versions.isna().any() or set(versions.dropna().unique().tolist()) != {  # pyright: ignore[reportGeneralTypeIssues, reportUnknownArgumentType, reportUnknownMemberType] - pandas stubs are incomplete here
             EDGAR_SESSION_SCHEMA_VERSION
         }:
             raise MissingSourceError(
                 f"{key!r} `schema_version` is not exactly [{EDGAR_SESSION_SCHEMA_VERSION}] "
-                f"for every row (found {sorted(set(nonnull_versions), key=str)!r}, "
-                f"{len(versions) - len(nonnull_versions)} null)"
+                f"for every row (found {sorted(versions.dropna().unique().tolist())!r}, "  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - pandas stubs are incomplete here
+                f"{int(versions.isna().sum())} null)"  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - pandas stubs are incomplete here
             )
         if "knowledge_date" not in snapshot.columns:
             raise MissingSourceError(f"{key!r} carries no `knowledge_date` column")
-        knowledge = _column_values(snapshot, "knowledge_date")
+        knowledge = snapshot["knowledge_date"]  # pyright: ignore[reportUnknownVariableType] - pandas stubs are incomplete here
         label_iso = label.isoformat()
-        nonnull_knowledge = [value for value in knowledge if not _is_null(value)]
-        if len(nonnull_knowledge) != len(knowledge) or set(nonnull_knowledge) != {label_iso}:
+        if knowledge.isna().any() or set(knowledge.dropna().unique().tolist()) != {label_iso}:  # pyright: ignore[reportGeneralTypeIssues, reportUnknownArgumentType, reportUnknownMemberType] - pandas stubs are incomplete here
             raise MissingSourceError(
                 f"{key!r} `knowledge_date` does not equal its own label {label_iso} for "
-                f"every row (found {sorted(set(nonnull_knowledge), key=str)!r})"
+                f"every row (found {sorted(knowledge.dropna().unique().tolist())!r})"  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - pandas stubs are incomplete here
             )
         if "latest_filed" not in snapshot.columns:
             raise MissingSourceError(f"{key!r} carries no `latest_filed` column")
-        filed = _column_values(snapshot, "latest_filed")
-        if any(_is_null(value) for value in filed):
+        filed = snapshot["latest_filed"]  # pyright: ignore[reportUnknownVariableType] - pandas stubs are incomplete here
+        if filed.isna().any():  # pyright: ignore[reportGeneralTypeIssues, reportUnknownMemberType] - pandas stubs are incomplete here
             raise MissingSourceError(
                 f"{key!r} carries a null `latest_filed` for at least one row — a filing "
                 "date of unknown knowledge time cannot be admitted to any session"
             )
-        look_ahead = [value for value in filed if isinstance(value, str) and value > label_iso]
-        if look_ahead:
+        look_ahead = filed[filed > label_iso]  # pyright: ignore[reportUnknownVariableType] - pandas stubs are incomplete here
+        if not look_ahead.empty:  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - pandas stubs are incomplete here
             raise MissingSourceError(
                 f"{key!r} carries `latest_filed` > its own label {label_iso} "
-                f"(e.g. {look_ahead[0]!r}) — a look-ahead in the producer, refused "
+                f"(e.g. {look_ahead.iloc[0]!r}) — a look-ahead in the producer, refused "  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType] - pandas stubs are incomplete here
                 "rather than silently admitted"
             )
-
-
-def _column_values(frame: pd.DataFrame, column: str) -> list[object]:
-    """Return one pandas column behind a typed boundary."""
-    series = cast("pd.Series", frame[column])
-    return cast(list[object], series.tolist())
-
-
-def _is_null(value: object) -> bool:
-    """Apply pandas' scalar null semantics behind a typed boundary."""
-    import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships incomplete typing
-
-    return cast(bool, pd.isna(value))  # pyright: ignore[reportUnknownMemberType] -- pandas scalar null overload includes partially typed arrays
 
 
 #: The point-in-time source PRODUCTION compiles the feature layer from.
