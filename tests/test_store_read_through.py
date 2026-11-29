@@ -135,3 +135,28 @@ def test_primary_presence_and_write_refusal_delegate(pair: Pair) -> None:
     assert store.exists("runs/data.daily/2026-11-10/run.json")
     with pytest.raises(ValueError):
         store._assert_writable_key("../escape")  # pyright: ignore[reportPrivateUsage]
+
+
+def test_prod_wins_for_arm_history_before_the_cutoff(pair: Pair) -> None:
+    """A staging arm_predictions copy before the cutoff is shadowed by prod's.
+
+    Staging's subset-scored base-arm history stopped the full-universe weekly
+    (BaseCoverageBelowFloorError, 2026-11-29). From the cutoff on, staging's own.
+    """
+    primary, fallback, store = pair
+    old = "arm_predictions/m~base~abc/2026-10-01.json"
+    own = "arm_predictions/m~base~abc/2026-11-07.json"
+    only_staging = "arm_predictions/m~base~abc/2026-10-02.json"
+    for key in (old, own):
+        primary.put_bytes(key, b"staging")
+        fallback.put_bytes(key, b"prod")
+    primary.put_bytes(only_staging, b"staging")
+    assert store.get_bytes(old) == b"prod"
+    assert store.etag(old) == fallback.etag(old)
+    assert store.get_bytes(own) == b"staging"
+    assert store.etag(own) == primary.etag(own)
+    assert store.get_bytes(only_staging) == b"staging"
+    # Other history keeps primary-wins.
+    primary.put_bytes("data/2026-10-01/panel.parquet", b"staging")
+    fallback.put_bytes("data/2026-10-01/panel.parquet", b"prod")
+    assert store.get_bytes("data/2026-10-01/panel.parquet") == b"staging"

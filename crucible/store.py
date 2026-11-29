@@ -1508,6 +1508,15 @@ READ_THROUGH_PREFIXES: tuple[str, ...] = (
 #: run claims, and `explain` (which walks the newest settled verdict back
 #: through the manifests that claim it) failed on exactly that on 2026-11-20.
 GRADED_OUTPUTS: tuple[str, ...] = ("/verdict.json", "/cross_section_settled.json")
+#: History where PROD wins over a staging copy of the same key, before the
+#: cutoff. Staging scored its arms on a 103-name subset universe until
+#: 2026-11-29, when it moved to prod's full universe (alpha-engine-config-I13900).
+#: The subset-scored `arm_predictions/` it had written stayed in ``primary``, and
+#: primary-wins kept serving them: the staging weekly of 2026-11-27 failed
+#: experiment.run[m] with BaseCoverageBelowFloorError (103 of 906 names on
+#: 2026-11-13). Before the cutoff, these keys are prod's history, which staging
+#: reads read-only; staging's own outputs start at the cutoff.
+PROD_WINS_PREFIXES: tuple[str, ...] = ("arm_predictions/",)
 _KEY_DAY = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 
 
@@ -1559,7 +1568,15 @@ class ReadThroughStore(Store):
     def _assert_writable_key(self, key: str) -> None:
         self.primary._assert_writable_key(key)  # noqa: SLF001 - same interface, delegated
 
+    def _prod_wins(self, key: str) -> bool:
+        return key.startswith(PROD_WINS_PREFIXES) and self._may_fall_back(key)
+
     def get_bytes(self, key: str) -> bytes:
+        if self._prod_wins(key):
+            try:
+                return self.fallback.get_bytes(key)
+            except KeyError:
+                return self.primary.get_bytes(key)
         try:
             return self.primary.get_bytes(key)
         except KeyError:
@@ -1573,6 +1590,9 @@ class ReadThroughStore(Store):
         return self._may_fall_back(key) and self.fallback.exists(key)
 
     def etag(self, key: str) -> str:
+        if self._prod_wins(key):
+            tag = self.fallback.etag(key)
+            return tag if tag != ETAG_ABSENT else self.primary.etag(key)
         tag = self.primary.etag(key)
         if tag != ETAG_ABSENT or not self._may_fall_back(key):
             return tag
