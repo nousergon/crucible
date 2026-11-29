@@ -72,7 +72,7 @@ from crucible.documents import load_store_document
 from crucible.execution import (
     DECISION_PRICE_BASIS,
     EXECUTION_N_FLOOR,
-    EXECUTION_SHORTFALL_SCHEMA_VERSION,
+    EXECUTION_SHORTFALL_SCHEMA_V2,
     TRADER_EXECUTION_SHORTFALL_PREFIX,
     reduce_execution_window,
     weighted_shortfall_ci,
@@ -836,20 +836,30 @@ def _execution_row(
         "decision_price_basis": DECISION_PRICE_BASIS,
         "notional_usd": reading.notional_usd,
         "shortfall_usd": reading.shortfall_usd,
-        "gross_shortfall_usd": reading.gross_shortfall_usd,
-        "net_shortfall_usd": reading.shortfall_usd,
+        "gross_shortfall_usd": reading.gross_shortfall_usd
+        if reading.complete_v2_sessions
+        else None,
+        "net_shortfall_usd": reading.shortfall_usd if reading.complete_v2_sessions else None,
         "gross_shortfall_bps": (
             reading.gross_shortfall_usd / reading.decision_notional_usd * 1e4
-            if reading.decision_notional_usd > 0
+            if reading.complete_v2_sessions and reading.decision_notional_usd > 0
             else None
         ),
-        "net_shortfall_bps": reading.weighted_bps,
-        "delay_usd": reading.delay_usd,
-        "execution_usd": reading.execution_usd,
-        "fees_usd": reading.fees_usd,
-        "unfilled_opportunity_usd": reading.unfilled_opportunity_usd,
+        "net_shortfall_bps": reading.weighted_bps if reading.complete_v2_sessions else None,
+        "delay_usd": reading.delay_usd if reading.complete_v2_sessions else None,
+        "execution_usd": reading.execution_usd if reading.complete_v2_sessions else None,
+        "fees_usd": reading.fees_usd if reading.complete_v2_sessions else None,
+        "unfilled_opportunity_usd": reading.unfilled_opportunity_usd
+        if reading.complete_v2_sessions
+        else None,
         "complete_cost": reading.complete,
         "legacy_v1_sessions": list(reading.legacy_v1),
+        "v2_sessions": list(reading.v2_sessions),
+        "cost_basis": "net_per_intended_notional"
+        if reading.v2_sessions
+        else "legacy_price_per_filled_notional",
+        "legacy_shortfall_usd": reading.legacy_shortfall_usd,
+        "legacy_decision_notional_usd": reading.legacy_decision_notional_usd,
         "n_orders_filled": reading.n_filled,
         "band": reading.band,
         "sessions_missing": list(reading.missing),
@@ -872,7 +882,7 @@ def _execution_row(
             extra=extra,
             reason=(
                 "the trader filed no execution_shortfall.v1 or "
-                f"{EXECUTION_SHORTFALL_SCHEMA_VERSION} artifact under "
+                f"{EXECUTION_SHORTFALL_SCHEMA_V2} artifact under "
                 f"{TRADER_EXECUTION_SHORTFALL_PREFIX} for any of the {len(days)} sessions "
                 f"{first}..{last}; the trader is a separate system and is not running into "
                 "this store, and the row is declared rather than omitted so the table's "
@@ -901,7 +911,7 @@ def _execution_row(
             spec,
             value=weighted,
             ci=(low, high),
-            n_samples=reading.n_filled,
+            n_samples=len(reading.order_bps),
             baseline=baseline,
             now=now,
             source_path=TRADER_EXECUTION_SHORTFALL_PREFIX,
@@ -940,7 +950,7 @@ def _execution_row(
         spec,
         value=weighted,
         ci=(low, high),
-        n_samples=reading.n_filled,
+        n_samples=len(reading.order_bps),
         baseline=baseline,
         now=now,
         source_path=TRADER_EXECUTION_SHORTFALL_PREFIX,
@@ -956,13 +966,15 @@ def _execution_row(
         extra=extra,
         reason=(
             f"notional-weighted implementation shortfall {weighted:+.3f} bps against the "
-            f"sizing-decision price over {reading.n_filled} filled order(s), "
+            f"sizing-decision price over {len(reading.order_bps)} order(s) "
+            f"({reading.n_filled} filled), "
             f"${reading.notional_usd:,.0f} notional (${reading.shortfall_usd:+,.2f}), in "
             f"{first}..{last}, {_ci_phrase(low, high)}; lower is better; "
             f"{band_phrase}{missing_phrase}"
             + (
                 f"; legacy execution_shortfall.v1 session(s) {list(reading.legacy_v1)} "
-                "cover filled quantity only, so complete costs are unavailable"
+                "cover filled quantity only, so complete costs are unavailable; "
+                "legacy amounts are separate from the v2 net-cost estimate"
                 if reading.legacy_v1
                 else ""
             )

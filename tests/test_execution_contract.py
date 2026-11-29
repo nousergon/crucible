@@ -30,6 +30,7 @@ from crucible.execution import (
     EXECUTION_METRIC_NAME,
     EXECUTION_N_FLOOR,
     EXECUTION_SHORTFALL_SCHEMA_V1,
+    EXECUTION_SHORTFALL_SCHEMA_V2,
     EXECUTION_SHORTFALL_SCHEMA_VERSION,
     FILL_SOURCE_BROKER,
     FILL_SOURCE_SIMULATED_CLOSE,
@@ -176,12 +177,12 @@ def _v2_doc(
     complete = arrival is not None and terminal is not None
     components = (
         {
-            "delay_usd": 1.0,
+            "delay_usd": 0.5,
             "execution_usd": 0.5,
             "fees_usd": 0.25,
             "unfilled_opportunity_usd": 2.0,
-            "gross_shortfall_usd": 3.5,
-            "net_shortfall_usd": 3.75,
+            "gross_shortfall_usd": 3.0,
+            "net_shortfall_usd": 3.25,
         }
         if complete
         else {
@@ -200,11 +201,11 @@ def _v2_doc(
         "complete": complete,
         "intended_decision_notional_usd": 1000.0 if complete else None,
         **components,
-        "gross_shortfall_bps": 35.0 if complete else None,
-        "net_shortfall_bps": 37.5 if complete else None,
+        "gross_shortfall_bps": 30.0 if complete else None,
+        "net_shortfall_bps": 32.5 if complete else None,
     }
     return {
-        "schema_version": EXECUTION_SHORTFALL_SCHEMA_VERSION,
+        "schema_version": EXECUTION_SHORTFALL_SCHEMA_V2,
         "trading_day": day,
         "decision_id": "decision-1",
         "band": dict(BAND),
@@ -253,7 +254,7 @@ class TestTheSchemasArePublishedAndVersioned:
         "version",
         [
             EXECUTION_SHORTFALL_SCHEMA_V1,
-            EXECUTION_SHORTFALL_SCHEMA_VERSION,
+            EXECUTION_SHORTFALL_SCHEMA_V2,
             SHADOW_BOOKS_SCHEMA_VERSION,
         ],
     )
@@ -283,8 +284,8 @@ class TestTheSchemasArePublishedAndVersioned:
 class TestExecutionShortfallValidator:
     def test_v2_validates_partial_fill_and_complete_cost_components(self) -> None:
         doc = validate_execution_shortfall(_v2_doc())
-        assert doc["summary"]["gross_shortfall_bps"] == 35.0
-        assert doc["summary"]["net_shortfall_bps"] == 37.5
+        assert doc["summary"]["gross_shortfall_bps"] == 30.0
+        assert doc["summary"]["net_shortfall_bps"] == 32.5
 
     def test_v2_preserves_missing_observations_as_unavailable(self) -> None:
         doc = validate_execution_shortfall(_v2_doc(arrival=None))
@@ -473,9 +474,9 @@ def _many_orders(n: int, fill: float) -> list[dict]:
 class TestTheFifthRow:
     def test_v2_reports_gross_net_and_signed_components(self, tmp_path) -> None:
         row = _execution_row(_week_store(tmp_path, {day: _v2_doc(day) for day in WEEK}))
-        assert row["gross_shortfall_bps"] == pytest.approx(35.0)
-        assert row["net_shortfall_bps"] == pytest.approx(37.5)
-        assert row["delay_usd"] == pytest.approx(5.0)
+        assert row["gross_shortfall_bps"] == pytest.approx(30.0)
+        assert row["net_shortfall_bps"] == pytest.approx(32.5)
+        assert row["delay_usd"] == pytest.approx(2.5)
         assert row["execution_usd"] == pytest.approx(2.5)
         assert row["fees_usd"] == pytest.approx(1.25)
         assert row["unfilled_opportunity_usd"] == pytest.approx(10.0)
@@ -1155,3 +1156,144 @@ class TestControlArmsAreARuledNonBook:
         entry = {**_control("s:control_null_s:0123456789ab"), "status": "control_skipped"}
         with pytest.raises(ExecutionArtifactError):
             validate_shadow_books(_shadow_doc([entry, _book(ARM)]))
+
+
+def test_producer_default_version_remains_v1():
+    assert EXECUTION_SHORTFALL_SCHEMA_VERSION == "execution_shortfall.v1"
+    document = _shortfall_doc()
+    document["schema_version"] = EXECUTION_SHORTFALL_SCHEMA_VERSION
+    validate_execution_shortfall(document)
+
+
+def test_complete_v2_no_orders_is_not_a_producer_failure(tmp_path):
+    document = _v2_doc(terminal=None)
+    document["schema_version"] = "execution_shortfall.v2"
+    document["orders"] = []
+    document["summary"] = {
+        name: None if name.endswith("_bps") else 0.0 for name in document["summary"]
+    }
+    document["summary"]["complete"] = True
+    validate_execution_shortfall(document)
+    store = LocalStore(tmp_path)
+    _put(store, execution_shortfall_key(DAY), document)
+    reading = reduce_execution_window(store, [DAY])
+    assert reading.no_orders == (DAY,)
+    assert reading.not_computed == () and reading.complete
+    assert reading.weighted_bps is None
+
+
+def test_v2_uncertainty_uses_net_cost_and_intended_notional(tmp_path):
+    document = _v2_doc()
+    store = LocalStore(tmp_path)
+    _put(store, execution_shortfall_key(DAY), document)
+    reading = reduce_execution_window(store, [DAY])
+    assert reading.order_bps == pytest.approx((reading.weighted_bps,))
+    assert reading.order_notional == (1000.0,)
+
+
+def test_multiple_executions_count_as_one_filled_order(tmp_path):
+    document = _v2_doc()
+    first = document["orders"][0]["executions"][0]
+    first["quantity"] = 2.0
+    first["fee_usd"] = 0.10
+    document["orders"][0]["executions"].append(
+        {**first, "execution_id": "execution-2", "quantity": 3.0, "fee_usd": 0.15}
+    )
+    store = LocalStore(tmp_path)
+    _put(store, execution_shortfall_key(DAY), document)
+    assert reduce_execution_window(store, [DAY]).n_filled == 1
+
+
+def test_mixed_versions_never_pool_incompatible_denominators(tmp_path):
+    store = LocalStore(tmp_path)
+    _put(store, execution_shortfall_key(WEEK[0]), _shortfall_doc(WEEK[0]))
+    _put(store, execution_shortfall_key(WEEK[1]), _v2_doc(WEEK[1]))
+    reading = reduce_execution_window(store, WEEK[:2])
+    assert reading.decision_notional_usd == 1000.0
+    assert reading.weighted_bps == _v2_doc()["summary"]["net_shortfall_bps"]
+    assert reading.legacy_v1 == (WEEK[0],) and not reading.complete
+
+
+def test_v2_gross_cost_matches_paper_portfolio_identity():
+    document = _v2_doc()
+    order = document["orders"][0]
+    paper_cost = sum(
+        (e["price"] - order["decision_price"]) * e["quantity"] for e in order["executions"]
+    )
+    paper_cost += (document["terminal_mark"]["price"] - order["decision_price"]) * (
+        order["intended_quantity"] - order["filled_quantity"]
+    )
+    assert order["components"]["gross_shortfall_usd"] == pytest.approx(paper_cost)
+
+
+@pytest.mark.parametrize("status", ["rejected", "cancelled"])
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_unfilled_v2_orders_measure_opportunity_and_enter_day_clusters(tmp_path, status, side):
+    document = _v2_doc()
+    order = document["orders"][0]
+    order.update(status=status, side=side, filled_quantity=0.0, executions=[], fees_usd=0.0)
+    opportunity = (1 if side == "buy" else -1) * 4.0
+    components = dict(
+        delay_usd=0.0,
+        execution_usd=0.0,
+        fees_usd=0.0,
+        unfilled_opportunity_usd=opportunity,
+        gross_shortfall_usd=opportunity,
+        net_shortfall_usd=opportunity,
+    )
+    order["components"] = components
+    document["summary"].update(components)
+    document["summary"].update(
+        gross_shortfall_bps=opportunity * 10, net_shortfall_bps=opportunity * 10
+    )
+    store = LocalStore(tmp_path)
+    _put(store, execution_shortfall_key(DAY), document)
+    reading = reduce_execution_window(store, [DAY])
+    assert reading.n_filled == 0 and reading.complete
+    assert reading.order_bps == pytest.approx((opportunity * 10,))
+    assert reading.order_notional == (1000.0,) and reading.order_day == (DAY,)
+
+
+def test_v2_bootstrap_clusters_net_cost_on_the_same_basis_as_the_mean(tmp_path):
+    store = LocalStore(tmp_path)
+    for i, day in enumerate(WEEK[:2]):
+        doc = _v2_doc(day)
+        fee = 0.25 + i
+        doc["orders"][0]["executions"][0]["fee_usd"] = fee
+        doc["orders"][0]["fees_usd"] = fee
+        doc["orders"][0]["components"].update(fees_usd=fee, net_shortfall_usd=3.0 + fee)
+        doc["summary"].update(
+            fees_usd=fee, net_shortfall_usd=3.0 + fee, net_shortfall_bps=(3.0 + fee) * 10
+        )
+        _put(store, execution_shortfall_key(day), doc)
+    reading = reduce_execution_window(store, WEEK[:2])
+    assert reading.weighted_bps == pytest.approx(37.5)
+    assert weighted_shortfall_ci(
+        reading.order_bps, reading.order_notional, reading.order_day
+    ) == pytest.approx((32.5, 42.5))
+
+
+def test_legacy_report_does_not_claim_complete_net_costs(tmp_path):
+    row = _execution_row(_week_store(tmp_path, {day: _shortfall_doc(day) for day in WEEK}))
+    assert row["cost_basis"] == "legacy_price_per_filled_notional"
+    assert row["net_shortfall_usd"] is None and row["fees_usd"] is None
+
+
+def test_missing_v2_fee_stays_unavailable_in_the_report(tmp_path):
+    doc = _v2_doc()
+    order = doc["orders"][0]
+    order["executions"][0]["fee_usd"] = None
+    order["fees_usd"] = None
+    order["components"] = {name: None for name in order["components"]}
+    doc["summary"] = {name: None for name in doc["summary"]}
+    doc["summary"]["complete"] = False
+    row = _execution_row(_week_store(tmp_path, {DAY: doc}))
+    assert row["complete_cost"] is False and row["status"] == "RED"
+    assert row["net_shortfall_bps"] is None
+    assert row["net_shortfall_usd"] is None and row["fees_usd"] is None
+
+
+def test_missing_v2_terminal_mark_is_not_zero_cost():
+    doc = validate_execution_shortfall(_v2_doc(terminal=None))
+    assert doc["summary"]["complete"] is False
+    assert doc["summary"]["net_shortfall_usd"] is None

@@ -71,6 +71,7 @@ __all__ = [
     "EXECUTION_N_FLOOR",
     "EXECUTION_SHORTFALL_SCHEMA_VERSION",
     "EXECUTION_SHORTFALL_SCHEMA_V1",
+    "EXECUTION_SHORTFALL_SCHEMA_V2",
     "FILL_SOURCE_BROKER",
     "FILL_SOURCE_SIMULATED_CLOSE",
     "SHADOW_BOOKS_SCHEMA_VERSION",
@@ -91,7 +92,9 @@ __all__ = [
 ]
 
 EXECUTION_SHORTFALL_SCHEMA_V1 = "execution_shortfall.v1"
-EXECUTION_SHORTFALL_SCHEMA_VERSION = "execution_shortfall.v2"
+EXECUTION_SHORTFALL_SCHEMA_V2 = "execution_shortfall.v2"
+# Existing trader producers still write v1-shaped documents.
+EXECUTION_SHORTFALL_SCHEMA_VERSION = EXECUTION_SHORTFALL_SCHEMA_V1
 SHADOW_BOOKS_SCHEMA_VERSION = "shadow_books.v1"
 
 #: The only decision-price basis the artifact admits: the price at the instant
@@ -205,18 +208,18 @@ def _utc(stamp: str) -> dt.datetime:
 def validate_execution_shortfall(
     document: Mapping[str, Any], *, origin: str = EXECUTION_SHORTFALL_SCHEMA_VERSION
 ) -> dict[str, Any]:
-    """Validate one `execution_shortfall.v1` document, schema AND cross-field rules.
+    """Validate a declared v1 or v2 shortfall document and its cross-field rules.
 
     The single validator both sides call: the trader before it writes, the
     report before it reduces. Returns the document as a plain dict.
     """
     version = document.get("schema_version")
-    if version not in (EXECUTION_SHORTFALL_SCHEMA_V1, EXECUTION_SHORTFALL_SCHEMA_VERSION):
+    if version not in (EXECUTION_SHORTFALL_SCHEMA_V1, EXECUTION_SHORTFALL_SCHEMA_V2):
         raise ExecutionArtifactError(
             f"{origin}: unsupported execution-shortfall version {version!r}"
         )
     _schema_errors(document, str(version), origin)
-    if version == EXECUTION_SHORTFALL_SCHEMA_VERSION:
+    if version == EXECUTION_SHORTFALL_SCHEMA_V2:
         return _validate_execution_shortfall_v2(document, origin)
     doc = dict(document)
     outcome = doc["outcome"]
@@ -417,7 +420,10 @@ def _validate_execution_shortfall_v2(
         decision = float(order["decision_price"])
         arrival = float(order["arrival_price"])
         terminal = float(doc["terminal_mark"]["price"])
-        delay = sign * (arrival - decision) * intended
+        # Paper-minus-actual portfolio cost: filled price slippage plus unfilled
+        # terminal opportunity. Delay applies to filled quantity only, otherwise
+        # arrival delay on unfilled shares is counted again in opportunity.
+        delay = sign * (arrival - decision) * filled
         execution_cost = sum(
             sign * (float(e["price"]) - arrival) * float(e["quantity"]) for e in executions
         )
@@ -440,7 +446,7 @@ def _validate_execution_shortfall_v2(
         totals["intended_decision_notional_usd"] += intended * decision
 
     summary = doc["summary"]
-    complete = (
+    complete = not doc["orders"] or (
         all(
             o["arrival_price"] is not None
             and all(e["fee_usd"] is not None for e in o["executions"])
@@ -467,7 +473,10 @@ def _validate_execution_shortfall_v2(
         ("net_shortfall_bps", totals["net_shortfall_usd"]),
     ):
         derived = dollars / denominator * 1e4 if denominator else None
-        if derived is None or summary[name] is None or not _close(float(summary[name]), derived):
+        if (derived is None and summary[name] is not None) or (
+            derived is not None
+            and (summary[name] is None or not _close(float(summary[name]), derived))
+        ):
             raise ExecutionArtifactError(f"{origin}: summary.{name} is inconsistent")
     return doc
 
@@ -544,6 +553,11 @@ class ExecutionWindow:
     unfilled_opportunity_usd: float = field(default=0.0)
     complete: bool = field(default=True)
     legacy_v1: tuple[str, ...] = field(default=())
+    v2_sessions: tuple[str, ...] = field(default=())
+    complete_v2_sessions: tuple[str, ...] = field(default=())
+    filled_order_count: int | None = field(default=None)
+    legacy_shortfall_usd: float = field(default=0.0)
+    legacy_decision_notional_usd: float = field(default=0.0)
     placeholder_band: bool = field(default=False)
     #: Sessions whose `computed` document says `fill_source: simulated_close`.
     #: Named, and never pooled into the orders above (`alpha-engine-config-I12685`).
@@ -555,7 +569,7 @@ class ExecutionWindow:
 
     @property
     def n_filled(self) -> int:
-        return len(self.order_bps)
+        return len(self.order_bps) if self.filled_order_count is None else self.filled_order_count
 
     @property
     def weighted_bps(self) -> float | None:
@@ -565,7 +579,12 @@ class ExecutionWindow:
 
 
 def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionWindow:
-    """Read every session's `execution_shortfall.v1` and pool the orders.
+    """Read each session and reduce costs on one explicit measurement basis.
+
+    V2 uses net cost / intended notional, including unfilled orders. V1 uses
+    price-only cost / filled notional and remains a separate disclosure when
+    any v2 document is present. The bootstrap samples the same order costs
+    as the reported ratio, clustered by day; executions never inflate N.
 
     Absence is per session and named (``missing``); a corrupt or
     non-conforming artifact RAISES, naming the key — a truncated document must
@@ -593,12 +612,26 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
     complete = True
     legacy_v1: list[str] = []
     band: dict[str, Any] | None = None
+    documents = {
+        day: validate_execution_shortfall(
+            _load(store, execution_shortfall_key(day)), origin=execution_shortfall_key(day)
+        )
+        for day in sessions
+        if store.exists(execution_shortfall_key(day))
+    }
+    v2_sessions = tuple(
+        day
+        for day, doc in documents.items()
+        if doc["schema_version"] == EXECUTION_SHORTFALL_SCHEMA_V2
+    )
+    filled_order_count = 0
+    legacy_shortfall = legacy_notional = 0.0
     for day in sessions:
         key = execution_shortfall_key(day)
-        if not store.exists(key):
+        if day not in documents:
             missing.append(day)
             continue
-        doc = validate_execution_shortfall(_load(store, key), origin=key)
+        doc = documents[day]
         if doc["trading_day"] != day:
             raise ExecutionArtifactError(
                 f"{key} declares trading_day {doc['trading_day']}; an artifact misfiled under "
@@ -612,22 +645,24 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
                 f"{key} declares band {doc['band']} but an earlier session in the window "
                 f"declared {band}; one row cannot be graded against two red lines"
             )
-        if doc["schema_version"] == EXECUTION_SHORTFALL_SCHEMA_VERSION:
+        if doc["schema_version"] == EXECUTION_SHORTFALL_SCHEMA_V2:
             summary = doc["summary"]
             if not summary["complete"]:
                 complete = False
                 not_computed.append((day, "complete execution-cost inputs are unavailable"))
                 continue
+            if not doc["orders"]:
+                no_orders.append(day)
             for order in doc["orders"]:
-                for execution in order["executions"]:
-                    bps.append(
-                        (float(execution["price"]) - float(order["decision_price"]))
-                        / float(order["decision_price"])
-                        * 1e4
-                        * (1.0 if order["side"] == "buy" else -1.0)
-                    )
-                    notional.append(float(execution["quantity"]) * float(order["decision_price"]))
-                    order_day.append(day)
+                intended_notional = float(order["intended_quantity"]) * float(
+                    order["decision_price"]
+                )
+                bps.append(
+                    float(order["components"]["net_shortfall_usd"]) / intended_notional * 1e4
+                )
+                notional.append(intended_notional)
+                order_day.append(day)
+                filled_order_count += int(order["filled_quantity"] > 0)
             total_decision_notional += float(summary["intended_decision_notional_usd"])
             total_notional += sum(
                 float(e["quantity"]) * float(e["price"])
@@ -652,8 +687,13 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
         if doc.get("fill_source", FILL_SOURCE_BROKER) == FILL_SOURCE_SIMULATED_CLOSE:
             simulated.append(day)
             continue
+        legacy_shortfall += float(doc["summary"]["shortfall_usd"])
+        legacy_notional += float(doc["summary"]["decision_notional_usd"])
+        if v2_sessions:
+            continue  # v1 price-only cost is disclosed separately, never pooled with v2 net cost.
         for order in doc["orders"]:
             if order["filled_quantity"] > 0:
+                filled_order_count += 1
                 bps.append(float(order["shortfall_bps"]))
                 notional.append(float(order["decision_notional_usd"]))
                 order_day.append(day)
@@ -681,6 +721,13 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
         unfilled_opportunity_usd=total_opportunity,
         complete=complete,
         legacy_v1=tuple(legacy_v1),
+        v2_sessions=v2_sessions,
+        complete_v2_sessions=tuple(
+            day for day in v2_sessions if documents[day]["summary"]["complete"]
+        ),
+        filled_order_count=filled_order_count,
+        legacy_shortfall_usd=legacy_shortfall,
+        legacy_decision_notional_usd=legacy_notional,
         band=band,
         placeholder_band=bool(band and band["placeholder"]),
         simulated=tuple(simulated),
