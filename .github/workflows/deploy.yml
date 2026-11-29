@@ -122,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -298,7 +298,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -408,7 +408,9 @@ jobs:
           # The SAME wheelhouse, installed the same offline way on this
           # runner, is what the smoke below runs from — so the smoke grades
           # the dependency set a box installs, not this checkout's `uv sync`.
-          python3 -m venv /tmp/crucible-release-venv
+          # ubuntu-latest moved to 26.04, whose python3 is 3.14; build the smoke
+          # venv on the repo's .python-version (the box's CPython 3.12) instead.
+          uv venv --seed --python "$(cat .python-version)" /tmp/crucible-release-venv
           /tmp/crucible-release-venv/bin/python --version | grep -q "^Python 3\.12\." || { echo "::error::the smoke venv is not CPython 3.12, the box's interpreter"; exit 1; }
           /tmp/crucible-release-venv/bin/pip install --quiet --no-index --find-links "${proof}/wheelhouse" --require-hashes -r "${proof}/wheelhouse/requirements.lock.txt" -r "${proof}/crucible.requirements.txt"
           /tmp/crucible-release-venv/bin/python -c "import nousergon_lib.arcticdb, arcticdb"
@@ -554,7 +556,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -664,7 +666,9 @@ jobs:
           # The SAME wheelhouse, installed the same offline way on this
           # runner, is what the smoke below runs from — so the smoke grades
           # the dependency set a box installs, not this checkout's `uv sync`.
-          python3 -m venv /tmp/crucible-release-venv
+          # ubuntu-latest moved to 26.04, whose python3 is 3.14; build the smoke
+          # venv on the repo's .python-version (the box's CPython 3.12) instead.
+          uv venv --seed --python "$(cat .python-version)" /tmp/crucible-release-venv
           /tmp/crucible-release-venv/bin/python --version | grep -q "^Python 3\.12\." || { echo "::error::the smoke venv is not CPython 3.12, the box's interpreter"; exit 1; }
           /tmp/crucible-release-venv/bin/pip install --quiet --no-index --find-links "${proof}/wheelhouse" --require-hashes -r "${proof}/wheelhouse/requirements.lock.txt" -r "${proof}/crucible.requirements.txt"
           /tmp/crucible-release-venv/bin/python -c "import nousergon_lib.arcticdb, arcticdb"
@@ -773,5 +777,5 @@ jobs:
     # case it already covered. This workflow's concurrency never cancels a
     # superseded run, so a `cancelled` need here is a timeout or a human.
     if: ${{ always() && github.ref == 'refs/heads/main' && (failure() || contains(needs.*.result, 'cancelled')) }}
-    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@4193735c2417b4f5c2f7b73694b6da250e41fa0d
+    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@52bb0d5435cb10d494b9a3dc6e570f2c760a778f
     secrets: inherit
