@@ -1515,8 +1515,12 @@ GRADED_OUTPUTS: tuple[str, ...] = ("/verdict.json", "/cross_section_settled.json
 #: primary-wins kept serving them: the staging weekly of 2026-11-27 failed
 #: experiment.run[m] with BaseCoverageBelowFloorError (103 of 906 names on
 #: 2026-11-13). Before the cutoff, these keys are prod's history, which staging
-#: reads read-only; staging's own outputs start at the cutoff.
-PROD_WINS_PREFIXES: tuple[str, ...] = ("arm_predictions/",)
+#: reads read-only; staging's own outputs start at the cutoff. The same held
+#: for its subset-only `data/` and `features/` days: with arm history fixed, the
+#: weekly of 2026-11-27 (re-run 2026-11-30) failed experiment.grade[m] with
+#: TrainingIntegrityError (804 names null over 53 sessions). `experiments/`
+#: stays primary-wins: those are staging's own attempt and grading records.
+PROD_WINS_PREFIXES: tuple[str, ...] = ("data/", "features/", "universe/", "arm_predictions/")
 _KEY_DAY = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 
 
