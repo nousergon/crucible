@@ -93,6 +93,7 @@ def test_graded_outputs_are_staging_own(pair: Pair) -> None:
     for key in (
         "experiments/s-arm/2026-10-01/verdict.json",
         "experiments/s-arm/2026-10-01/cross_section_settled.json",
+        "experiments/2026-10-01/events.jsonl",
     ):
         fallback.put_bytes(key, b"prod")
         assert not store.exists(key)
@@ -165,3 +166,26 @@ def test_prod_wins_for_arm_history_before_the_cutoff(pair: Pair) -> None:
     primary.put_bytes(exp, b"staging")
     fallback.put_bytes(exp, b"prod")
     assert store.get_bytes(exp) == b"staging"
+
+
+def test_events_log_appends_in_staging_not_onto_prod(pair: Pair) -> None:
+    """promote[u] failed NoSuchKey appending a prod-read events log (2026-11-30)."""
+    primary, fallback, store = pair
+    key = "experiments/2026-10-01/events.jsonl"
+    fallback.put_bytes(key, b'{"prod": 1}\n')
+    assert st.append_conditionally(store, key, lambda cur: cur + b'{"staging": 1}\n')
+    assert primary.get_bytes(key) == b'{"staging": 1}\n'
+    assert fallback.get_bytes(key) == b'{"prod": 1}\n'
+
+
+def test_cas_against_a_prod_version_refuses_loudly(pair: Pair) -> None:
+    primary, fallback, store = pair
+    key = "arm_predictions/m~base~abc/2026-10-01.json"
+    fallback.put_bytes(key, b"prod")
+    with pytest.raises(st.ReadThroughWriteError):
+        store.compare_and_swap(key, store.etag(key), b"staging")
+    primary.put_bytes(key, b"staging")
+    with pytest.raises(st.ReadThroughWriteError):
+        store.compare_and_swap(key, store.etag(key), b"staging2")
+    assert store.compare_and_swap(key, primary.etag(key), b"staging2")
+    assert primary.get_bytes(key) == b"staging2"
