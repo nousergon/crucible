@@ -46,10 +46,11 @@ def test_staging_own_days_and_records_never_read_through(pair: Pair) -> None:
 
 def test_primary_wins_and_writes_go_to_primary_only(pair: Pair) -> None:
     primary, fallback, store = pair
-    fallback.put_bytes("data/2026-10-01/panel.parquet", b"prod")
-    store.put_bytes("data/2026-10-01/panel.parquet", b"staging")
-    assert store.get_bytes("data/2026-10-01/panel.parquet") == b"staging"
-    assert fallback.get_bytes("data/2026-10-01/panel.parquet") == b"prod"
+    key = "experiments/u/2026-10-01/shadow.json"  # history outside PROD_WINS_PREFIXES
+    fallback.put_bytes(key, b"prod")
+    store.put_bytes(key, b"staging")
+    assert store.get_bytes(key) == b"staging"
+    assert fallback.get_bytes(key) == b"prod"
     tag = store.compare_and_swap("champions/m/current.json", ETAG_ABSENT, b"{}")
     assert tag and primary.exists("champions/m/current.json")
     assert not fallback.exists("champions/m/current.json")
@@ -156,7 +157,11 @@ def test_prod_wins_for_arm_history_before_the_cutoff(pair: Pair) -> None:
     assert store.get_bytes(own) == b"staging"
     assert store.etag(own) == primary.etag(own)
     assert store.get_bytes(only_staging) == b"staging"
-    # Other history keeps primary-wins.
+    # Data history before the cutoff is prod's too; experiments stay staging's.
     primary.put_bytes("data/2026-10-01/panel.parquet", b"staging")
     fallback.put_bytes("data/2026-10-01/panel.parquet", b"prod")
-    assert store.get_bytes("data/2026-10-01/panel.parquet") == b"staging"
+    assert store.get_bytes("data/2026-10-01/panel.parquet") == b"prod"
+    exp = "experiments/m/2026-10-01/attempt.json"
+    primary.put_bytes(exp, b"staging")
+    fallback.put_bytes(exp, b"prod")
+    assert store.get_bytes(exp) == b"staging"
