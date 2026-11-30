@@ -1507,7 +1507,16 @@ READ_THROUGH_PREFIXES: tuple[str, ...] = (
 #: through. A prod verdict surfacing in staging's listing is one no staging
 #: run claims, and `explain` (which walks the newest settled verdict back
 #: through the manifests that claim it) failed on exactly that on 2026-11-20.
-GRADED_OUTPUTS: tuple[str, ...] = ("/verdict.json", "/cross_section_settled.json")
+#: The per-day `experiments/<day>/events.jsonl` feed is one too: `promote`
+#: APPENDS to it by compare-and-swap. Read through, staging was handed prod's
+#: log and prod's version token, and the conditional write to ``primary`` (where
+#: no such object exists) failed with NoSuchKey: staging weekly of 2026-11-27,
+#: re-run 2026-11-30, `promote[u]`.
+GRADED_OUTPUTS: tuple[str, ...] = (
+    "/verdict.json",
+    "/cross_section_settled.json",
+    "/events.jsonl",
+)
 #: History where PROD wins over a staging copy of the same key, before the
 #: cutoff. Staging scored its arms on a 103-name subset universe until
 #: 2026-11-29, when it moved to prod's full universe (alpha-engine-config-I13900).
@@ -1515,9 +1524,17 @@ GRADED_OUTPUTS: tuple[str, ...] = ("/verdict.json", "/cross_section_settled.json
 #: primary-wins kept serving them: the staging weekly of 2026-11-27 failed
 #: experiment.run[m] with BaseCoverageBelowFloorError (103 of 906 names on
 #: 2026-11-13). Before the cutoff, these keys are prod's history, which staging
-#: reads read-only; staging's own outputs start at the cutoff.
-PROD_WINS_PREFIXES: tuple[str, ...] = ("arm_predictions/",)
+#: reads read-only; staging's own outputs start at the cutoff. The same held
+#: for its subset-only `data/` and `features/` days: with arm history fixed, the
+#: weekly of 2026-11-27 (re-run 2026-11-30) failed experiment.grade[m] with
+#: TrainingIntegrityError (804 names null over 53 sessions). `experiments/`
+#: stays primary-wins: those are staging's own attempt and grading records.
+PROD_WINS_PREFIXES: tuple[str, ...] = ("data/", "features/", "universe/", "arm_predictions/")
 _KEY_DAY = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
+
+
+class ReadThroughWriteError(ValueError):
+    """A conditional write in staging named a version read from prod."""
 
 
 class ReadThroughStore(Store):
@@ -1563,6 +1580,24 @@ class ReadThroughStore(Store):
         )
 
     def compare_and_swap(self, key: str, expected: str, payload: bytes) -> str:
+        """Conditional write to ``primary``, refused on a version read from prod.
+
+        ``expected`` came from :meth:`etag`, which can name ``fallback``'s
+        version. Handed to ``primary`` it can never match: S3 answers NoSuchKey
+        (no staging object) or PreconditionFailed (a staging object exists),
+        and the second reads as a lost race that a caller retries forever.
+        Neither says what is wrong, so this does.
+        """
+        if expected != ETAG_ABSENT:
+            own = self.primary.etag(key)
+            if expected != own and expected == self.fallback.etag(key):
+                raise ReadThroughWriteError(
+                    f"conditional write of {key!r} names prod's version {expected[:12]!r}, "
+                    "read through from the fallback store; staging cannot write against a "
+                    "version it does not hold. A key staging writes by compare-and-swap is "
+                    "staging's own record: exclude it from read-through "
+                    "(GRADED_OUTPUTS / READ_THROUGH_PREFIXES)."
+                )
         return self.primary.compare_and_swap(key, expected, payload)
 
     def _assert_writable_key(self, key: str) -> None:
