@@ -1546,6 +1546,16 @@ def _run_grade(
     # decided (`alpha-engine-config-I10679`), so a substitution applied there
     # would be a second cycle computation and the two jobs could disagree.
     champion = _incumbent(ctx.store, slot)
+    # A seated champion the register no longer scores (retired, or not yet
+    # registered on this day) is no incumbent the engine can compare against:
+    # handed it, the library cold-starts (§9.1) and `promote` refuses the
+    # bootstrap, so the slot stays frozen on an arm nothing grades. Staging's
+    # weekly of 2026-11-27 (re-run 2026-11-30) hit exactly this on slot u, its
+    # pointer naming an arm retired on 2026-09-25. Treat it as the empty slot it
+    # is: §10.1's null control stands in, and a successor is won on evidence.
+    retired_champion: str | None = None
+    if champion is not None and champion not in register.active_arms(as_of.isoformat()):
+        retired_champion, champion = champion, None
     baseline = baseline_control_arm(slot_spec, series_by_arm) if champion is None else None
     incumbent = champion if baseline is None else baseline
     if champion is not None:
@@ -1564,7 +1574,13 @@ def _run_grade(
             "source": "baseline_control",
             "baseline_control_kind": BASELINE_CONTROL_KIND,
             "reason": (
-                f"slot {slot!r} has no champion pointer; §10.1's "
+                (
+                    f"slot {slot!r}'s champion pointer names {retired_champion}, which "
+                    f"the register does not score on {as_of.isoformat()}; "
+                    if retired_champion is not None
+                    else f"slot {slot!r} has no champion pointer; "
+                )
+                + f"§10.1's "
                 f"{BASELINE_CONTROL_KIND} control {baseline} stood in as the baseline "
                 "incumbent so a first champion is won on evidence rather than "
                 "cold-started on none. The baseline is "
