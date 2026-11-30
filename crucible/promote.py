@@ -728,15 +728,32 @@ def _write_pointer_if_moved(
         # `promotion_source: bootstrap` — the one value the §6 phase-3 gate
         # rejects by name — AND make every later promotion measure against
         # an arm nothing had ever compared.
+        # Name the incumbent the engine was handed. The library bootstraps on
+        # an incumbent that is None OR that it did not score this cycle, and
+        # the two need different fixes: the staging weekly of 2026-11-27
+        # (re-run 2026-11-30) was refused with only the first explanation, and
+        # which case held could not be read from the run.
+        if decision.incumbent is None:
+            cause = (
+                "The engine was handed no incumbent: `experiment.grade` substitutes "
+                "§10.1's null control as the baseline incumbent for a slot with no "
+                "champion, so this slot had no scored null control to stand in. "
+                "Score the slot's controls and re-grade"
+            )
+        else:
+            cause = (
+                f"The engine was handed incumbent {decision.incumbent!r} but did not "
+                "score it this cycle (it is not an active arm of the register on "
+                f"{decision.as_of}: retired, or not yet registered), so it had no "
+                "incumbent to compare against. Seat a champion the register scores, "
+                "or re-register the incumbent, and re-grade"
+            )
         raise PromotionRefused(
             f"slot {spec.slot}: the graded cycle's pointer decision is a §9.1 cold-start "
             f"({decision.reason!r}), which would seat {decision.champion!r} as champion "
             "on no evidence at all and write `promotion_source: bootstrap` — a pointer "
             "the §6 phase-3 gate rejects by name as 'not a promotion the system won'. "
-            "`experiment.grade` substitutes §10.1's null control as the baseline "
-            "incumbent for a slot with no champion, so a cycle that still bootstrapped "
-            "had no scored null control to stand in. Score the slot's controls and "
-            "re-grade; this is refused rather than silently seated."
+            f"{cause}; this is refused rather than silently seated."
         )
     if decision.status != "decided":
         return None
