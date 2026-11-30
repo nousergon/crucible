@@ -1600,7 +1600,24 @@ class TestAFirstChampionIsWonOnEvidence:
         cycle = _cycle_for(spec, dates[-1], reg, series_by_arm, incumbent=None)
         assert cycle.decision.status == "bootstrap"
         store = LocalStore(tmp_path)
-        with pytest.raises(PromotionRefused, match="bootstrap"):
+        with pytest.raises(PromotionRefused, match="no scored null control"):
+            run_promotion(spec=spec, register=reg, cycle=cycle, store=store, code_sha=CODE_SHA)
+
+    def test_an_unscored_incumbent_is_named_in_the_refusal(self, tmp_path) -> None:
+        """A seated champion the engine did not score also cold-starts; the
+        refusal names it instead of blaming the null control (staging,
+        2026-11-30)."""
+        spec = get_slot("u")
+        dates = trading_days(40)
+        reg, ids = register_with("u", ["real_a", "real_b"], dates[0])
+        series_by_arm = {
+            ids["real_a"]: series(ids["real_a"], dates, 0.0),
+            ids["real_b"]: series(ids["real_b"], dates, 0.045),
+        }
+        cycle = _cycle_for(spec, dates[-1], reg, series_by_arm, incumbent="u:gone:000000000000")
+        assert cycle.decision.status == "bootstrap"
+        store = LocalStore(tmp_path)
+        with pytest.raises(PromotionRefused, match="u:gone:000000000000"):
             run_promotion(spec=spec, register=reg, cycle=cycle, store=store, code_sha=CODE_SHA)
 
 
