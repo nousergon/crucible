@@ -122,3 +122,49 @@ class TestRunGradeSeesTheRealIncumbent:
         assert decision["status"] != "bootstrap", (
             "a seated champion must not take the no-incumbent cold-start path"
         )
+
+    def test_a_champion_the_register_does_not_score_yields_to_the_null_control(
+        self, store, source, strategy_dir, cycle_date, tmp_path
+    ) -> None:
+        """Staging, 2026-11-30: slot u's pointer named an arm retired in
+        September, the engine cold-started, and `promote` refused the
+        bootstrap every week. A pointer naming an arm the register does not
+        score is an empty slot: the null control stands in as the baseline,
+        so the cycle is never a `bootstrap`."""
+        from crucible.config import Settings
+
+        settings = Settings(
+            store_uri=str(tmp_path / "store"),
+            arctic_bucket="unused-in-this-test",
+            strategy_dir=strategy_dir,
+            origins={"store_uri": "test", "strategy_dir": "test"},
+        )
+        sessions = sessions_ending(cycle_date, HORIZON + DECISION_DATES + 1)
+        decision_days = sessions[:DECISION_DATES]
+
+        seed_data_daily(store, source, [*decision_days, cycle_date])
+        for day in decision_days:
+            run_job(
+                "experiment.run",
+                lambda c: universe.produce(c, settings=settings),
+                store=store,
+                trading_day=day,
+            )
+
+        gone = "u:retired_arm:0123456789ab"
+        write_champion(
+            store,
+            _pointer("u", gone, as_of=decision_days[-1].isoformat()),
+            expected=read_champion_etag(store, "u"),
+        )
+
+        def job(ctx):
+            universe.grade(ctx, settings=settings)
+
+        run_job("experiment.grade", job, store=store, trading_day=cycle_date)
+
+        cycle = json.loads(store.get_bytes(arena_cycle_key("u", cycle_date.isoformat())))
+        assert cycle["decision"]["status"] != "bootstrap"
+        source_doc = cycle["incumbent_source"]
+        assert source_doc["source"] == "baseline_control"
+        assert gone in source_doc["reason"]
