@@ -127,5 +127,5 @@ jobs:
     # was cancelled (superseded, or by a human), and never weaker than the
     # `failure()` arm this job already had.
     if: ${{ always() && github.event_name != 'pull_request' && (failure() || (contains(needs.*.result, 'cancelled') && !cancelled())) }}
-    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@52bb0d5435cb10d494b9a3dc6e570f2c760a778f
+    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@6ba98ef933b8f5d70b538a0312f51ddbf050721c
     secrets: inherit
