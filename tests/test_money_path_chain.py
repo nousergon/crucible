@@ -916,9 +916,51 @@ class TestARerunReplacesItsOwnRecordAtItsOwnIndex:
         before = store.get_bytes(_key_of(first_m))
 
         rerun_m = _promote("01JG0000000000000000000003", "m", finished="2026-08-31T14:00:00Z")
-        with pytest.raises(MoneyPathChainError, match="could not claim"):
+        with pytest.raises(MoneyPathChainError, match="already chained past"):
             write_manifest(store, _key_of(rerun_m), rerun_m, sleep=clock.sleep, clock=clock)
         assert store.get_bytes(_key_of(first_m)) == before
+
+
+class TestARerunCannotOverwriteAChainedRecord:
+    """`alpha-engine-config-I15039`: a same-day rerun of a record with
+    successors overwrote its bytes at a fresh index and broke the chain."""
+
+    def _chain_abc(self, store, clock):  # noqa: ANN001, ANN202
+        docs = [
+            _promote("01JG0000000000000000000001", "m", finished="2026-08-31T13:00:00Z"),
+            _promote("01JG0000000000000000000002", "s", finished="2026-08-31T13:10:00Z"),
+            _promote("01JG0000000000000000000003", "r", finished="2026-08-31T13:20:00Z"),
+        ]
+        for doc in docs:
+            write_manifest(store, _key_of(doc), doc, sleep=clock.sleep, clock=clock)
+        return docs
+
+    def test_a_rerun_of_a_mid_chain_record_is_refused_and_the_chain_still_verifies(
+        self, store
+    ) -> None:
+        clock = _FakeClock("2026-08-31T15:00:00Z")
+        a, _b, _c = self._chain_abc(store, clock)
+        before = store.get_bytes(_key_of(a))
+        claims_before = sorted(store.list_keys(MONEY_PATH_CLAIMS_PREFIX))
+
+        rerun_a = _promote("01JG0000000000000000000009", "m", finished="2026-08-31T14:00:00Z")
+        with pytest.raises(MoneyPathChainError, match="already chained past"):
+            write_manifest(store, _key_of(rerun_a), rerun_a, sleep=clock.sleep, clock=clock)
+
+        assert store.get_bytes(_key_of(a)) == before
+        assert sorted(store.list_keys(MONEY_PATH_CLAIMS_PREFIX)) == claims_before
+        verdict = verify_money_path_chain(store)
+        assert verdict.status == "ok", verdict.reason
+        assert len(verdict.records) == 3
+
+    def test_a_rerun_of_the_head_is_still_allowed(self, store) -> None:
+        clock = _FakeClock("2026-08-31T15:00:00Z")
+        _a, _b, c = self._chain_abc(store, clock)
+        rerun_c = _promote("01JG0000000000000000000009", "r", finished="2026-08-31T14:00:00Z")
+        written = write_manifest(store, _key_of(c), rerun_c, sleep=clock.sleep, clock=clock)
+        assert written["money_path_link"]["index"] == 2
+        verdict = verify_money_path_chain(store)
+        assert verdict.status == "ok", verdict.reason
 
 
 class TestTheLocalBackendCreatesAtomically:

@@ -50,7 +50,7 @@ import time
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError as PydanticValidationError
@@ -685,11 +685,53 @@ def write_manifest(
     """
     writes = money_path_writes(manifest)
     if writes:
+        _refuse_overwrite_of_chained_record(store, key, manifest["run_id"])
         manifest = _claim_chain_link(store, key, manifest, writes, sleep=sleep, clock=clock)
     else:
         validate(manifest)
     store.put_bytes(key, json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"))
     return manifest
+
+
+def _refuse_overwrite_of_chained_record(store: Store, key: str, run_id: str) -> None:
+    """Refuse a write over a record a successor has already chained past
+    (`alpha-engine-config-I15039`).
+
+    A rerun of the same job, day and slot writes the SAME key. :func:`_next_link`
+    drops that key from the chain and takes the next index at the head, so when
+    the old record at ``key`` sits mid-chain the rerun claims a fresh index and
+    then overwrites the old record's bytes: the verifier reads a gap at the old
+    index and a `prev_sha256` mismatch at its successor, and the trader refuses
+    its session. The writer allowed what the verifier is built to refuse.
+
+    The record is chained past when the claim for the NEXT index exists, the
+    same test :func:`_claim_index` applies to a rerun of the head. Refusing
+    leaves the original bytes untouched; the verifier is unchanged. A rerun of
+    the head, or of a key holding no money-path record, is not affected.
+    """
+    if not store.exists(key):
+        return
+    existing = load_store_document(store, key)
+    link = existing.get("money_path_link")
+    if not isinstance(link, dict):
+        return
+    index = cast("dict[str, object]", link).get("index")
+    if not isinstance(index, int):
+        return
+    successor_claim = money_path_claim_key(index + 1)
+    if not store.exists(successor_claim):
+        return
+    successor = load_store_document(store, successor_claim)
+    raise MoneyPathChainError(
+        f"run {run_id} would overwrite {key}, which holds money-path chain "
+        f"record {index} (run {existing.get('run_id')!r}), but record "
+        f"{index + 1} (run {successor.get('run_id')!r}, "
+        f"{successor.get('manifest_key')!r}) has already chained past it: its "
+        "`prev_sha256` was computed over the bytes this write would replace, so the "
+        "chain would break and the trader would refuse its session. This manifest "
+        "was NOT written and the existing record is untouched. A repair rerun of a "
+        "chained day must go under a different discriminator, not over this key."
+    )
 
 
 def _claim_chain_link(
