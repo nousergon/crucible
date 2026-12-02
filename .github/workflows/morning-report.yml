@@ -353,7 +353,7 @@ jobs:
 
       - name: Configure AWS credentials via OIDC
         if: steps.once.outputs.skip != 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5  # v6.3.1
         with:
           role-to-assume: ${{ env.REPORT_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -400,5 +400,5 @@ jobs:
     # case it already covered. This workflow's concurrency never cancels a
     # superseded run, so a `cancelled` need here is a timeout or a human.
     if: ${{ always() && (failure() || contains(needs.*.result, 'cancelled')) }}
-    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@52bb0d5435cb10d494b9a3dc6e570f2c760a778f
+    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@6ba98ef933b8f5d70b538a0312f51ddbf050721c
     secrets: inherit
