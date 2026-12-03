@@ -956,7 +956,6 @@ CATALOG: tuple[FeatureSpec, ...] = (
             "score. Null where either factor is null."
         ),
         inputs=("momentum_20d_zscore", "market_stress_zscore"),
-        economic_window_trading_days=20,
         cross_sectional=True,
     ),
     FeatureSpec(
@@ -981,7 +980,6 @@ CATALOG: tuple[FeatureSpec, ...] = (
             "score. Null where either factor is null."
         ),
         inputs=("residual_momentum_252d_skip21d_zscore", "market_stress_zscore"),
-        economic_window_trading_days=252,
         cross_sectional=True,
     ),
     FeatureSpec(
@@ -994,7 +992,6 @@ CATALOG: tuple[FeatureSpec, ...] = (
             "set, times the day's stress score. Null where either factor is null."
         ),
         inputs=("volatility_20d_ratio", "liquidity_pass_raw", "market_stress_zscore"),
-        economic_window_trading_days=20,
         cross_sectional=True,
     ),
 )
