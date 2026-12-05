@@ -283,7 +283,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.44.3" },
     { name = "cvxpy", specifier = ">=1.9.3,<1.10" },
     { name = "jsonschema", specifier = ">=4.26.0" },
-    { name = "krepis", extras = ["openai"], specifier = "==0.59.128" },
+    { name = "krepis", extras = ["openai"], specifier = "==0.59.129" },
     { name = "lightgbm", specifier = ">=4.7.0" },
     { name = "nousergon-lib", extras = ["arcticdb"], marker = "extra == 'arcticdb'", specifier = "==0.124.222" },
     { name = "nousergon-lib", extras = ["github-app", "gates"], specifier = "==0.124.222" },
@@ -540,7 +540,7 @@ wheels = [
 
 [[package]]
 name = "krepis"
-version = "0.59.128"
+version = "0.59.129"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -548,9 +548,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9b/df/1128e4f64f6f28e89e44033b8101493f2bcf76128bec813e991eda13ea0f/krepis-0.59.128.tar.gz", hash = "sha256:54f14d71319a8c035f83c4d090aecc96c5a9333cbec77ff130cc1fd8e51e22b4", size = 890403, upload-time = "2026-12-05T01:06:48.571Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/88/8ac0d65e75cfccf3bf91906b86639f01d9a9c1f310c60fa360c66d96a140/krepis-0.59.129.tar.gz", hash = "sha256:458f957b26e8abe02476477377d711a62cd1503bf790e600e02bdf26328014b1", size = 887229, upload-time = "2026-12-05T01:51:18.98Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/06/af/89627cbb7bfd7fa4470ceb89528945fed56209e41a45fcad39a295811a5b/krepis-0.59.128-py3-none-any.whl", hash = "sha256:971c1bf41cc1109e9dc6a2988e5a889a5c5df24c42e6375c85103067dd5888cb", size = 553824, upload-time = "2026-12-05T01:06:46.659Z" },
+    { url = "https://files.pythonhosted.org/packages/29/63/b46cb50ae22020a478c8e8b90a30790ffedfc1354560eb450b8118173960/krepis-0.59.129-py3-none-any.whl", hash = "sha256:59d33ed4c54ee87c4e496241ff3d96789aa465830b0781c452251b42e0dde453", size = 551526, upload-time = "2026-12-05T01:51:17.242Z" },
 ]
 
 [package.optional-dependencies]
