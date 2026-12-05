@@ -12,7 +12,6 @@ columns and never from whatever the current catalogue happens to be.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, cast
 
 from crucible.features.registry import FeatureSpec, JsonValue, feature_version
@@ -39,6 +38,8 @@ def _latest_fit_version(store: Store, arm_id: str) -> str | None:
     A fitted session is one carrying both `cross_section.json` and its
     `arm_predictions.v1`, the same recognition `_fit_of_record` uses.
     """
+    from crucible.documents import load_store_document  # noqa: PLC0415
+
     prefix = experiments_prefix(arm_id)
     days = sorted(
         key[len(prefix) :].partition("/")[0]
@@ -48,7 +49,7 @@ def _latest_fit_version(store: Store, arm_id: str) -> str | None:
     for day in reversed(days):
         key = arm_predictions_key(arm_id, day)
         if store.exists(key):
-            version = json.loads(store.get_bytes(key)).get("feature_version")
+            version = load_store_document(store, key).get("feature_version")
             return str(version) if version else None
     return None
 
@@ -81,13 +82,15 @@ def catalogue_for_version(store: Store, version: str) -> tuple[FeatureSpec, ...]
     to ``version``: compiling under a name the columns do not earn would write
     a layer an arm's verdict was never computed from.
     """
+    from crucible.documents import load_store_document  # noqa: PLC0415
+
     key = feature_registry_key(version)
     if not store.exists(key):
         raise PinnedCatalogueError(
             f"a live arm is pinned to feature version {version!r} but {key} is absent, "
             "so its catalogue cannot be rebuilt. Refit the arm on the current version."
         )
-    document = cast(dict[str, JsonValue], json.loads(store.get_bytes(key)))
+    document = cast(dict[str, JsonValue], load_store_document(store, key))
     catalogue = tuple(
         FeatureSpec.from_dict(cast(dict[str, JsonValue], raw))
         for raw in cast(list[JsonValue], document["features"])
