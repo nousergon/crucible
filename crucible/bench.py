@@ -145,6 +145,7 @@ def _validator() -> Draft202012Validator:
 
 
 def _validate(document: Mapping[str, object], *, source: str) -> None:
+    """Raise SlotBenchError if the document does not satisfy the slot bench schema."""
     # jsonschema's recursive JSON type cannot express a validated Mapping protocol.
     errors = sorted(
         _validator().iter_errors(  # pyright: ignore[reportUnknownMemberType] - jsonschema yields untyped ValidationError objects
