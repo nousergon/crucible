@@ -30,6 +30,7 @@ from crucible.execution import (
     EXECUTION_METRIC_NAME,
     EXECUTION_N_FLOOR,
     EXECUTION_SHORTFALL_SCHEMA_VERSION,
+    EXECUTION_SHORTFALL_V2_SCHEMA_VERSION,
     FILL_SOURCE_BROKER,
     FILL_SOURCE_SIMULATED_CLOSE,
     SHADOW_BOOK_METRIC_NAME,
@@ -1035,3 +1036,413 @@ class TestControlArmsAreARuledNonBook:
         entry = {**_control("s:control_null_s:0123456789ab"), "status": "control_skipped"}
         with pytest.raises(ExecutionArtifactError):
             validate_shadow_books(_shadow_doc([entry, _book(ARM)]))
+
+
+# -- execution_shortfall.v2 ------------------------------------------------------
+
+V2 = EXECUTION_SHORTFALL_V2_SCHEMA_VERSION
+
+
+def _opt(values: list[float | None]) -> float | None:
+    present = [v for v in values if v is not None]
+    return None if len(present) != len(values) else float(sum(present))
+
+
+def _v2_order(
+    oid: str,
+    *,
+    side: str = "buy",
+    intended: float = 100.0,
+    decision: float = 100.0,
+    arrival: float | None = 100.1,
+    fills: list[tuple[float, float, float | None]] | None = None,
+    mark: float | None = 101.0,
+    status: str | None = None,
+    reason: str | None = None,
+) -> dict:
+    """An order whose figures are computed here, independently of the validator."""
+    sign = 1.0 if side == "buy" else -1.0
+    fills = [] if fills is None else fills
+    filled = sum(q for q, _, _ in fills)
+    if status is None:
+        status = "no_fill" if filled == 0 else ("filled" if filled >= intended else "partial")
+        reason = "nothing executed" if status == "no_fill" else None
+    if filled == 0:
+        delay = execution = fee = 0.0
+    else:
+        delay = None if arrival is None else sign * (arrival - decision) * filled
+        execution = (
+            None if arrival is None else sign * sum(q * (p - arrival) for q, p, _ in fills)
+        )
+        fee = _opt([f for _, _, f in fills])
+    remainder = intended - filled
+    opportunity = (
+        0.0 if remainder <= 0 else (None if mark is None else sign * (mark - decision) * remainder)
+    )
+    gross = _opt([delay, execution, opportunity])
+    net = None if gross is None or fee is None else gross + fee
+    return {
+        "order_id": oid,
+        "symbol": "AAA",
+        "side": side,
+        "intended_quantity": intended,
+        "decided_at_utc": "2026-09-11T19:55:00Z",
+        "decision_price": decision,
+        "submitted_at_utc": "2026-09-11T19:55:02Z",
+        "status": status,
+        "status_reason": reason,
+        "arrival": {
+            "price": arrival,
+            "observed_at_utc": None if arrival is None else "2026-09-11T19:55:02Z",
+        },
+        "executions": [
+            {
+                "execution_id": f"{oid}-x{i}",
+                "executed_at_utc": "2026-09-11T19:56:00Z",
+                "quantity": q,
+                "price": p,
+                "fee_usd": f,
+            }
+            for i, (q, p, f) in enumerate(fills)
+        ],
+        "terminal_mark_price": mark,
+        "filled_quantity": filled,
+        "components_usd": {
+            "delay": delay,
+            "execution": execution,
+            "fee": fee,
+            "unfilled_opportunity": opportunity,
+        },
+        "gross_shortfall_usd": gross,
+        "net_shortfall_usd": net,
+    }
+
+
+def _v2_doc(day: str = DAY, orders: list[dict] | None = None, **overrides: object) -> dict:
+    if orders is None:
+        orders = [_v2_order("o1", fills=[(60, 100.2, 0.5), (40, 100.3, 0.4)])]
+    intended = sum(o["intended_quantity"] * o["decision_price"] for o in orders)
+    filled_decision = sum(o["filled_quantity"] * o["decision_price"] for o in orders)
+    filled_notional = sum(e["quantity"] * e["price"] for o in orders for e in o["executions"])
+    signed = sum(
+        (1.0 if o["side"] == "buy" else -1.0)
+        * (
+            sum(e["quantity"] * e["price"] for e in o["executions"])
+            - o["filled_quantity"] * o["decision_price"]
+        )
+        for o in orders
+    )
+    gross = _opt([o["gross_shortfall_usd"] for o in orders])
+    net = _opt([o["net_shortfall_usd"] for o in orders])
+    weighted = signed / filled_decision * 1e4 if filled_decision > 0 else None
+    n_complete = sum(1 for o in orders if o["net_shortfall_usd"] is not None)
+    doc = {
+        "schema_version": V2,
+        "trading_day": day,
+        "calendar_date": day,
+        "champion": "m:ridge_21d:0123456789ab",
+        "decision_price_basis": DECISION_PRICE_BASIS,
+        "shortfall_scope": "intended_decision_notional_components",
+        "evaluation": {
+            "terminal_horizon_trading_days": 0,
+            "terminal_mark_at_utc": "2026-09-11T20:00:00Z",
+        },
+        "outcome": "computed",
+        "outcome_reason": None,
+        "band": dict(BAND),
+        "orders": orders,
+        "summary": {
+            "n_orders": len(orders),
+            "n_filled": sum(1 for o in orders if o["filled_quantity"] > 0),
+            "n_complete": n_complete,
+            "complete": n_complete == len(orders),
+            "intended_decision_notional_usd": intended,
+            "filled_decision_notional_usd": filled_decision,
+            "filled_notional_usd": filled_notional,
+            "filled_shortfall_usd": signed,
+            "filled_shortfall_bps_notional_weighted": weighted,
+            "components_usd": {
+                name: _opt([o["components_usd"][name] for o in orders])
+                for name in ("delay", "execution", "fee", "unfilled_opportunity")
+            },
+            "gross_shortfall_usd": gross,
+            "net_shortfall_usd": net,
+            "gross_shortfall_bps": None if gross is None else gross / intended * 1e4,
+            "net_shortfall_bps": None if net is None else net / intended * 1e4,
+        },
+        "metrics": [_metric(weighted)],
+    }
+    doc.update(overrides)
+    return doc
+
+
+class TestTheV2Contract:
+    def test_the_schema_is_published_and_v1_stays_readable_with_its_scope_explicit(self) -> None:
+        schema = json.loads((SCHEMAS / "execution_shortfall.v2.json").read_text())
+        Draft202012Validator.check_schema(schema)
+        assert schema["properties"]["schema_version"]["const"] == V2
+        v1 = json.loads((SCHEMAS / "execution_shortfall.v1.json").read_text())
+        assert "LIMITED SCOPE" in v1["description"]
+        assert v1["properties"]["shortfall_scope"]["const"] == "filled_quantity_vs_decision_price"
+        assert validate_execution_shortfall(_shortfall_doc())["schema_version"] == (
+            EXECUTION_SHORTFALL_SCHEMA_VERSION
+        )
+
+    def test_an_unknown_version_is_refused_not_guessed(self) -> None:
+        with pytest.raises(ExecutionArtifactError, match="unreadable execution_shortfall"):
+            validate_execution_shortfall({**_v2_doc(), "schema_version": "execution_shortfall.v3"})
+
+    def test_the_components_of_a_full_fill_are_signed_and_summed(self) -> None:
+        doc = validate_execution_shortfall(_v2_doc())
+        parts = doc["summary"]["components_usd"]
+        assert parts["delay"] == pytest.approx(10.0)
+        assert parts["execution"] == pytest.approx(14.0)
+        assert parts["fee"] == pytest.approx(0.9)
+        assert parts["unfilled_opportunity"] == 0.0
+        assert doc["summary"]["gross_shortfall_usd"] == pytest.approx(24.0)
+        assert doc["summary"]["net_shortfall_usd"] == pytest.approx(24.9)
+        assert doc["summary"]["net_shortfall_bps"] == pytest.approx(24.9)
+        assert doc["summary"]["complete"] is True
+
+    def test_a_partial_fill_charges_the_unfilled_opportunity(self) -> None:
+        order = _v2_order("p", fills=[(60, 100.2, 0.5)])
+        doc = validate_execution_shortfall(_v2_doc(orders=[order]))
+        assert order["status"] == "partial"
+        assert order["components_usd"]["unfilled_opportunity"] == pytest.approx(40.0)
+        assert doc["summary"]["net_shortfall_usd"] == pytest.approx(6 + 6 + 0.5 + 40)
+
+    def test_a_sell_side_gain_is_a_negative_cost(self) -> None:
+        order = _v2_order("s", side="sell", fills=[(100, 100.5, 1.0)], arrival=100.2, mark=99.0)
+        validate_execution_shortfall(_v2_doc(orders=[order]))
+        assert order["components_usd"]["delay"] == pytest.approx(-20.0)
+        assert order["components_usd"]["execution"] == pytest.approx(-30.0)
+
+    @pytest.mark.parametrize("status", ["rejected", "cancelled", "no_fill"])
+    def test_an_order_with_no_fills_costs_only_its_unfilled_opportunity(self, status) -> None:
+        order = _v2_order("n", fills=[], status=status, reason="venue said so", arrival=None)
+        doc = validate_execution_shortfall(_v2_doc(orders=[order]))
+        assert order["components_usd"] == {
+            "delay": 0.0,
+            "execution": 0.0,
+            "fee": 0.0,
+            "unfilled_opportunity": pytest.approx(100.0),
+        }
+        assert doc["summary"]["n_filled"] == 0
+        assert doc["summary"]["filled_shortfall_bps_notional_weighted"] is None
+
+    def test_a_cancelled_remainder_after_a_fill_is_admitted(self) -> None:
+        order = _v2_order("c", fills=[(30, 100.1, 0.1)], status="cancelled", reason="user")
+        validate_execution_shortfall(_v2_doc(orders=[order]))
+
+    @pytest.mark.parametrize(
+        ("kwargs", "unavailable"),
+        [
+            ({"arrival": None}, ("delay", "execution")),
+            ({"fills": [(100, 100.2, None)]}, ("fee",)),
+            ({"mark": None, "fills": [(60, 100.2, 0.5)]}, ("unfilled_opportunity",)),
+        ],
+    )
+    def test_missing_inputs_stay_unavailable_not_zero(self, kwargs, unavailable) -> None:
+        base = {"fills": [(100, 100.2, 0.5)]}
+        order = _v2_order("m", **{**base, **kwargs})
+        doc = validate_execution_shortfall(_v2_doc(orders=[order]))
+        for name in unavailable:
+            assert order["components_usd"][name] is None
+            assert doc["summary"]["components_usd"][name] is None
+        assert doc["summary"]["net_shortfall_usd"] is None
+        assert doc["summary"]["net_shortfall_bps"] is None
+        assert doc["summary"]["complete"] is False
+        zeroed = copy.deepcopy(doc)
+        zeroed["orders"][0]["components_usd"][unavailable[0]] = 0.0
+        with pytest.raises(ExecutionArtifactError, match="never zero"):
+            validate_execution_shortfall(zeroed)
+
+    def test_a_missing_fee_keeps_gross_but_not_net(self) -> None:
+        order = _v2_order("f", fills=[(100, 100.2, None)])
+        doc = validate_execution_shortfall(_v2_doc(orders=[order]))
+        assert doc["summary"]["gross_shortfall_usd"] == pytest.approx(20.0)
+        assert doc["summary"]["net_shortfall_usd"] is None
+
+    def test_a_zeroed_summary_total_is_refused(self) -> None:
+        doc = _v2_doc(orders=[_v2_order("m", arrival=None, fills=[(100, 100.2, 0.5)])])
+        doc["summary"]["gross_shortfall_usd"] = 0.0
+        with pytest.raises(ExecutionArtifactError, match="never zero"):
+            validate_execution_shortfall(doc)
+
+    def test_inconsistent_identities_are_refused(self) -> None:
+        dup_order = _v2_doc(orders=[_v2_order("a", fills=[(100, 100, 0)]), _v2_order("a")])
+        with pytest.raises(ExecutionArtifactError, match="order_id 'a' appears twice"):
+            validate_execution_shortfall(dup_order)
+        dup_exec = _v2_doc(
+            orders=[_v2_order("a", fills=[(100, 100, 0)]), _v2_order("b", fills=[(100, 100, 0)])]
+        )
+        dup_exec["orders"][1]["executions"][0]["execution_id"] = "a-x0"
+        with pytest.raises(ExecutionArtifactError, match="execution_id 'a-x0' appears twice"):
+            validate_execution_shortfall(dup_exec)
+
+    def test_inconsistent_quantities_are_refused(self) -> None:
+        doc = _v2_doc()
+        doc["orders"][0]["filled_quantity"] = 90
+        with pytest.raises(ExecutionArtifactError, match="filled_quantity"):
+            validate_execution_shortfall(doc)
+        over = _v2_doc(orders=[_v2_order("o", fills=[(120, 100, 0)])])
+        with pytest.raises(ExecutionArtifactError, match="intended"):
+            validate_execution_shortfall(over)
+
+    @pytest.mark.parametrize(
+        ("status", "fills"),
+        [("filled", [(50, 100, 0)]), ("partial", [(100, 100, 0)]), ("rejected", [(10, 100, 0)])],
+    )
+    def test_status_must_agree_with_the_executions(self, status, fills) -> None:
+        reason = None if status == "filled" else "r"
+        order = _v2_order("o", fills=fills, status=status, reason=reason)
+        with pytest.raises(ExecutionArtifactError, match=status):
+            validate_execution_shortfall(_v2_doc(orders=[order]))
+
+    def test_a_reasonless_reject_is_refused(self) -> None:
+        order = _v2_order("o", fills=[], status="rejected", reason=None)
+        with pytest.raises(ExecutionArtifactError, match="status_reason"):
+            validate_execution_shortfall(_v2_doc(orders=[order]))
+
+    def test_inconsistent_component_and_summary_totals_are_refused(self) -> None:
+        doc = _v2_doc()
+        doc["orders"][0]["components_usd"]["delay"] = 11.0
+        with pytest.raises(ExecutionArtifactError, match="component delay"):
+            validate_execution_shortfall(doc)
+        doc = _v2_doc()
+        doc["summary"]["net_shortfall_usd"] += 1.0
+        with pytest.raises(ExecutionArtifactError, match="summary.net_shortfall_usd"):
+            validate_execution_shortfall(doc)
+        doc = _v2_doc()
+        doc["metrics"] = [_metric(1234.0)]
+        with pytest.raises(ExecutionArtifactError, match="value"):
+            validate_execution_shortfall(doc)
+
+    def test_a_mark_needs_an_evaluation_instant(self) -> None:
+        doc = _v2_doc()
+        doc["evaluation"]["terminal_mark_at_utc"] = None
+        with pytest.raises(ExecutionArtifactError, match="terminal_mark_at_utc"):
+            validate_execution_shortfall(doc)
+
+
+def _v2_week(orders_for: dict[str, list[dict]]) -> dict[str, dict]:
+    return {day: _v2_doc(day, orders=orders) for day, orders in orders_for.items()}
+
+
+def _full(i: int, day_index: int, **kwargs: object) -> dict:
+    return _v2_order(
+        f"d{day_index}o{i}", fills=[(100, 100.02 + 0.01 * (i + day_index), 0.01)], **kwargs
+    )
+
+
+class TestTheV2Reducer:
+    def test_a_complete_window_reports_gross_net_and_components(self, tmp_path) -> None:
+        docs = _v2_week({d: [_full(i, k) for i in range(5)] for k, d in enumerate(WEEK)})
+        store = _week_store(tmp_path, docs)
+        reading = reduce_execution_window(store, WEEK)
+        cost = reading.cost
+        assert cost is not None and cost.complete
+        assert cost.n_orders == cost.n_complete == 25
+        assert cost.gross_usd is not None and cost.net_usd is not None
+        assert cost.net_usd == pytest.approx(cost.gross_usd + cost.components_usd["fee"])
+        assert cost.intended_decision_notional_usd == pytest.approx(25 * 10_000)
+        assert cost.net_bps == pytest.approx(cost.net_usd / 250_000 * 1e4)
+        assert reading.n_filled == 25
+        row = _execution_row(store)
+        assert row["cost"]["complete"] is True
+        assert row["cost"]["net_shortfall_bps"] == pytest.approx(cost.net_bps)
+        assert row["cost"]["net_ci_clustering"] == "trading_day"
+        assert set(row["cost"]["components_bps"]) == {
+            "delay",
+            "execution",
+            "fee",
+            "unfilled_opportunity",
+        }
+
+    def test_incomplete_inputs_cannot_produce_a_green_complete_cost(self, tmp_path) -> None:
+        complete = _week_store(
+            tmp_path / "c",
+            _v2_week({d: [_full(i, k) for i in range(5)] for k, d in enumerate(WEEK)}),
+        )
+        assert "cannot grade GREEN" not in _execution_row(complete)["status_reason"]
+        gapped = {d: [_full(i, k) for i in range(5)] for k, d in enumerate(WEEK)}
+        gapped[WEEK[0]][0] = _full(0, 0, arrival=None)
+        store = _week_store(tmp_path / "g", _v2_week(gapped))
+        row = _execution_row(store)
+        assert row["status"] in ("N/A-MISSING-INPUT", "RED")
+        assert "cannot grade GREEN" in row["status_reason"]
+        assert row["cost"]["complete"] is False
+        assert row["cost"]["net_shortfall_usd"] is None
+        assert row["cost"]["components_usd"]["delay"] is None
+        assert row["cost"]["n_orders_complete"] == 24
+        assert any("delay unavailable" in r for r in row["cost"]["incomplete_reasons"])
+
+    def test_a_window_with_a_missing_session_is_not_complete(self, tmp_path) -> None:
+        docs = _v2_week({d: [_full(i, k) for i in range(5)] for k, d in enumerate(WEEK[:4])})
+        reading = reduce_execution_window(_week_store(tmp_path, docs), WEEK)
+        assert reading.cost is not None and not reading.cost.complete
+
+    def test_a_not_computed_v2_session_is_not_complete(self, tmp_path) -> None:
+        docs = _v2_week({d: [_full(i, k) for i in range(5)] for k, d in enumerate(WEEK)})
+        docs[WEEK[2]] = _v2_doc(
+            WEEK[2],
+            outcome="not_computed",
+            outcome_reason="fills feed down",
+            summary=None,
+            metrics=[],
+        )
+        row = _execution_row(_week_store(tmp_path, docs))
+        assert row["status"] == "RED"
+        assert row["cost"]["complete"] is False
+
+    def test_mixed_versions_pool_the_headline_but_never_claim_a_complete_cost(
+        self, tmp_path
+    ) -> None:
+        docs = {d: _shortfall_doc(d, orders=_many_orders(5, 100.02)) for d in WEEK[:2]}
+        docs |= _v2_week({d: [_full(i, k) for i in range(5)] for k, d in enumerate(WEEK[2:])})
+        store = _week_store(tmp_path, docs)
+        reading = reduce_execution_window(store, WEEK)
+        assert reading.v1_sessions == tuple(WEEK[:2])
+        assert reading.v2_sessions == tuple(WEEK[2:])
+        assert reading.n_filled == 25
+        assert reading.cost is not None and not reading.cost.complete
+        assert reading.cost.n_orders == 15, "v1 orders carry no cost and are not in it"
+        row = _execution_row(store)
+        assert row["status"] in ("N/A-MISSING-INPUT", "RED")
+        assert any("v1" in r for r in row["cost"]["incomplete_reasons"])
+        assert row["sessions_v1"] == WEEK[:2]
+
+    def test_a_v1_only_window_has_no_cost_block_and_is_unchanged(self, tmp_path) -> None:
+        docs = {d: _shortfall_doc(d, orders=_many_orders(5, 100.02)) for d in WEEK}
+        row = _execution_row(_week_store(tmp_path, docs))
+        assert row["cost"] is None
+        assert "cannot grade GREEN" not in row["status_reason"]
+
+    def test_all_unfilled_sessions_have_a_cost_but_no_filled_figure(self, tmp_path) -> None:
+        orders = [
+            _v2_order("r", fills=[], status="rejected", reason="halted", arrival=None),
+            _v2_order("c", fills=[], status="cancelled", reason="user", arrival=None),
+        ]
+        store = _week_store(tmp_path, {DAY: _v2_doc(orders=orders)})
+        reading = reduce_execution_window(store, [DAY])
+        assert reading.weighted_bps is None
+        assert reading.cost is not None and reading.cost.complete
+        assert reading.cost.net_usd == pytest.approx(200.0)
+        assert reading.cost.components_usd["unfilled_opportunity"] == pytest.approx(200.0)
+
+    def test_the_cost_interval_clusters_by_trading_day(self, tmp_path) -> None:
+        docs = _v2_week({d: [_full(i, k) for i in range(5)] for k, d in enumerate(WEEK)})
+        store = _week_store(tmp_path, docs)
+        cost = reduce_execution_window(store, WEEK).cost
+        assert cost is not None
+        assert set(cost.order_day) == set(WEEK) and len(cost.order_day) == 25
+        row = _execution_row(store)
+        low, high = weighted_shortfall_ci(cost.order_net_bps, cost.order_weight, cost.order_day)
+        assert (row["cost"]["net_ci_low_bps"], row["cost"]["net_ci_high_bps"]) == (low, high)
+        # One day is one observation of that day's common factor: no interval.
+        one = _week_store(tmp_path / "one", {DAY: _v2_doc(orders=[_full(i, 0) for i in range(8)])})
+        single = reduce_execution_window(one, [DAY]).cost
+        assert single is not None
+        assert weighted_shortfall_ci(
+            single.order_net_bps, single.order_weight, single.order_day
+        ) == (None, None)

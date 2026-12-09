@@ -1,0 +1,471 @@
+{
+  "$id": "https://github.com/nousergon/crucible/schemas/execution_shortfall.v2.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "execution_shortfall.v2",
+  "description": "One trading session's implementation shortfall DECOMPOSED against the intended decision notional, written by the trader (`nousergon/crucible-trader`) at `crucible.execution.execution_shortfall_key(trading_day)` and reduced by `crucible.report`. Supersedes `execution_shortfall.v1` for new documents; v1 documents stay readable and keep their limited scope (filled quantity versus decision price, no arrival, fees or unfilled opportunity). Per order: stable order and execution identities, intended and filled quantity, the arrival observation, per-execution fees and the terminal evaluation mark. Signed components (positive is a cost, side_sign = +1 buy, -1 sell): delay = side_sign x (arrival - decision) x filled; execution = side_sign x sum(q_i x (price_i - arrival)); fee = sum(fee_i); unfilled_opportunity = side_sign x (terminal_mark - decision) x (intended - filled). gross = delay + execution + unfilled_opportunity; net = gross + fee. A missing arrival, fee or terminal mark is `null` and every component or total that needs it is `null` — NEVER zero. Cross-field rules JSON Schema cannot state (identity uniqueness, quantity and status agreement, component and summary re-derivation, null propagation) are enforced by `crucible.execution.validate_execution_shortfall`, which every consumer calls.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "trading_day",
+    "calendar_date",
+    "champion",
+    "decision_price_basis",
+    "shortfall_scope",
+    "evaluation",
+    "outcome",
+    "outcome_reason",
+    "band",
+    "orders",
+    "summary",
+    "metrics"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "execution_shortfall.v2"
+    },
+    "trading_day": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "calendar_date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "champion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "decision_price_basis": {
+      "const": "sizing_decision"
+    },
+    "shortfall_scope": {
+      "const": "intended_decision_notional_components",
+      "description": "Components are stated against the INTENDED decision notional (intended quantity x decision price), so an unfilled remainder is a visible cost rather than an averaged-away gap."
+    },
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "terminal_horizon_trading_days",
+        "terminal_mark_at_utc"
+      ],
+      "description": "The terminal evaluation the unfilled-opportunity component is marked at.",
+      "properties": {
+        "terminal_horizon_trading_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Trading days after the decision session at which the terminal mark is taken (0 = the decision session's close)."
+        },
+        "terminal_mark_at_utc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+          "description": "The instant the terminal marks were observed; null when no mark was observed."
+        }
+      }
+    },
+    "outcome": {
+      "enum": [
+        "computed",
+        "no_orders",
+        "not_computed"
+      ]
+    },
+    "outcome_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fill_source": {
+      "enum": [
+        "broker",
+        "simulated_close"
+      ],
+      "description": "As in v1: absent means `broker`; `simulated_close` is named and never pooled."
+    },
+    "band": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseline_bps",
+        "upper_bps",
+        "placeholder"
+      ],
+      "properties": {
+        "baseline_bps": {
+          "type": "number"
+        },
+        "upper_bps": {
+          "type": "number"
+        },
+        "placeholder": {
+          "type": "boolean"
+        }
+      }
+    },
+    "orders": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Order"
+      }
+    },
+    "summary": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "n_orders",
+        "n_filled",
+        "n_complete",
+        "complete",
+        "intended_decision_notional_usd",
+        "filled_decision_notional_usd",
+        "filled_notional_usd",
+        "filled_shortfall_usd",
+        "filled_shortfall_bps_notional_weighted",
+        "components_usd",
+        "gross_shortfall_usd",
+        "net_shortfall_usd",
+        "gross_shortfall_bps",
+        "net_shortfall_bps"
+      ],
+      "description": "Null only when outcome is `not_computed`. Every total that needs an unavailable input is null.",
+      "properties": {
+        "n_orders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "n_filled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "n_complete": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Orders whose four components are all available."
+        },
+        "complete": {
+          "type": "boolean",
+          "description": "True iff every order is complete."
+        },
+        "intended_decision_notional_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "filled_decision_notional_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "filled_notional_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "filled_shortfall_usd": {
+          "type": "number",
+          "description": "side_sign x (filled notional - filled decision notional) summed: the v1-scope figure, computable without arrival, fees or a mark."
+        },
+        "filled_shortfall_bps_notional_weighted": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "filled_shortfall_usd / filled_decision_notional_usd x 1e4; null iff nothing filled. The value of the `execution_shortfall_bps` metric."
+        },
+        "components_usd": {
+          "$ref": "#/$defs/Components"
+        },
+        "gross_shortfall_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "net_shortfall_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gross_shortfall_bps": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "gross_shortfall_usd / intended_decision_notional_usd x 1e4."
+        },
+        "net_shortfall_bps": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "net_shortfall_usd / intended_decision_notional_usd x 1e4."
+        }
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MetricRecordRow"
+      }
+    }
+  },
+  "$defs": {
+    "Components": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delay",
+        "execution",
+        "fee",
+        "unfilled_opportunity"
+      ],
+      "properties": {
+        "delay": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "execution": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fee": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unfilled_opportunity": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "Order": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "order_id",
+        "symbol",
+        "side",
+        "intended_quantity",
+        "decided_at_utc",
+        "decision_price",
+        "submitted_at_utc",
+        "status",
+        "status_reason",
+        "arrival",
+        "executions",
+        "terminal_mark_price",
+        "filled_quantity",
+        "components_usd",
+        "gross_shortfall_usd",
+        "net_shortfall_usd"
+      ],
+      "properties": {
+        "order_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "side": {
+          "enum": [
+            "buy",
+            "sell"
+          ]
+        },
+        "intended_quantity": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "decided_at_utc": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+        },
+        "decision_price": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "submitted_at_utc": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+        },
+        "status": {
+          "enum": [
+            "filled",
+            "partial",
+            "rejected",
+            "cancelled",
+            "no_fill"
+          ],
+          "description": "filled: executions sum to the intended quantity. partial: 0 < filled < intended. rejected and no_fill: nothing filled. cancelled: the remainder was cancelled; anything below the intended quantity (zero included) is allowed."
+        },
+        "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Required (non-empty) for rejected, cancelled and no_fill."
+        },
+        "arrival": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "price",
+            "observed_at_utc"
+          ],
+          "description": "The arrival observation at submission. Both null when it was not observed; a null arrival makes delay and execution unavailable for any order with fills.",
+          "properties": {
+            "price": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "exclusiveMinimum": 0
+            },
+            "observed_at_utc": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+            }
+          }
+        },
+        "executions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Execution"
+          }
+        },
+        "terminal_mark_price": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "description": "The price at the document's terminal evaluation; null when unobserved."
+        },
+        "filled_quantity": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Sum of the executions' quantities."
+        },
+        "components_usd": {
+          "$ref": "#/$defs/Components"
+        },
+        "gross_shortfall_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "net_shortfall_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "Execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_id",
+        "executed_at_utc",
+        "quantity",
+        "price",
+        "fee_usd"
+      ],
+      "properties": {
+        "execution_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "executed_at_utc": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+        },
+        "quantity": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "price": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "fee_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "This execution's fee; null when the fee was not reported (unavailable, not zero)."
+        }
+      }
+    },
+    "MetricRecordRow": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "name",
+        "module",
+        "metric_type",
+        "n_floor",
+        "status",
+        "status_reason",
+        "source_path",
+        "last_updated_utc"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "module": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metric_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n_floor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

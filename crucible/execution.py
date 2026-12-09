@@ -70,6 +70,10 @@ __all__ = [
     "EXECUTION_METRIC_NAME",
     "EXECUTION_N_FLOOR",
     "EXECUTION_SHORTFALL_SCHEMA_VERSION",
+    "EXECUTION_SHORTFALL_SCHEMA_VERSIONS",
+    "EXECUTION_SHORTFALL_V2_SCHEMA_VERSION",
+    "COST_COMPONENTS",
+    "ExecutionCost",
     "FILL_SOURCE_BROKER",
     "FILL_SOURCE_SIMULATED_CLOSE",
     "SHADOW_BOOKS_SCHEMA_VERSION",
@@ -90,6 +94,15 @@ __all__ = [
 ]
 
 EXECUTION_SHORTFALL_SCHEMA_VERSION = "execution_shortfall.v1"
+#: The decomposed contract: arrival, per-execution fees, terminal mark and
+#: unfilled opportunity, against the intended decision notional. v1 stays
+#: readable with its limited scope (filled quantity versus decision price).
+EXECUTION_SHORTFALL_V2_SCHEMA_VERSION = "execution_shortfall.v2"
+EXECUTION_SHORTFALL_SCHEMA_VERSIONS = (
+    EXECUTION_SHORTFALL_SCHEMA_VERSION,
+    EXECUTION_SHORTFALL_V2_SCHEMA_VERSION,
+)
+COST_COMPONENTS = ("delay", "execution", "fee", "unfilled_opportunity")
 SHADOW_BOOKS_SCHEMA_VERSION = "shadow_books.v1"
 
 #: The only decision-price basis the artifact admits: the price at the instant
@@ -203,11 +216,26 @@ def _utc(stamp: str) -> dt.datetime:
 def validate_execution_shortfall(
     document: Mapping[str, Any], *, origin: str = EXECUTION_SHORTFALL_SCHEMA_VERSION
 ) -> dict[str, Any]:
-    """Validate one `execution_shortfall.v1` document, schema AND cross-field rules.
+    """Validate one `execution_shortfall` document (v1 or v2), schema AND cross-field rules.
 
     The single validator both sides call: the trader before it writes, the
-    report before it reduces. Returns the document as a plain dict.
+    report before it reduces. Dispatches on ``schema_version``; any other
+    version is refused rather than guessed at. Returns the document as a plain
+    dict.
     """
+    version = document.get("schema_version")
+    if version == EXECUTION_SHORTFALL_V2_SCHEMA_VERSION:
+        return _validate_execution_shortfall_v2(document, origin)
+    if version != EXECUTION_SHORTFALL_SCHEMA_VERSION:
+        raise ExecutionArtifactError(
+            f"{origin}: unreadable execution_shortfall schema_version {version!r}; readable "
+            f"versions are {EXECUTION_SHORTFALL_SCHEMA_VERSION!r} and "
+            f"{EXECUTION_SHORTFALL_V2_SCHEMA_VERSION!r}"
+        )
+    return _validate_execution_shortfall_v1(document, origin)
+
+
+def _validate_execution_shortfall_v1(document: Mapping[str, Any], origin: str) -> dict[str, Any]:
     _schema_errors(document, EXECUTION_SHORTFALL_SCHEMA_VERSION, origin)
     doc = dict(document)
     outcome = doc["outcome"]
@@ -372,6 +400,321 @@ def _validate_order(order: Mapping[str, Any], origin: str) -> None:
             )
 
 
+# -- execution_shortfall.v2 ------------------------------------------------------
+
+
+def _opt_sum(values: Sequence[float | None]) -> float | None:
+    """A sum that stays UNAVAILABLE when any term is: a missing input is never zero."""
+    total = 0.0
+    for value in values:
+        if value is None:
+            return None
+        total += value
+    return total
+
+
+def _same(actual: float | None, derived: float | None) -> bool:
+    if actual is None or derived is None:
+        return actual is None and derived is None
+    return _close(float(actual), derived)
+
+
+def _derive_order_v2(order: Mapping[str, Any]) -> dict[str, Any]:
+    """Every figure an order's own inputs determine; `None` where an input is missing."""
+    sign = 1.0 if order["side"] == "buy" else -1.0
+    intended = float(order["intended_quantity"])
+    decision = float(order["decision_price"])
+    executions = order["executions"]
+    filled = float(sum(e["quantity"] for e in executions))
+    filled_notional = float(sum(e["quantity"] * e["price"] for e in executions))
+    arrival = order["arrival"]["price"]
+    mark = order["terminal_mark_price"]
+    unfilled = intended - filled
+    delay: float | None
+    execution: float | None
+    fee: float | None
+    if filled == 0:
+        delay = execution = fee = 0.0
+    else:
+        delay = None if arrival is None else sign * (arrival - decision) * filled
+        execution = None if arrival is None else sign * (filled_notional - arrival * filled)
+        fee = _opt_sum([e["fee_usd"] for e in executions])
+    if unfilled <= intended * _REL_TOL:
+        opportunity: float | None = 0.0
+    else:
+        opportunity = None if mark is None else sign * (mark - decision) * unfilled
+    gross = _opt_sum([delay, execution, opportunity])
+    net = None if gross is None or fee is None else gross + fee
+    return {
+        "sign": sign,
+        "filled_quantity": filled,
+        "filled_notional": filled_notional,
+        "filled_decision_notional": filled * decision,
+        "intended_decision_notional": intended * decision,
+        "filled_shortfall_usd": sign * (filled_notional - filled * decision),
+        "components_usd": {
+            "delay": delay,
+            "execution": execution,
+            "fee": fee,
+            "unfilled_opportunity": opportunity,
+        },
+        "gross_shortfall_usd": gross,
+        "net_shortfall_usd": net,
+    }
+
+
+def _validate_order_v2(order: Mapping[str, Any], origin: str) -> dict[str, Any]:
+    oid = order["order_id"]
+    decided = _utc(order["decided_at_utc"])
+    submitted = _utc(order["submitted_at_utc"])
+    if submitted < decided:
+        raise ExecutionArtifactError(
+            f"{origin}: order {oid!r} submitted at {order['submitted_at_utc']} before its "
+            f"sizing decision at {order['decided_at_utc']}"
+        )
+    arrival = order["arrival"]
+    if (arrival["price"] is None) != (arrival["observed_at_utc"] is None):
+        raise ExecutionArtifactError(
+            f"{origin}: order {oid!r} arrival carries a price without an observation time (or "
+            "the reverse); an arrival is observed or it is unavailable"
+        )
+    if arrival["observed_at_utc"] is not None and _utc(arrival["observed_at_utc"]) < decided:
+        raise ExecutionArtifactError(
+            f"{origin}: order {oid!r} arrival observed before its sizing decision"
+        )
+    seen: set[str] = set()
+    for execution in order["executions"]:
+        if execution["execution_id"] in seen:
+            raise ExecutionArtifactError(
+                f"{origin}: order {oid!r} lists execution {execution['execution_id']!r} twice"
+            )
+        seen.add(execution["execution_id"])
+        if _utc(execution["executed_at_utc"]) < submitted:
+            raise ExecutionArtifactError(
+                f"{origin}: order {oid!r} execution {execution['execution_id']!r} precedes "
+                "its submission"
+            )
+    derived = _derive_order_v2(order)
+    filled = derived["filled_quantity"]
+    intended = float(order["intended_quantity"])
+    if filled > intended * (1 + _REL_TOL):
+        raise ExecutionArtifactError(
+            f"{origin}: order {oid!r} executions total {filled} of {intended} intended"
+        )
+    if not _close(float(order["filled_quantity"]), filled):
+        raise ExecutionArtifactError(
+            f"{origin}: order {oid!r} filled_quantity {order['filled_quantity']} != sum of its "
+            f"executions {filled}"
+        )
+    status = order["status"]
+    fully = filled >= intended * (1 - _REL_TOL)
+    if status == "filled" and not fully:
+        raise ExecutionArtifactError(
+            f"{origin}: order {oid!r} is 'filled' but executed {filled} of {intended}"
+        )
+    if status == "partial" and (filled == 0 or fully):
+        raise ExecutionArtifactError(
+            f"{origin}: order {oid!r} is 'partial' but executed {filled} of {intended}"
+        )
+    if status in ("rejected", "no_fill") and filled != 0:
+        raise ExecutionArtifactError(f"{origin}: {status} order {oid!r} carries executions")
+    if status == "cancelled" and fully:
+        raise ExecutionArtifactError(f"{origin}: cancelled order {oid!r} is fully executed")
+    needs_reason = status in ("rejected", "cancelled", "no_fill")
+    if needs_reason and not (order["status_reason"] or "").strip():
+        raise ExecutionArtifactError(f"{origin}: {status} order {oid!r} names no status_reason")
+    if not needs_reason and order["status_reason"] is not None:
+        raise ExecutionArtifactError(f"{origin}: {status} order {oid!r} carries a status_reason")
+    for name in COST_COMPONENTS:
+        if not _same(order["components_usd"][name], derived["components_usd"][name]):
+            raise ExecutionArtifactError(
+                f"{origin}: order {oid!r} component {name} {order['components_usd'][name]} != "
+                f"{derived['components_usd'][name]} re-derived from its inputs (a missing input "
+                "is null, never zero)"
+            )
+    for name in ("gross_shortfall_usd", "net_shortfall_usd"):
+        if not _same(order[name], derived[name]):
+            raise ExecutionArtifactError(
+                f"{origin}: order {oid!r} {name} {order[name]} != {derived[name]} re-derived "
+                "from its components"
+            )
+    return derived
+
+
+def _validate_execution_shortfall_v2(document: Mapping[str, Any], origin: str) -> dict[str, Any]:
+    _schema_errors(document, EXECUTION_SHORTFALL_V2_SCHEMA_VERSION, origin)
+    doc = dict(document)
+    outcome = doc["outcome"]
+    orders = doc["orders"]
+    band = doc["band"]
+    if not band["upper_bps"] > band["baseline_bps"]:
+        raise ExecutionArtifactError(
+            f"{origin}: band upper_bps {band['upper_bps']} does not exceed baseline_bps "
+            f"{band['baseline_bps']}"
+        )
+    if outcome == "computed":
+        if doc["outcome_reason"] is not None:
+            raise ExecutionArtifactError(f"{origin}: a computed document carries no outcome_reason")
+        if not orders:
+            raise ExecutionArtifactError(
+                f"{origin}: outcome 'computed' with zero orders; that is 'no_orders'"
+            )
+    elif not (doc["outcome_reason"] or "").strip():
+        raise ExecutionArtifactError(f"{origin}: outcome {outcome!r} must name its reason")
+    if outcome == "no_orders" and orders:
+        raise ExecutionArtifactError(
+            f"{origin}: outcome 'no_orders' carries {len(orders)} order(s)"
+        )
+
+    order_ids: set[str] = set()
+    execution_ids: set[str] = set()
+    derived_orders: list[dict[str, Any]] = []
+    evaluation = doc["evaluation"]
+    for order in orders:
+        if order["order_id"] in order_ids:
+            raise ExecutionArtifactError(f"{origin}: order_id {order['order_id']!r} appears twice")
+        order_ids.add(order["order_id"])
+        for execution in order["executions"]:
+            if execution["execution_id"] in execution_ids:
+                raise ExecutionArtifactError(
+                    f"{origin}: execution_id {execution['execution_id']!r} appears twice in the "
+                    "document; a duplicated execution double-counts its fill and fee"
+                )
+            execution_ids.add(execution["execution_id"])
+        derived_orders.append(_validate_order_v2(order, origin))
+        if order["terminal_mark_price"] is not None:
+            marked_at = evaluation["terminal_mark_at_utc"]
+            if marked_at is None:
+                raise ExecutionArtifactError(
+                    f"{origin}: order {order['order_id']!r} carries a terminal mark but the "
+                    "evaluation names no terminal_mark_at_utc"
+                )
+            if _utc(marked_at) < _utc(order["submitted_at_utc"]):
+                raise ExecutionArtifactError(
+                    f"{origin}: terminal mark for {order['order_id']!r} predates its submission"
+                )
+
+    summary = doc["summary"]
+    metrics = _metric_rows(doc, origin)
+    if outcome == "not_computed":
+        if summary is not None:
+            raise ExecutionArtifactError(f"{origin}: a not_computed document carries a summary")
+        return doc
+    if summary is None:
+        raise ExecutionArtifactError(f"{origin}: outcome {outcome!r} requires a summary")
+
+    intended_notional = sum(d["intended_decision_notional"] for d in derived_orders)
+    filled_decision = sum(d["filled_decision_notional"] for d in derived_orders)
+    filled_shortfall = sum(d["filled_shortfall_usd"] for d in derived_orders)
+    components = {
+        name: _opt_sum([d["components_usd"][name] for d in derived_orders])
+        for name in COST_COMPONENTS
+    }
+    gross = _opt_sum([d["gross_shortfall_usd"] for d in derived_orders])
+    net = _opt_sum([d["net_shortfall_usd"] for d in derived_orders])
+    n_complete = sum(1 for d in derived_orders if d["net_shortfall_usd"] is not None)
+    weighted = filled_shortfall / filled_decision * 1e4 if filled_decision > 0 else None
+    exact = {
+        "n_orders": len(orders),
+        "n_filled": sum(1 for d in derived_orders if d["filled_quantity"] > 0),
+        "n_complete": n_complete,
+        "complete": n_complete == len(orders),
+    }
+    for name, value in exact.items():
+        if summary[name] != value:
+            raise ExecutionArtifactError(
+                f"{origin}: summary.{name} is {summary[name]} but the orders give {value}"
+            )
+    approx: dict[str, float | None] = {
+        "intended_decision_notional_usd": intended_notional,
+        "filled_decision_notional_usd": filled_decision,
+        "filled_notional_usd": sum(d["filled_notional"] for d in derived_orders),
+        "filled_shortfall_usd": filled_shortfall,
+        "filled_shortfall_bps_notional_weighted": weighted,
+        "gross_shortfall_usd": gross,
+        "net_shortfall_usd": net,
+        "gross_shortfall_bps": None
+        if gross is None or intended_notional <= 0
+        else gross / intended_notional * 1e4,
+        "net_shortfall_bps": None
+        if net is None or intended_notional <= 0
+        else net / intended_notional * 1e4,
+    }
+    for name, derived_value in approx.items():
+        if not _same(summary[name], derived_value):
+            raise ExecutionArtifactError(
+                f"{origin}: summary.{name} {summary[name]} != {derived_value} derived from the "
+                "orders (an unavailable input keeps the total null, never zero)"
+            )
+    for name in COST_COMPONENTS:
+        if not _same(summary["components_usd"][name], components[name]):
+            raise ExecutionArtifactError(
+                f"{origin}: summary.components_usd.{name} {summary['components_usd'][name]} != "
+                f"{components[name]} summed from the orders"
+            )
+
+    if outcome == "computed":
+        named = [m for m in metrics if m["name"] == EXECUTION_METRIC_NAME]
+        if len(named) != 1:
+            raise ExecutionArtifactError(
+                f"{origin}: a computed document carries {len(named)} "
+                f"{EXECUTION_METRIC_NAME!r} metric(s), exactly one required"
+            )
+        value = named[0].get("value")
+        if not _same(None if value is None else float(value), weighted):
+            raise ExecutionArtifactError(
+                f"{origin}: metric {EXECUTION_METRIC_NAME!r} value {value} != summary "
+                f"filled_shortfall_bps_notional_weighted {weighted}"
+            )
+    return doc
+
+
+@dataclass(frozen=True)
+class ExecutionCost:
+    """The decomposed cost over a window's v2 sessions, against intended decision notional.
+
+    A component is ``None`` when ANY contributing input was unavailable;
+    ``complete`` is True only when every order, in every session of the window,
+    carried all four components. v1 sessions, missing sessions, producer
+    failures and simulated fills each make it False and are named in
+    ``incomplete_reasons``.
+    """
+
+    n_orders: int
+    n_complete: int
+    intended_decision_notional_usd: float
+    components_usd: dict[str, float | None]
+    gross_usd: float | None
+    net_usd: float | None
+    incomplete_reasons: tuple[str, ...]
+    #: Complete orders only: net bps against the order's intended notional, its
+    #: weight (that notional) and its trading day — the CI clusters on the day.
+    order_net_bps: tuple[float, ...]
+    order_weight: tuple[float, ...]
+    order_day: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return self.n_orders > 0 and not self.incomplete_reasons
+
+    def _bps(self, usd: float | None) -> float | None:
+        if usd is None or self.intended_decision_notional_usd <= 0:
+            return None
+        return usd / self.intended_decision_notional_usd * 1e4
+
+    @property
+    def gross_bps(self) -> float | None:
+        return self._bps(self.gross_usd)
+
+    @property
+    def net_bps(self) -> float | None:
+        return self._bps(self.net_usd)
+
+    @property
+    def components_bps(self) -> dict[str, float | None]:
+        return {name: self._bps(value) for name, value in self.components_usd.items()}
+
+
 @dataclass(frozen=True)
 class ExecutionWindow:
     """What the trader filed over a window of sessions, reduced but not graded."""
@@ -392,6 +735,11 @@ class ExecutionWindow:
     #: Sessions whose `computed` document says `fill_source: simulated_close`.
     #: Named, and never pooled into the orders above (`alpha-engine-config-I12685`).
     simulated: tuple[str, ...] = field(default=())
+    #: Sessions by contract version actually read (`no_orders` and `not_computed` included).
+    v1_sessions: tuple[str, ...] = field(default=())
+    v2_sessions: tuple[str, ...] = field(default=())
+    #: The decomposed cost over the v2 sessions; None when the window holds no v2 document.
+    cost: ExecutionCost | None = field(default=None)
 
     @property
     def filed_any(self) -> bool:
@@ -434,6 +782,18 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
     total_decision_notional = 0.0
     total_shortfall = 0.0
     band: dict[str, Any] | None = None
+    v1_days: list[str] = []
+    v2_days: list[str] = []
+    reasons: list[str] = []
+    cost_orders = 0
+    cost_complete = 0
+    cost_intended = 0.0
+    cost_parts: dict[str, list[float | None]] = {name: [] for name in COST_COMPONENTS}
+    cost_gross: list[float | None] = []
+    cost_net: list[float | None] = []
+    cost_bps: list[float] = []
+    cost_weight: list[float] = []
+    cost_day: list[str] = []
     for day in sessions:
         key = execution_shortfall_key(day)
         if not store.exists(key):
@@ -446,6 +806,8 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
                 "another session's key would grade that session with this one's fills"
             )
         sources.append(key)
+        is_v2 = doc["schema_version"] == EXECUTION_SHORTFALL_V2_SCHEMA_VERSION
+        (v2_days if is_v2 else v1_days).append(day)
         if band is None:
             band = dict(doc["band"])
         elif dict(doc["band"]) != band:
@@ -458,9 +820,40 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
             continue
         if doc["outcome"] == "not_computed":
             not_computed.append((day, str(doc["outcome_reason"])))
+            reasons.append(f"{day}: shortfall was not computed")
             continue
         if doc.get("fill_source", FILL_SOURCE_BROKER) == FILL_SOURCE_SIMULATED_CLOSE:
             simulated.append(day)
+            reasons.append(f"{day}: fills were simulated, not measured")
+            continue
+        if is_v2:
+            for order in doc["orders"]:
+                derived = _derive_order_v2(order)
+                intended_o = derived["intended_decision_notional"]
+                cost_orders += 1
+                cost_intended += intended_o
+                for name in COST_COMPONENTS:
+                    cost_parts[name].append(order["components_usd"][name])
+                    if order["components_usd"][name] is None:
+                        reasons.append(f"{day}/{order['order_id']}: {name} unavailable")
+                cost_gross.append(order["gross_shortfall_usd"])
+                cost_net.append(order["net_shortfall_usd"])
+                net_o = order["net_shortfall_usd"]
+                if net_o is not None:
+                    cost_complete += 1
+                    cost_bps.append(float(net_o) / intended_o * 1e4)
+                    cost_weight.append(intended_o)
+                    cost_day.append(day)
+                if derived["filled_quantity"] > 0:
+                    bps.append(
+                        derived["filled_shortfall_usd"] / derived["filled_decision_notional"] * 1e4
+                    )
+                    notional.append(derived["filled_decision_notional"])
+                    order_day.append(day)
+            summary = doc["summary"]
+            total_notional += float(summary["filled_notional_usd"])
+            total_decision_notional += float(summary["filled_decision_notional_usd"])
+            total_shortfall += float(summary["filled_shortfall_usd"])
             continue
         for order in doc["orders"]:
             if order["filled_quantity"] > 0:
@@ -470,6 +863,27 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
         total_notional += float(doc["summary"]["notional_usd"])
         total_decision_notional += float(doc["summary"]["decision_notional_usd"])
         total_shortfall += float(doc["summary"]["shortfall_usd"])
+    cost: ExecutionCost | None = None
+    if v2_days:
+        if v1_days:
+            reasons.append(
+                f"{v1_days}: execution_shortfall.v1 documents carry no arrival, fee or "
+                "terminal-mark inputs, so no cost component exists for them"
+            )
+        if missing:
+            reasons.append(f"{missing}: no artifact filed")
+        cost = ExecutionCost(
+            n_orders=cost_orders,
+            n_complete=cost_complete,
+            intended_decision_notional_usd=cost_intended,
+            components_usd={name: _opt_sum(cost_parts[name]) for name in COST_COMPONENTS},
+            gross_usd=_opt_sum(cost_gross),
+            net_usd=_opt_sum(cost_net),
+            incomplete_reasons=tuple(reasons),
+            order_net_bps=tuple(cost_bps),
+            order_weight=tuple(cost_weight),
+            order_day=tuple(cost_day),
+        )
     return ExecutionWindow(
         sessions=tuple(sessions),
         sources=tuple(sources),
@@ -485,6 +899,9 @@ def reduce_execution_window(store: Store, sessions: Sequence[str]) -> ExecutionW
         band=band,
         placeholder_band=bool(band and band["placeholder"]),
         simulated=tuple(simulated),
+        v1_sessions=tuple(v1_days),
+        v2_sessions=tuple(v2_days),
+        cost=cost,
     )
 
 

@@ -74,6 +74,7 @@ from crucible.execution import (
     EXECUTION_N_FLOOR,
     EXECUTION_SHORTFALL_SCHEMA_VERSION,
     TRADER_EXECUTION_SHORTFALL_PREFIX,
+    ExecutionCost,
     reduce_execution_window,
     weighted_shortfall_ci,
 )
@@ -842,7 +843,15 @@ def _execution_row(
         "sessions_no_orders": list(reading.no_orders),
         "sessions_not_computed": [d for d, _ in reading.not_computed],
         "sessions_simulated": list(reading.simulated),
+        "sessions_v1": list(reading.v1_sessions),
+        "sessions_v2": list(reading.v2_sessions),
+        "cost": _cost_block(reading.cost),
     }
+    # A decomposed-cost reading that is not complete may never grade GREEN or WATCH:
+    # the figure above is the filled-quantity shortfall, and a clean one beside
+    # a missing arrival, fee or mark would read as a complete cost.
+    incomplete_cost = reading.cost is not None and not reading.cost.complete
+    green_cap: StatusLiteral | None = "N/A-MISSING-INPUT" if incomplete_cost else None
     if not reading.filed_any:
         return _row(
             spec,
@@ -934,14 +943,61 @@ def _execution_row(
         target=baseline,
         red_line=upper,
         extra=extra,
+        green_cap=green_cap,
         reason=(
             f"notional-weighted implementation shortfall {weighted:+.3f} bps against the "
             f"sizing-decision price over {reading.n_filled} filled order(s), "
             f"${reading.notional_usd:,.0f} notional (${reading.shortfall_usd:+,.2f}), in "
             f"{first}..{last}, {_ci_phrase(low, high)}; lower is better; "
             f"{band_phrase}{missing_phrase}"
+            + (
+                "; the complete cost (delay, execution, fee, unfilled opportunity) is NOT "
+                f"available — {_incomplete_phrase(reading.cost)} — so the row cannot grade GREEN (or WATCH)"
+                if incomplete_cost
+                else ""
+            )
         ),
     )
+
+
+def _incomplete_phrase(cost: ExecutionCost | None) -> str:
+    if cost is None:
+        return ""
+    shown = list(cost.incomplete_reasons[:5])
+    more = len(cost.incomplete_reasons) - len(shown)
+    if not shown:
+        return "no order carried a cost"
+    return "; ".join(shown) + (f"; and {more} more" if more > 0 else "")
+
+
+def _cost_block(cost: ExecutionCost | None) -> dict[str, object] | None:
+    """The decomposed cost as a row companion; None when the window held no v2 document.
+
+    Signed USD and bps components against the INTENDED decision notional. An
+    unavailable component is null and ``complete`` is false — never zero.
+    The CI clusters orders by trading day over the orders whose net cost is
+    available.
+    """
+    if cost is None:
+        return None
+    low, high = weighted_shortfall_ci(cost.order_net_bps, cost.order_weight, cost.order_day)
+    return {
+        "scope": "intended_decision_notional_components",
+        "complete": cost.complete,
+        "n_orders": cost.n_orders,
+        "n_orders_complete": cost.n_complete,
+        "intended_decision_notional_usd": cost.intended_decision_notional_usd,
+        "components_usd": dict(cost.components_usd),
+        "components_bps": cost.components_bps,
+        "gross_shortfall_usd": cost.gross_usd,
+        "net_shortfall_usd": cost.net_usd,
+        "gross_shortfall_bps": cost.gross_bps,
+        "net_shortfall_bps": cost.net_bps,
+        "net_ci_low_bps": low,
+        "net_ci_high_bps": high,
+        "net_ci_clustering": "trading_day",
+        "incomplete_reasons": list(cost.incomplete_reasons),
+    }
 
 
 # -- shared shape -----------------------------------------------------------
@@ -966,6 +1022,7 @@ def _row(
     input_present: bool = True,
     window: list[dt.date] | None = None,
     forced_status: StatusLiteral | None = None,
+    green_cap: StatusLiteral | None = None,
     extra: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Assemble one row, and REFUSE to emit one that is not a MetricRecord.
@@ -997,6 +1054,9 @@ def _row(
     )
     if forced_status is not None:
         status = forced_status
+    elif green_cap is not None and status in ("GREEN", "WATCH"):
+        # Both read as MET to the phase-4 clause; a RED stays RED.
+        status = green_cap
     record = MetricRecord(
         name=spec.name,
         module=spec.module,
