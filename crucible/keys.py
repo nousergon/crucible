@@ -142,6 +142,8 @@ __all__ = [
     "parse_migration_key",
     "parse_weekly_backstop_exhausted_key",
     "predictions_key",
+    "regime_key",
+    "regime_prefix",
     "reopen_record_key",
     "retirement_log_key",
     "review_key",
@@ -613,6 +615,28 @@ def features_prefix(version: str) -> str:
     return f"features/{version}/"
 
 
+# -- regime layer -----------------------------------------------------------
+
+
+def regime_key(day: str) -> str:
+    """The day's market-state reading (`crucible.regime.RegimeDay.to_document`).
+
+    ``day`` must be an ISO calendar date; anything else is refused rather than
+    written under a key no reader would look for.
+    """
+    if not ISO_DATE_RE.fullmatch(day):
+        raise ValueError(f"regime_key needs an ISO day (YYYY-MM-DD); got {day!r}")
+    return f"regime/{day}.json"
+
+
+def regime_prefix() -> str:
+    """The prefix under which every day's regime reading lives.
+
+    `regime_key(day)` for any ``day`` starts with this prefix.
+    """
+    return "regime/"
+
+
 # -- arms and slots ---------------------------------------------------------
 
 
@@ -762,7 +786,9 @@ def manifest_key(job: str, trading_day: str, *, discriminator: str | None = None
 #: these two rebound to `--date`, fails that test rather than silently
 #: re-opening this defect. A membership fact that only a human keeps true is
 #: the shape every detector in this fleet has had to be repaired from.
-RANGE_BOUND_JOBS: frozenset[str] = frozenset({"data.heal", "experiment.backfill"})
+RANGE_BOUND_JOBS: frozenset[str] = frozenset(
+    {"data.heal", "experiment.backfill", "regime.backfill"}
+)
 
 
 def manifest_prefix(job: str, trading_day: str) -> str:

@@ -97,6 +97,9 @@ def _minimal_argv(job: str) -> list[str]:
         argv += ["a" * 40]
     if job == "data.heal":
         argv += ["--gap", "missing-panel", "--from", "2026-08-24", "--to", "2026-08-28"]
+    if job == "regime.backfill":
+        # A range job like data.heal: both bounds are required.
+        argv += ["--from", "2026-08-24", "--to", "2026-08-28"]
     if job == "gate":
         # track-F: a gate with no name has no clause list, so `--gate` is
         # required rather than defaulted — a defaulted gate would report a
@@ -218,6 +221,9 @@ class TestJobSurface:
             # champion's feed for every session, from its fit of record,
             # scheduled after `data.daily`.
             "serve.daily",
+            # aec#14082: the market-state reading, per session and over a range.
+            "regime.daily",
+            "regime.backfill",
             "promote",
             "report",
             "explain",
@@ -749,6 +755,17 @@ class TestDryRunNeverWrites:
             "TestDryRun::test_a_dry_run_reports_the_diff_and_writes_nothing"
         ),
         "migrate.history": "needs seeded v1 sources",
+        "regime.daily": (
+            "needs a regime.yaml in the strategy tree and 776 compiled sessions, which no "
+            "shared fresh-store row seeds; its dry-run property (nothing is written under "
+            "regime/) is asserted directly, against a seeded LocalStore, by "
+            "tests/test_regime_store.py::test_dry_run_writes_nothing_under_regime"
+        ),
+        "regime.backfill": (
+            "needs a regime.yaml and a compiled history, same as regime.daily; its dry-run "
+            "property is asserted directly by "
+            "tests/test_regime_store.py::test_dry_run_writes_nothing_under_regime"
+        ),
         "release.pin_request": (
             "refuses on a fresh store by design -- a request for a sha with no published "
             "wheel is refused before anything is written; its dry-run property (the "

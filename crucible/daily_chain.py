@@ -56,6 +56,7 @@ __all__ = [
     "DAILY_CHAIN_SERVE_ORDER",
     "LOCK_LEASE",
     "LOCK_WAIT",
+    "REGIME_STAGE",
     "DailyChainLockLost",
     "DailyChainLockTimeout",
     "already_ok",
@@ -91,6 +92,10 @@ _RENEW_FRACTION = 3
 #: registration; :func:`run_serve_chain` asserts the two name the same slots,
 #: so a fourth daily server cannot be silently left out of the chain.
 DAILY_CHAIN_SERVE_ORDER: tuple[str, ...] = ("m", "u", "s")
+
+#: The key `regime.daily` carries in :func:`run_serve_chain`'s result. It runs
+#: before the slots, and is not a slot: no `serve.daily` reads it.
+REGIME_STAGE = "regime"
 
 _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -345,14 +350,15 @@ def run_serve_chain(
     main: Callable[[list[str]], int] | None = None,
     servers: Mapping[str, object] | None = None,
 ) -> dict[str, int]:
-    """Run `serve.daily --skip-if-ok` for every slot, in :data:`DAILY_CHAIN_SERVE_ORDER`.
+    """Run `regime.daily`, then `serve.daily --skip-if-ok` for every slot.
 
-    Every slot runs even if an earlier one failed: U does not read M, and each
-    stage files its own manifest either way (a failed S is graded on its own
-    manifest, and the 22:30 ET backstop re-runs it with `--skip-if-ok`).
-    Returns ``{slot: exit code}``; a stage that RAISED is recorded as 1 after
-    its traceback is printed, never swallowed — the caller turns any non-zero
-    into its own non-zero exit.
+    The slots run in :data:`DAILY_CHAIN_SERVE_ORDER`. `regime.daily` goes first and no slot reads its output, so a failed one
+    never holds a slot back: every stage runs even if an earlier one failed. U
+    does not read M, and each stage files its own manifest either way (a failed
+    S is graded on its own manifest, and the 22:30 ET backstop re-runs it with
+    `--skip-if-ok`). Returns ``{stage: exit code}`` keyed ``regime`` then each
+    slot; a stage that RAISED is recorded as 1 after its traceback is printed,
+    never swallowed — the caller turns any non-zero into its own non-zero exit.
 
     ``--date`` is passed explicitly so a chain that straddles a session close
     cannot serve one day and compile another.
@@ -371,9 +377,17 @@ def run_serve_chain(
             f"`crucible.slots.daily_servers()` reads {sorted(servers)}; declare the new "
             "slot's place in DAILY_CHAIN_SERVE_ORDER rather than leave it unserved."
         )
+    day = trading_day.isoformat()
+    stages: list[tuple[str, list[str]]] = [
+        (REGIME_STAGE, ["regime.daily", "--date", day]),
+        *(
+            (slot, ["serve.daily", "--slot", slot, "--date", day, "--skip-if-ok"])
+            for slot in DAILY_CHAIN_SERVE_ORDER
+        ),
+    ]
     codes: dict[str, int] = {}
-    for slot in DAILY_CHAIN_SERVE_ORDER:
-        argv = ["serve.daily", "--slot", slot, "--date", trading_day.isoformat(), "--skip-if-ok"]
+    for name, stage_argv in stages:
+        argv = list(stage_argv)
         if run_mode:
             argv += ["--run-mode", run_mode]
         if store:
@@ -381,12 +395,12 @@ def run_serve_chain(
         if dry_run:
             argv.append("--dry-run")
         try:
-            codes[slot] = int(main(argv))
+            codes[name] = int(main(argv))
         except SystemExit as exc:
-            codes[slot] = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
+            codes[name] = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
         except Exception:  # noqa: BLE001 - printed here, surfaced as the caller's exit
             import traceback  # noqa: PLC0415
 
             traceback.print_exc()
-            codes[slot] = 1
+            codes[name] = 1
     return codes

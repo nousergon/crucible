@@ -21,7 +21,7 @@ import argparse
 import datetime as dt
 import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from crucible.backfill import run_backfill
 from crucible.calendar import is_trading_day, resolve_trading_day
@@ -45,6 +45,7 @@ from crucible.explain import select_newest_settled_verdict
 from crucible.gate import PHASES
 from crucible.keys import arm_register_key, calendar_day_discriminator
 from crucible.manifest import manifest_key
+from crucible.regime_jobs import run_regime_backfill, run_regime_daily
 from crucible.registration import load_registrable_recipes
 from crucible.runner import RunContext, invocation_discriminator, run_job
 from crucible.slots import arm_name as name_component
@@ -253,8 +254,9 @@ def handle_data_daily(args: argparse.Namespace) -> int:
     failed = sorted(slot for slot, slot_code in codes.items() if slot_code != 0)
     if failed:
         print(
-            f"--then-serve: serve.daily failed for slot(s) {failed} on {day}; "
-            "each filed its own manifest."
+            f"--then-serve: the serve chain failed for stage(s) {failed} on {day} "
+            "(`regime` is regime.daily, the rest are serve.daily slots); each filed its "
+            "own manifest."
         )
         return 1
     return code
@@ -1221,6 +1223,73 @@ def handle_experiment_backfill(args: argparse.Namespace) -> int:
     return 0
 
 
+def handle_regime_daily(args: argparse.Namespace) -> int:
+    """`regime.daily` — the market-state reading for one session.
+
+    The whole body is :func:`crucible.regime_jobs.run_regime_daily`. Under
+    `--dry-run` the store records its writes instead of performing them, so
+    nothing lands under `regime/`.
+    """
+    config = _settings(args)
+    store = config.store()
+    result: dict[str, object] = {}
+    ctx = run_job(
+        "regime.daily",
+        lambda c: result.update(run_regime_daily(c, settings=config)),
+        store=store,
+        trading_day=args.trading_day,
+        run_mode=getattr(args, "run_mode", None),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+    print(
+        json.dumps(
+            {
+                "run_id": ctx.run_id,
+                "status": result.get("status"),
+                "written": result.get("written"),
+                "unchanged": result.get("unchanged"),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def handle_regime_backfill(args: argparse.Namespace) -> int:
+    """`regime.backfill` — the market-state reading over a session range.
+
+    One manifest for the whole range, keyed to ``--to`` like `data.heal`
+    (`crucible.keys.RANGE_BOUND_JOBS`).
+    """
+    config = _settings(args)
+    store = config.store()
+    start = dt.date.fromisoformat(args.from_date)
+    end = dt.date.fromisoformat(args.to_date)
+    result: dict[str, object] = {}
+    ctx = run_job(
+        "regime.backfill",
+        lambda c: result.update(run_regime_backfill(c, settings=config, start=start, end=end)),
+        store=store,
+        trading_day=end,
+        run_mode=getattr(args, "run_mode", None),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+    written = cast("list[str]", result.get("written", []))
+    unchanged = cast("list[str]", result.get("unchanged", []))
+    print(
+        json.dumps(
+            {
+                "run_id": ctx.run_id,
+                "status": result.get("status"),
+                "written": len(written),
+                "unchanged": len(unchanged),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
 def handle_experiment_grade(args: argparse.Namespace) -> int:
     config = _settings(args)
     store = config.store()
@@ -1452,6 +1521,8 @@ HANDLERS = {
     "experiment.retire": handle_experiment_retire,
     "experiment.grade": handle_experiment_grade,
     "serve.daily": handle_serve_daily,
+    "regime.daily": handle_regime_daily,
+    "regime.backfill": handle_regime_backfill,
     "explain": handle_explain,
 }
 
@@ -1569,12 +1640,17 @@ def add_track_a_arguments(name: str, sub: argparse.ArgumentParser) -> None:
                 "reason as `data.heal`: the failure mode is an operator in a hurry."
             ),
         )
+    if name == "regime.backfill":
+        sub.add_argument("--from", dest="from_date", required=True, metavar="YYYY-MM-DD")
+        sub.add_argument("--to", dest="to_date", required=True, metavar="YYYY-MM-DD")
     if name in (
         "experiment.new",
         "experiment.register",
         "experiment.run",
         "experiment.backfill",
         "experiment.grade",
+        "regime.daily",
+        "regime.backfill",
     ):
         sub.add_argument(
             "--strategy-dir",
