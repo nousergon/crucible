@@ -329,6 +329,7 @@ DIMENSIONS: tuple[Dimension, ...] = (
 
 
 def dimension(name: str) -> Dimension:
+    """Return the declared carry-over dimension by name."""
     for declared in DIMENSIONS:
         if declared.name == name:
             return declared
