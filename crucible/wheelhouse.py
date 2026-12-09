@@ -253,6 +253,7 @@ def build_manifest(directory: Path, *, extras: Iterable[str]) -> dict[str, objec
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Print the release.v4 wheelhouse manifest for a built wheelhouse."""
     parser = argparse.ArgumentParser(
         prog="python -m crucible.wheelhouse",
         description="Print the release.v4 `wheelhouse` manifest for a built wheelhouse.",
