@@ -58,6 +58,7 @@ def render_document(current: str, catalog: tuple[FeatureSpec, ...] = CATALOG) ->
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Regenerate the feature catalogue markdown file or check its freshness."""
     argv = list(sys.argv[1:] if argv is None else argv)
     check_only = "--check" in argv
     current = DOC_PATH.read_text(encoding="utf-8")
