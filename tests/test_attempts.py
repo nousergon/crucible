@@ -79,8 +79,14 @@ class TestLifecycle:
         assert first == again
         at.terminate_attempt(any_store, first, outcome=at.OUTCOME_FAILED, reason="x", run_id="r")
         assert not at.terminate_attempt(
-            any_store, first, outcome=at.OUTCOME_FAILED, reason="x again", run_id="r2"
+            any_store, first, outcome=at.OUTCOME_FAILED, reason="x", run_id="r2"
         )
+        with pytest.raises(at.AttemptConflictError, match="reason"):
+            at.terminate_attempt(
+                any_store, first, outcome=at.OUTCOME_FAILED, reason="x again", run_id="r2"
+            )
+        with pytest.raises(at.AttemptConflictError, match="committed_cost"):
+            _dispatch(any_store, "u:a:1", committed_cost={"status": "ok", "seconds": 1})
         # The same config on another date is the same hypothesis tried again.
         _dispatch(any_store, "u:a:1", as_of="2026-10-23")
         assert len(at.read_attempts(any_store)) == 2
@@ -113,6 +119,28 @@ class TestLifecycle:
         assert at.n_attempts(any_store, family="u") == 2
         assert at.n_attempts(any_store, family="u", include_controls=True) == 3
         assert at.n_attempts(any_store) == 3
+
+    def test_selection_family_includes_ungraded_attempts(self, any_store) -> None:
+        from crucible.ledger import n_selection_trials  # noqa: PLC0415
+
+        a = _dispatch(any_store, "u:a:1")
+        _dispatch(any_store, "u:killed:1")
+        at.terminate_attempt(any_store, a, outcome=at.OUTCOME_FAILED, reason="x", run_id="r")
+        assert n_trials(any_store, slot="u") == 0
+        assert n_selection_trials(any_store, slot="u") == 2
+
+    def test_history_parity_compares_attempt_values(self, any_store, tmp_path) -> None:
+        from crucible.migrate import history_parity  # noqa: PLC0415
+
+        other = LocalStore(tmp_path / "other")
+        for store in (any_store, other):
+            _dispatch(store, "u:a:1")
+        assert history_parity(any_store, other) == []
+        aid = at.attempt_id(family="u", config_id="u:a:1", as_of=AS_OF)
+        at.terminate_attempt(any_store, aid, outcome=at.OUTCOME_FAILED, reason="x", run_id="r")
+        assert any("differs" in p for p in history_parity(any_store, other))
+        _dispatch(any_store, "u:b:1")
+        assert any("missing from the target" in p for p in history_parity(any_store, other))
 
     def test_concurrent_dispatches_both_land(self, any_store) -> None:
         barrier = threading.Barrier(8, timeout=10.0)

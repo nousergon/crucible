@@ -56,6 +56,7 @@ __all__ = [
     "APPEND_ATTEMPTS",
     "LedgerAppendError",
     "append_trials",
+    "n_selection_trials",
     "n_trials",
     "read_trials",
     "trial_rows",
@@ -241,3 +242,28 @@ def n_trials(store: Store, *, slot: str | None = None, include_controls: bool = 
         if (slot is None or row["slot"] == slot) and (include_controls or not row.get("control"))
     }
     return len(pairs)
+
+
+def n_selection_trials(
+    store: Store, *, slot: str | None = None, include_controls: bool = False
+) -> int:
+    """The selection-correction denominator: the COMPLETE attempted family.
+
+    The union of every distinct (slot, arm) graded (:func:`n_trials`'s set) and
+    every distinct (family, config) attempted (:mod:`crucible.attempts`), so a
+    configuration that failed, stopped early or was killed before it was graded
+    still counts. The per-arm-cycle grade history is read, not changed.
+    """
+    from crucible.attempts import read_attempts  # noqa: PLC0415 - keeps import graph one-way
+
+    family = {
+        (row["slot"], row["arm_id"])
+        for row in read_trials(store)
+        if (slot is None or row["slot"] == slot) and (include_controls or not row.get("control"))
+    }
+    family |= {
+        (a.family, a.config_id)
+        for a in read_attempts(store)
+        if (slot is None or a.family == slot) and (include_controls or not a.control)
+    }
+    return len(family)

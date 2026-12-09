@@ -77,12 +77,46 @@ __all__ = [
     "V1ModelTree",
     "V1Source",
     "admission_refusal",
+    "history_parity",
     "read_v1_json",
     "run_migrate_arm_filed_on",
     "run_migrate_code_sha",
     "run_migrate_history",
     "served_model_recipe",
 ]
+
+
+def history_parity(source: Store, target: Store) -> list[str]:
+    """Differences between two stores' trial and attempt history; ``[]`` is parity.
+
+    Compares the graded trial rows by identity (slot, arm, as_of) and value,
+    AND every attempt by identity and event value (`alpha-engine-config-I12563`),
+    so a migration that preserved the survivors but dropped or altered a failed,
+    early-stopped or unterminated attempt is reported rather than passed.
+    """
+    from crucible.attempts import read_attempts  # noqa: PLC0415 - keeps import graph one-way
+    from crucible.ledger import read_trials  # noqa: PLC0415
+
+    problems: list[str] = []
+
+    def _trials(store: Store) -> dict[tuple[str, str, str], object]:
+        return {(r["slot"], r["arm_id"], r["as_of"]): r for r in read_trials(store)}
+
+    def _attempts(store: Store) -> dict[str, tuple[object, object]]:
+        return {a.attempt_id: (a.dispatched, a.terminal) for a in read_attempts(store)}
+
+    for label, left, right in (
+        ("trial", _trials(source), _trials(target)),
+        ("attempt", _attempts(source), _attempts(target)),
+    ):
+        for ident in sorted(left.keys() - right.keys(), key=str):
+            problems.append(f"{label} {ident} is missing from the target")
+        for ident in sorted(right.keys() - left.keys(), key=str):
+            problems.append(f"{label} {ident} is present only in the target")
+        for ident in sorted(left.keys() & right.keys(), key=str):
+            if left[ident] != right[ident]:
+                problems.append(f"{label} {ident} differs between source and target")
+    return problems
 
 
 class MigrationSourceMissing(RuntimeError):

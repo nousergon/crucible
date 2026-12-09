@@ -188,7 +188,7 @@ def dispatch_attempt(
         store,
         attempt_event_key(aid, "dispatched"),
         event,
-        same=("family", "config_id", "as_of", "control"),
+        same=("family", "config_id", "as_of", "control", "committed_cost"),
     )
     return aid
 
@@ -232,7 +232,12 @@ def terminate_attempt(
         "run_id": run_id,
         "written_at_utc": _utc_now(),
     }
-    return _create_once(store, attempt_event_key(aid, "terminal"), event, same=("outcome",))
+    return _create_once(
+        store,
+        attempt_event_key(aid, "terminal"),
+        event,
+        same=("outcome", "reason", "actual_cost", "links"),
+    )
 
 
 @dataclass(frozen=True)
