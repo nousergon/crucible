@@ -646,6 +646,7 @@ class _KeysRead:
 
 
 def _list_manifest_keys(store: Store, prefix: str) -> _KeysRead:
+    """List the store keys under ``prefix``, capturing a read failure instead of raising."""
     try:
         keys = tuple(store.list_keys(prefix))
     except Exception as exc:
