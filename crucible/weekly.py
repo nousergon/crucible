@@ -395,7 +395,7 @@ class ArcStageFailed(RuntimeError):
 
     ``stage`` is the stage that failed and ``completed`` the stages that ran
     before it, in order (`alpha-engine-config-I13055`): the arc's failure path
-    files `weekly_summary.json` from them, marking the failed stage and every
+    files `weekly/{day}/summary.json` from them, marking the failed stage and every
     declared stage after it as not run, so a failed week is a row on the
     console rather than the previous week going stale.
     """

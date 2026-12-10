@@ -293,7 +293,7 @@ def weekly_handler(args: argparse.Namespace) -> int:
 
     A stage failure propagates. `run_job` writes the arc's `failed` manifest in
     its `finally`, naming the stage in `reason`, and the process exits
-    non-zero. Before it does, the body files `weekly_summary.json` marked
+    non-zero. Before it does, the body files `weekly/{day}/summary.json` marked
     `failed`, naming the failed stage and the declared stages not run
     (`alpha-engine-config-I13055`).
 
@@ -579,7 +579,7 @@ def _record_weekly_summary(
     failed_stage: tuple[str, dict[str, object] | None] | None = None,
     not_run: list[str] | None = None,
 ) -> None:
-    """File `report/{day}/weekly_summary.json` and the estimated compute cost metric."""
+    """File `weekly/{day}/summary.json` and the estimated compute cost metric."""
     day = ctx.trading_day.isoformat()
     now = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     started = ctx.started.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
