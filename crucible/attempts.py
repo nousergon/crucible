@@ -62,6 +62,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ATTEMPT_SCHEMA",
+    "DISPATCH_IMMUTABLE",
+    "TERMINAL_IMMUTABLE",
     "OUTCOMES",
     "OUTCOME_EARLY_STOPPED",
     "OUTCOME_FAILED",
@@ -87,6 +89,18 @@ OUTCOME_FAILED = "failed"
 OUTCOME_EARLY_STOPPED = "early_stopped"
 OUTCOME_KILLED = "killed"
 OUTCOMES = (OUTCOME_SUCCEEDED, OUTCOME_FAILED, OUTCOME_EARLY_STOPPED, OUTCOME_KILLED)
+
+#: Event fields a replay must reproduce exactly; only the writer's own
+#: bookkeeping (`run_id`, `written_at_utc`) may differ between replays.
+DISPATCH_IMMUTABLE = (
+    "family",
+    "config_id",
+    "as_of",
+    "control",
+    "provenance",
+    "committed_cost",
+)
+TERMINAL_IMMUTABLE = ("outcome", "reason", "actual_cost", "links")
 
 #: The state of an attempt that was dispatched and never reported an end.
 STATE_UNTERMINATED = "unterminated"
@@ -188,7 +202,7 @@ def dispatch_attempt(
         store,
         attempt_event_key(aid, "dispatched"),
         event,
-        same=("family", "config_id", "as_of", "control"),
+        same=DISPATCH_IMMUTABLE,
     )
     return aid
 
@@ -232,7 +246,7 @@ def terminate_attempt(
         "run_id": run_id,
         "written_at_utc": _utc_now(),
     }
-    return _create_once(store, attempt_event_key(aid, "terminal"), event, same=("outcome",))
+    return _create_once(store, attempt_event_key(aid, "terminal"), event, same=TERMINAL_IMMUTABLE)
 
 
 @dataclass(frozen=True)

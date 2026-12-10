@@ -37,12 +37,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
+from crucible.attempts import read_attempts
 from crucible.calendar import is_trading_day, resolve_trading_day
 from crucible.carryover import V1_ZOO_CHAMPION_NAME, V1_ZOO_LEADERBOARD_KEY, read_production
 from crucible.champion import PROMOTION_SOURCES, ChampionPointer
 from crucible.documents import load_document_bytes, load_store_document, read_manifests_under
 from crucible.keys import RUNS_ROOT, arm_register_key, champion_key, migration_key
 from crucible.keys import manifest_key as run_manifest_key
+from crucible.ledger import read_trials
 from crucible.manifest import money_path_writes, validate
 from crucible.release import release_json_key
 from crucible.runner import resolve_code_sha
@@ -77,6 +79,7 @@ __all__ = [
     "V1ModelTree",
     "V1Source",
     "admission_refusal",
+    "parity_mismatches",
     "read_v1_json",
     "run_migrate_arm_filed_on",
     "run_migrate_code_sha",
@@ -263,6 +266,62 @@ SOURCES: tuple[V1Source, ...] = (
 MIGRATABLE_SLOTS: tuple[str, ...] = tuple(
     dict.fromkeys(source.slot for source in SOURCES if source.champion is not None and source.slot)
 )
+
+
+#: Per-write bookkeeping that legitimately differs between two stores holding
+#: the same event; every other field is a value parity must reproduce.
+_PARITY_VOLATILE = frozenset({"written_at_utc"})
+
+
+def _stable(row: Mapping[str, object]) -> dict[str, object]:
+    return {k: v for k, v in row.items() if k not in _PARITY_VOLATILE}
+
+
+def parity_mismatches(source: Store, target: Store) -> list[str]:
+    """Differences between two stores' graded trial history AND attempt events.
+
+    Compares the trial ledger row by row (identity and values) and, since
+    `alpha-engine-config-I12563`, every attempt's identity and each lifecycle
+    event's values — a migration that kept the survivors' ledger and dropped
+    the failed or unterminated attempts would otherwise pass. Empty means
+    parity; each entry names one difference.
+    """
+    out: list[str] = []
+
+    def trial_key(row: Mapping[str, object]) -> tuple[object, object, object]:
+        return (row.get("slot"), row.get("arm_id"), row.get("as_of"))
+
+    src_trials = {trial_key(r): _stable(r) for r in read_trials(source)}
+    dst_trials = {trial_key(r): _stable(r) for r in read_trials(target)}
+    for key in sorted(src_trials.keys() | dst_trials.keys(), key=repr):
+        if key not in dst_trials:
+            out.append(f"trial {key} is missing from the target")
+        elif key not in src_trials:
+            out.append(f"trial {key} is present only in the target")
+        elif src_trials[key] != dst_trials[key]:
+            out.append(f"trial {key} differs between source and target")
+
+    src_attempts = {a.attempt_id: a for a in read_attempts(source)}
+    dst_attempts = {a.attempt_id: a for a in read_attempts(target)}
+    for aid in sorted(src_attempts.keys() | dst_attempts.keys()):
+        if aid not in dst_attempts:
+            out.append(f"attempt {aid} is missing from the target")
+            continue
+        if aid not in src_attempts:
+            out.append(f"attempt {aid} is present only in the target")
+            continue
+        a, b = src_attempts[aid], dst_attempts[aid]
+        if _stable(a.dispatched) != _stable(b.dispatched):
+            out.append(f"attempt {aid} dispatched event differs between source and target")
+        if (a.terminal is None) != (b.terminal is None):
+            out.append(f"attempt {aid} terminal event exists on only one side")
+        elif (
+            a.terminal is not None
+            and b.terminal is not None
+            and _stable(a.terminal) != _stable(b.terminal)
+        ):
+            out.append(f"attempt {aid} terminal event differs between source and target")
+    return out
 
 
 def read_v1_json(store: Store, key: str) -> JsonObject | None:
