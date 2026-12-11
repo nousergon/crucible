@@ -56,6 +56,7 @@ __all__ = [
     "APPEND_ATTEMPTS",
     "LedgerAppendError",
     "append_trials",
+    "n_selection_trials",
     "n_trials",
     "read_trials",
     "trial_rows",
@@ -239,5 +240,30 @@ def n_trials(store: Store, *, slot: str | None = None, include_controls: bool = 
         (row["slot"], row["arm_id"])
         for row in read_trials(store)
         if (slot is None or row["slot"] == slot) and (include_controls or not row.get("control"))
+    }
+    return len(pairs)
+
+
+def n_selection_trials(store: Store, *, slot: str | None = None) -> int:
+    """The selection-correction denominator: the COMPLETE attempted family.
+
+    `alpha-engine-config-I12563`: :func:`n_trials` counts what graded, which is
+    the survivors. A correction must price everything attempted, so this is
+    the union of distinct (slot, arm) pairs over the attempt registry —
+    failed, early-stopped and unterminated attempts included — and the graded
+    ledger (history that predates the registry). Controls are excluded. The
+    per-arm-cycle grade history in the ledger is unchanged.
+    """
+    from crucible.attempts import read_attempts  # noqa: PLC0415 - keeps import graph one-way
+
+    pairs = {
+        (a.family, a.config_id)
+        for a in read_attempts(store)
+        if not a.control and (slot is None or a.family == slot)
+    }
+    pairs |= {
+        (row["slot"], row["arm_id"])
+        for row in read_trials(store)
+        if not row.get("control") and (slot is None or row["slot"] == slot)
     }
     return len(pairs)

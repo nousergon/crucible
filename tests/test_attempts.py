@@ -79,8 +79,14 @@ class TestLifecycle:
         assert first == again
         at.terminate_attempt(any_store, first, outcome=at.OUTCOME_FAILED, reason="x", run_id="r")
         assert not at.terminate_attempt(
-            any_store, first, outcome=at.OUTCOME_FAILED, reason="x again", run_id="r2"
+            any_store, first, outcome=at.OUTCOME_FAILED, reason="x", run_id="r2"
         )
+        with pytest.raises(at.AttemptConflictError, match="immutable"):
+            at.terminate_attempt(
+                any_store, first, outcome=at.OUTCOME_FAILED, reason="x again", run_id="r2"
+            )
+        with pytest.raises(at.AttemptConflictError, match="immutable"):
+            _dispatch(any_store, "u:a:1", committed_cost={"units": 3})
         # The same config on another date is the same hypothesis tried again.
         _dispatch(any_store, "u:a:1", as_of="2026-10-23")
         assert len(at.read_attempts(any_store)) == 2
