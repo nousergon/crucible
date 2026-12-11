@@ -288,11 +288,11 @@ def parity_mismatches(source: Store, target: Store) -> list[str]:
     """
     out: list[str] = []
 
-    def trial_key(row: Mapping[str, object]) -> tuple[object, object, object]:
+    def trial_identity(row: Mapping[str, object]) -> tuple[object, object, object]:
         return (row.get("slot"), row.get("arm_id"), row.get("as_of"))
 
-    src_trials = {trial_key(r): _stable(r) for r in read_trials(source)}
-    dst_trials = {trial_key(r): _stable(r) for r in read_trials(target)}
+    src_trials = {trial_identity(r): _stable(r) for r in read_trials(source)}
+    dst_trials = {trial_identity(r): _stable(r) for r in read_trials(target)}
     for key in sorted(src_trials.keys() | dst_trials.keys(), key=repr):
         if key not in dst_trials:
             out.append(f"trial {key} is missing from the target")
