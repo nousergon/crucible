@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nousergon-data/contracts/daily_panel_manifest.schema.json",
+  "title": "Published daily panel manifest -- data_collection/panel/{trading_day}/manifest.json (data_daily_panel_manifest.v1)",
+  "description": "Binds the bytes of panel.parquet (SHA-256 and byte count) to the counts and symbol sets the panel carries. A consumer refuses the day when any of them disagrees with the bytes it read. `retained_symbols` and `unlisted_symbols` are sorted, unique symbol lists; `unlisted_symbols` names symbols whose entire stored history lies outside the panel window (they carry no rows). Pinned consumer-side: crucible never imports nousergon-data, the versioned schema is the whole coupling.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "trading_day",
+    "panel_schema_version",
+    "panel_sha256",
+    "panel_bytes",
+    "rows",
+    "symbols",
+    "sessions",
+    "first_trading_day",
+    "last_trading_day",
+    "retained_symbols",
+    "unlisted_symbols",
+    "producer_revision",
+    "generated_at"
+  ],
+  "properties": {
+    "schema_version": {"const": "data_daily_panel_manifest.v1"},
+    "trading_day": {"type": "string", "format": "date"},
+    "panel_schema_version": {"const": "daily_panel.v1"},
+    "panel_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "panel_bytes": {"type": "integer", "minimum": 1},
+    "rows": {"type": "integer", "minimum": 1},
+    "symbols": {"type": "integer", "minimum": 1},
+    "sessions": {"type": "integer", "minimum": 1},
+    "first_trading_day": {"type": "string", "format": "date"},
+    "last_trading_day": {"type": "string", "format": "date"},
+    "retained_symbols": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "unlisted_symbols": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "producer_revision": {"type": "string", "minLength": 1, "description": "The producer's git revision."},
+    "generated_at": {"type": "string", "minLength": 1, "description": "UTC timestamp the producer published at."}
+  }
+}

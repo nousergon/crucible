@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nousergon-data/contracts/daily_panel.schema.json",
+  "title": "Published daily panel -- one row of data_collection/panel/{trading_day}/panel.parquet (daily_panel.v1)",
+  "description": "Row contract of the daily panel nousergon-data publishes and crucible's PublishedPanelSource reads (crucible/data/sources.py). One row per (trading_day, ticker). Columns are exactly the canonical PANEL_COLUMNS plus `retained`; units are raw (unadjusted prices, share counts). Every cell is non-null. (trading_day, ticker) is unique. `retained` is true for every row of a symbol the producer read from the retention store because it left the live listing, and is constant per ticker. Pinned consumer-side: crucible never imports nousergon-data, the versioned schema is the whole coupling.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["trading_day", "ticker", "open_raw", "high_raw", "low_raw", "close_raw", "volume_raw", "retained"],
+  "properties": {
+    "trading_day": {"type": "string", "format": "date", "description": "NYSE session date, no intraday component (parquet date32)."},
+    "ticker": {"type": "string", "minLength": 1, "pattern": "^\\S(.*\\S)?$"},
+    "open_raw": {"type": "number", "exclusiveMinimum": 0},
+    "high_raw": {"type": "number", "exclusiveMinimum": 0},
+    "low_raw": {"type": "number", "exclusiveMinimum": 0},
+    "close_raw": {"type": "number", "exclusiveMinimum": 0},
+    "volume_raw": {"type": "number", "minimum": 0},
+    "retained": {"type": "boolean"}
+  }
+}
