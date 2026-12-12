@@ -3,8 +3,9 @@
 Pure functions over the long panel `crucible.features.compute` works from: one
 row per (``trading_day``, ``ticker``), carrying ``market_return_1d_log_return``,
 ``momentum_20d_log_return``, ``close_to_sma50_ratio`` and
-``close_to_sma200_ratio``. No I/O, no clock, no network: a DataFrame in, a
-Series or a document out.
+``close_to_sma200_ratio``. No clock, no network: a DataFrame in, a Series or a
+document out. The one read this module does is
+:func:`load_regime_params_from_store`, which fetches the band edges.
 
 The windows below are methodology, not edge, so they are module constants. The
 band edges that turn a score into a state ARE tuned, so they carry no default
@@ -23,13 +24,19 @@ import json
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 import numpy as np
 import numpy.typing as npt
+import yaml
+
+from crucible.keys import strategy_slot_key
 
 if TYPE_CHECKING:
     import pandas as pd  # pyright: ignore[reportMissingTypeStubs]
+
+    from crucible.store import Store
 
 REGIME_SCHEMA: Final = "crucible_regime.v1"
 
@@ -44,6 +51,18 @@ ZSCORE_WINDOW_SESSIONS: Final = 504
 #: (vol ratio, dispersion) are themselves NaN for their first ~270 sessions, so
 #: this bounds how soon after they appear a score exists; it is not tuned.
 ZSCORE_MIN_OBSERVATIONS: Final = 60
+
+#: Sessions of history that reproduce the full-panel score for the last day
+#: exactly (to float rounding). The score for day D z-scores each input over the
+#: 504 sessions ending at D, and the earliest of those inputs needs its own
+#: 252-session level window plus the 20-session vol window to exist, so the
+#: score reads at most 504 + 252 + 20 = 776 sessions. A shorter window would
+#: leave the oldest z-score observations NaN and change the answer; a longer
+#: one changes nothing. ``tests/test_regime_store.py`` pins it against a
+#: 900-session panel.
+REGIME_HISTORY_SESSIONS: Final = (
+    ZSCORE_WINDOW_SESSIONS + LEVEL_WINDOW_SESSIONS + VOL_WINDOW_SESSIONS
+)
 
 #: Panel columns this module reads.
 MARKET_RETURN: Final = "market_return_1d_log_return"
@@ -67,6 +86,16 @@ STATES: Final = ("calm", "normal", "stressed", "crisis")
 
 class RegimeParamsError(ValueError):
     """A regime parameter set is absent, short a key, carries an unknown one, or is misordered."""
+
+
+class RegimeConflictError(RuntimeError):
+    """A regime document already exists at a key with a different body.
+
+    A reading is a function of the compiled history and the band edges, so a
+    different body under the same key means one of them changed since it was
+    written. Overwriting would rewrite a day's recorded state; the job refuses
+    and names the key instead.
+    """
 
 
 @dataclass(frozen=True)
@@ -288,6 +317,61 @@ def regime_state(score: float, params: RegimeParams) -> str:
     if score >= params.normal_at:
         return "normal"
     return "calm"
+
+
+def _params_from_text(text: str, *, source: str) -> RegimeParams:
+    payload: object = yaml.safe_load(text)
+    if not isinstance(payload, Mapping) or "regime" not in payload:
+        raise RegimeParamsError(
+            f"{source}: expected a mapping carrying a 'regime' block; the file declares none."
+        )
+    declared = cast("Mapping[str, object]", payload)
+    block = cast("Mapping[str, object]", declared["regime"])
+    return RegimeParams.from_mapping(block, source=source)
+
+
+def load_regime_params_from_store(
+    *,
+    store: Store | None = None,
+    strategy_dir: Path | str | None = None,
+) -> RegimeParams:
+    """The regime band edges, from a checkout or the synced store.
+
+    Mirrors `crucible.portfolio.load_portfolio_params_from_store`: the checkout
+    wins when ``strategy_dir`` is configured, and a box with no checkout reads
+    the tree synced into the store at ``strategy_slot_key("regime")``. The edges
+    are tuned strategy edge with no default in this repository, so an absent
+    file, a file with no ``regime:`` block, or a block short a key all RAISE
+    :class:`RegimeParamsError`, naming what is missing.
+    """
+    if strategy_dir is not None:
+        path = Path(strategy_dir) / "slots" / "regime.yaml"
+        if not path.exists():
+            raise RegimeParamsError(
+                f"no regime parameter set at {path}. The band edges are strategy edge and "
+                "live in the private strategy tree; there is no default to fall back to."
+            )
+        return _params_from_text(path.read_text(encoding="utf-8"), source=str(path))
+    if store is None:
+        raise RegimeParamsError(
+            "load_regime_params_from_store needs either a store or a strategy_dir"
+        )
+    key = strategy_slot_key("regime")
+    if not store.exists(key):
+        raise RegimeParamsError(
+            f"no regime parameter set at store key {key!r}. The band edges are strategy "
+            "edge and live in the private strategy tree; there is no default to fall back to."
+        )
+    return _params_from_text(store.get_bytes(key).decode("utf-8"), source=key)
+
+
+def render_document(reading: RegimeDay) -> bytes:
+    """The canonical bytes of one day's document: sorted keys, 2-space indent.
+
+    One serialisation for the daily job and the backfill, so the two write
+    byte-identical bodies for the same day.
+    """
+    return json.dumps(reading.to_document(), indent=2, sort_keys=True).encode("utf-8")
 
 
 def _finite_or_none(value: float) -> float | None:
