@@ -55,6 +55,7 @@ from crucible.features import (
     min_panel_trading_days,
     registry_payload,
 )
+from crucible.features.pins import catalogue_for_version, pinned_feature_versions
 from crucible.keys import (
     coverage_key,
     data_panel_key,
@@ -458,6 +459,18 @@ def run_daily(
         schema_version="feature_registry.v1",
     )
 
+    # `alpha-engine-config-I15321`: a live arm re-reads the version it was fitted
+    # on, so every such version keeps being compiled, not just the default.
+    # Written after the default so a refusal here never costs the default layer.
+    pinned_versions = sorted(pinned_feature_versions(ctx.store) - {feature_version})
+    for pinned in pinned_versions:
+        pinned_features, _ = build_features(
+            feature_panel,
+            point_in_time=point_in_time_inputs,
+            catalog=catalogue_for_version(ctx.store, pinned),
+        )
+        write_panel(ctx, pinned_features, features_key(pinned, trading_day.isoformat()))
+
     coverage: dict[str, object] = {
         "schema_version": "coverage.v1",
         "trading_day": trading_day.isoformat(),
@@ -475,6 +488,7 @@ def run_daily(
         "departed_without_history": departed["without_history"],
         "features_key": feature_key,
         "feature_version": feature_version,
+        "pinned_feature_versions": pinned_versions,
         "point_in_time": point_in_time_inputs.to_dict(),
     }
     ctx.record_output(
