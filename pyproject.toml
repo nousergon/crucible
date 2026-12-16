@@ -142,7 +142,7 @@ dependencies = [
     # flips on. Floored, not pinned: boto3 ships daily and the API surface
     # used here (put_object/head_object/get_paginator, IfMatch/IfNoneMatch)
     # is stable, so a pin would be a weekly Dependabot PR buying nothing.
-    "boto3>=1.44.19",
+    "boto3>=1.44.23",
     "lightgbm>=4.7.0",
 ]
 
@@ -167,7 +167,7 @@ dev = [
     "alembic>=1.16",
     "pytest>=9.2.0",
     "pytest-cov>=6.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     "basedpyright>=1.40",
     "sqlalchemy>=2.1.10",
 ]
