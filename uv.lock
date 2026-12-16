@@ -283,7 +283,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.44.19" },
     { name = "cvxpy", specifier = ">=1.9.4,<1.10" },
     { name = "jsonschema", specifier = ">=4.26.0" },
-    { name = "krepis", extras = ["openai"], specifier = "==0.59.129" },
+    { name = "krepis", extras = ["openai"], specifier = "==0.59.159" },
     { name = "lightgbm", specifier = ">=4.7.0" },
     { name = "nousergon-lib", extras = ["arcticdb"], marker = "extra == 'arcticdb'", specifier = "==0.124.222" },
     { name = "nousergon-lib", extras = ["github-app", "gates"], specifier = "==0.124.222" },
@@ -540,7 +540,7 @@ wheels = [
 
 [[package]]
 name = "krepis"
-version = "0.59.129"
+version = "0.59.159"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -548,9 +548,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/59/88/8ac0d65e75cfccf3bf91906b86639f01d9a9c1f310c60fa360c66d96a140/krepis-0.59.129.tar.gz", hash = "sha256:458f957b26e8abe02476477377d711a62cd1503bf790e600e02bdf26328014b1", size = 887229, upload-time = "2026-12-05T01:51:18.98Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c4/f3/4b094e09af96cb768b81f18e864d82eb2a05d8406d1091ec0685e25b0517/krepis-0.59.159.tar.gz", hash = "sha256:43401bf43680f969a0058988dbf083891c2f01dc84b5c811f243ebf3413c8320", size = 948035, upload-time = "2026-12-16T16:42:40.282Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/63/b46cb50ae22020a478c8e8b90a30790ffedfc1354560eb450b8118173960/krepis-0.59.129-py3-none-any.whl", hash = "sha256:59d33ed4c54ee87c4e496241ff3d96789aa465830b0781c452251b42e0dde453", size = 551526, upload-time = "2026-12-05T01:51:17.242Z" },
+    { url = "https://files.pythonhosted.org/packages/61/1c/1697e469963d32a162df4f7afce54684b404c20f20a1c67a0b2487b00ee9/krepis-0.59.159-py3-none-any.whl", hash = "sha256:eaa6dc7a1fe5cd5746dff36ab839552f2cc0b6e29b5b7db42fb744befdfc997f", size = 590881, upload-time = "2026-12-16T16:42:38.853Z" },
 ]
 
 [package.optional-dependencies]
@@ -700,7 +700,7 @@ wheels = [
 
 [[package]]
 name = "openai"
-version = "3.13.0"
+version = "3.51.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -710,9 +710,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/f1/4874c4f7db30121885e6a763e2670b2fe1d76c79ed4732f8acbb51c8d96e/openai-3.13.0.tar.gz", hash = "sha256:a8f87a9b3b9c08eb446d68bd0a80e8ec907c4c35fdea63f4265c7b34b2de3a60", size = 1624217, upload-time = "2026-09-10T19:38:27.597Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/db/fa/30f098b042a354f685def1d0fe4c817fc4a534233f497fcf5fc29467c58d/openai-3.51.0.tar.gz", hash = "sha256:1cc9b80eb0f1dc15fa45fbc122ba2c99b7e5302548060c01db5719fa6181a6a9", size = 2415149, upload-time = "2026-11-13T21:13:39.771Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/63/7f/ee9ebb7c5ab7abf016969faec7c748a91c1fd893078bfe1e5ba5d82e96c2/openai-3.13.0-py3-none-any.whl", hash = "sha256:e35b1f6fe99245e86e37504d9fad1ad2a363807307c424232c1d849bd0666c8e", size = 2009683, upload-time = "2026-09-10T19:38:25.855Z" },
+    { url = "https://files.pythonhosted.org/packages/52/f9/d3d9ef409ee4e90de64c9b12f15879f56fc845c2eb9cfe6f314b402de7f1/openai-3.51.0-py3-none-any.whl", hash = "sha256:802b7e8c6ff8cf4d59a2a163126c10ce472adf0409ac41fdaadd47c9b4ed091a", size = 2446085, upload-time = "2026-11-13T21:13:37.969Z" },
 ]
 
 [[package]]

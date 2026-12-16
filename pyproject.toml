@@ -83,7 +83,9 @@ dependencies = [
     # a kind on the take-down list console-only; critical severity, critical
     # patterns and an unreadable, disabled or stale list still alert.
     # 0.59.129 (krepis-PR339): the SSM source mute is removed.
-    "krepis[openai]==0.59.129",
+    # 0.59.159 (krepis-PR376): send_message/send_rollup take explicit severity and
+    # source for the alert event; the silent-flag severity proxy is removed.
+    "krepis[openai]==0.59.159",
     # Run-manifest schema validation. The schema is the enforcement surface
     # for `status in {ok, failed}` (plan §4.2), so validation is a runtime
     # dependency, not a test-only one.
