@@ -37,7 +37,9 @@ from crucible.data import (
     run_heal,
     run_weekly,
 )
+from crucible.data.daily import MIN_PANEL_TRADING_DAYS
 from crucible.data.point_in_time import PointInTimeSource
+from crucible.data.sources import PublishedPanelSource
 from crucible.data.universe import DeclaredUniverse, load_declared_universe, universe_from_argv
 from crucible.explain import explain as explain_lineage
 from crucible.explain import render as render_lineage
@@ -139,6 +141,28 @@ def _source(args: argparse.Namespace, config: Any) -> PriceSource:
         f"--source {name!r} is not a registered price source. The registered source is "
         "`arctic`; a test supplies its own `PriceSource` by calling the job function "
         "directly, which is the same code path."
+    )
+
+
+def _published_panel_store(config: Any) -> Any:
+    """The data bucket the producer publishes its daily panel to, READ-ONLY.
+
+    Same bucket setting and same refusal as `_point_in_time_source`: no bucket
+    name lives in this package, and an unset setting refuses by name rather
+    than reading from nowhere.
+    """
+    from crucible.config import store_from_uri  # noqa: PLC0415 - one call site
+    from crucible.store import read_only  # noqa: PLC0415 - one call site
+
+    if not config.arctic_bucket:
+        raise SystemExit(
+            "data.daily reads the producer's published daily panel from the data bucket "
+            "named by CRUCIBLE_ARCTIC_BUCKET, which is unset; there is no other source "
+            "and the job never falls back"
+        )
+    return read_only(
+        store_from_uri(f"s3://{config.arctic_bucket}"),
+        reason="the published daily panel is read from the data bucket, never written",
     )
 
 
@@ -392,7 +416,14 @@ def _data_daily_body(args: argparse.Namespace, config: Any, store: Any, today: d
         )
         print(json.dumps({"run_id": ctx.run_id, "outputs": [], "detail": detail}, indent=2))
         return 0
-    source = _source(args, config)
+    # The producer's published panel, constructed directly: there is no source
+    # selection here, so nothing on this path can reach ArcticDB or a second
+    # compiler. An unreadable or invalid publication fails the run by name.
+    source = PublishedPanelSource(
+        _published_panel_store(config),
+        label=config.arctic_bucket,
+        min_sessions=MIN_PANEL_TRADING_DAYS,
+    )
     point_in_time = _point_in_time_source(config)
     declared = _declared_universe(args, config)
     # NO `--dry-run` branch (alpha-engine-config-I11012). `data.daily` is the
@@ -1501,7 +1532,7 @@ def add_track_a_arguments(name: str, sub: argparse.ArgumentParser) -> None:
                 "this process. Nothing is served when the compile did not succeed."
             ),
         )
-    if name in ("data.daily", "data.weekly", "data.heal"):
+    if name in ("data.weekly", "data.heal"):
         sub.add_argument(
             "--source",
             default="arctic",
@@ -1521,6 +1552,9 @@ def add_track_a_arguments(name: str, sub: argparse.ArgumentParser) -> None:
                 "declares this flag."
             ),
         )
+    # `data.daily` takes neither flag: it reads the producer's published panel
+    # and has no second source to select.
+    if name in ("data.daily", "data.weekly", "data.heal"):
         sub.add_argument(
             "--symbols",
             help=(

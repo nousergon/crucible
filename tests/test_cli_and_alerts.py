@@ -1043,15 +1043,16 @@ class TestDryRunNeverWrites:
         store grant all live inside the compile, and every one of them was
         invisible to a print naming only the source and the store URI.
 
-        The price and point-in-time sources are substituted because the CLI
-        has no flag for a test source — `--source` admits `arctic` alone, on
-        purpose. Nothing else about the handler is faked.
+        The published-panel reader and the point-in-time source are
+        substituted because the CLI has no flag for a test source — `data.daily`
+        takes no source flag at all, on purpose. Nothing else about the handler
+        is faked.
         """
         from crucible import track_a
         from crucible.store import LocalStore, begin_capture, end_capture
 
         monkeypatch.delenv("CRUCIBLE_STORE", raising=False)
-        monkeypatch.setattr(track_a, "_source", lambda args, config: source)
+        self._published_panel(monkeypatch, source)
         monkeypatch.setattr(
             track_a,
             "_point_in_time_source",
@@ -1091,6 +1092,19 @@ class TestDryRunNeverWrites:
     # `ArcticPriceSource` ... before their own dry-run branch prints and
     # returns"); it went when the branch did, because a bucket NAME is no
     # longer enough once the compile runs, which is the point.
+
+    @staticmethod
+    def _published_panel(monkeypatch, source) -> None:
+        """Stand a fixture source in for `data.daily`'s published-panel reader.
+
+        `handle_data_daily` constructs `PublishedPanelSource` directly, so the
+        class name it resolves in `crucible.track_a` is the one seam; the
+        bucket store behind it is replaced too, since no bucket exists here.
+        """
+        from crucible import track_a
+
+        monkeypatch.setattr(track_a, "_published_panel_store", lambda config: None)
+        monkeypatch.setattr(track_a, "PublishedPanelSource", lambda *a, **k: source)
 
     @staticmethod
     def _test_sources(monkeypatch, source) -> None:
@@ -1281,7 +1295,7 @@ class TestDryRunNeverWrites:
         from crucible.store import LocalStore, begin_capture, end_capture
 
         monkeypatch.delenv("CRUCIBLE_STORE", raising=False)
-        monkeypatch.setattr(track_a, "_source", lambda args, config: source)
+        self._published_panel(monkeypatch, source)
         monkeypatch.setattr(
             track_a,
             "_point_in_time_source",

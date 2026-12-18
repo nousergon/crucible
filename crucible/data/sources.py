@@ -58,14 +58,20 @@ see the binding plan §10.4 and `alpha-engine-config-I9761`.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import io
+import json
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 if TYPE_CHECKING:
     import numpy as np
     import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas has no bundled stubs
+
+    from crucible.store import Store
 
 
 class _SymbolDescription(Protocol):
@@ -116,13 +122,18 @@ _OpenUniverseLibrary = Callable[..., _ArcticLibrary]
 
 __all__ = [
     "PANEL_COLUMNS",
+    "PUBLISHED_MANIFEST_SCHEMA_VERSION",
+    "PUBLISHED_PANEL_COLUMNS",
+    "PUBLISHED_PANEL_SCHEMA_VERSION",
     "RETENTION_LIBRARY",
     "ArcticPriceSource",
     "DepartedHistory",
     "FramePriceSource",
     "MissingSourceError",
     "PriceSource",
+    "PublishedPanelSource",
     "normalize_panel",
+    "published_artifact_paths",
 ]
 
 #: The canonical panel. Every source returns exactly these columns, in this
@@ -326,6 +337,15 @@ class PriceSource(ABC):
         read the old value must be identifiable. This value lands in the
         data artifact as `data_snapshot_id`.
         """
+
+    def provenance(self) -> dict[str, object] | None:
+        """Extra, source-specific provenance for the coverage record, or ``None``.
+
+        Not abstract and ``None`` by default so a source with nothing beyond
+        :meth:`snapshot_id` to say leaves the coverage document byte-for-byte
+        as it was.
+        """
+        return None
 
 
 def normalize_panel(
@@ -988,3 +1008,462 @@ class ArcticPriceSource(PriceSource):
         if self.library:
             return f"arcticdb:{self.bucket}:{self.library}"
         return f"arcticdb:{self.bucket}"
+
+
+# -- the published daily panel ------------------------------------------------
+
+#: The producer's row-schema version, pinned by
+#: `tests/contracts/daily_panel.schema.json`. A panel carrying any other value
+#: is refused: a reader that guessed at a newer shape would be reading a
+#: different contract than the one its tests pin.
+PUBLISHED_PANEL_SCHEMA_VERSION = "daily_panel.v1"
+
+#: The producer's manifest-schema version, pinned by
+#: `tests/contracts/daily_panel_manifest.schema.json`.
+PUBLISHED_MANIFEST_SCHEMA_VERSION = "data_daily_panel_manifest.v1"
+
+#: ``daily_panel.v1``'s columns: the canonical panel plus ``retained``, true for
+#: a symbol the producer read from the retention store because it LEFT the
+#: live listing. Exactly these, no more: an unknown column is a producer that
+#: moved under this reader.
+PUBLISHED_PANEL_COLUMNS: tuple[str, ...] = (*PANEL_COLUMNS, "retained")
+
+_MANIFEST_FIELDS = frozenset(
+    {
+        "schema_version",
+        "trading_day",
+        "panel_schema_version",
+        "panel_sha256",
+        "panel_bytes",
+        "rows",
+        "symbols",
+        "sessions",
+        "first_trading_day",
+        "last_trading_day",
+        "retained_symbols",
+        "unlisted_symbols",
+        "producer_revision",
+        "generated_at",
+    }
+)
+_MANIFEST_COUNTS = ("panel_bytes", "rows", "symbols", "sessions")
+_MANIFEST_NAME_LISTS = ("retained_symbols", "unlisted_symbols")
+_PRICE_COLUMNS = ("open_raw", "high_raw", "low_raw", "close_raw")
+
+
+def published_artifact_paths(trading_day: dt.date) -> tuple[str, str]:
+    """``(panel_path, manifest_path)`` of a trading day's published daily panel.
+
+    The producer's layout (``nousergon-data``): ``data_collection/panel/
+    {trading_day}/panel.parquet`` and ``.../manifest.json`` at the root of the
+    data bucket. Named without a ``_key`` suffix on purpose: these belong to
+    another repository's bucket layout, not to this one's store key shapes in
+    `crucible/keys.py`.
+    """
+    base = f"data_collection/panel/{trading_day.isoformat()}"
+    return f"{base}/panel.parquet", f"{base}/manifest.json"
+
+
+def _frames_by_ticker(rows: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """``rows`` split into the ``{ticker: frame}`` mapping `normalize_panel` takes."""
+    frames: dict[str, pd.DataFrame] = {}
+    for ticker, group in rows.groupby("ticker"):
+        frames[str(ticker)] = cast("pd.DataFrame", group[list(PANEL_COLUMNS)])
+    return frames
+
+
+@dataclass(frozen=True)
+class _PublishedDay:
+    """One validated published artifact pair, held in memory."""
+
+    trading_day: dt.date
+    frame: pd.DataFrame
+    manifest: dict[str, Any]
+    panel_path: str
+    manifest_path: str
+
+
+class PublishedPanelSource(PriceSource):
+    """The producer's published daily panel, read from the data bucket.
+
+    `nousergon-data` compiles one day's panel and publishes it as a parquet
+    plus a manifest binding its bytes. This class is the consumer: it reads
+    both, proves they agree with each other and with the contract, and serves
+    the panel through the same :class:`PriceSource` surface the daily job
+    already consumes, so no second compiler exists on this side.
+
+    **It never reads ArcticDB, and never falls back to anything.** Every
+    failure — an absent or unreadable artifact, a manifest for another day, an
+    unsupported schema version, a byte-count or SHA-256 that disagrees with
+    the bytes, an invalid row, counts the manifest contradicts, a window
+    shallower than the feature catalogue needs — raises
+    :class:`MissingSourceError`. A fallback would measure something other than
+    what the run reports (the same rule :class:`ArcticPriceSource` states).
+
+    The artifact is read once per trading day and kept: ``load_panel`` is
+    called more than once by one daily run, and every call must see the same
+    bytes the snapshot id names.
+    """
+
+    name = "published-panel"
+
+    def __init__(self, store: Store, *, label: str, min_sessions: int | None = None) -> None:
+        if not label:
+            raise ValueError(
+                "PublishedPanelSource needs a label naming the bucket it reads (set "
+                "CRUCIBLE_ARCTIC_BUCKET; there is no default)"
+            )
+        self._store = store
+        self.label = label
+        self._min_sessions = min_sessions
+        self._days: dict[dt.date, _PublishedDay] = {}
+        self._last: _PublishedDay | None = None
+
+    # -- reading and validating the artifact ---------------------------------
+
+    def _fetch(self, location: str, *, what: str, day: dt.date) -> bytes:
+        try:
+            return self._store.get_bytes(location)
+        except Exception as exc:
+            raise MissingSourceError(
+                f"the published daily panel's {what} {location!r} is not readable from "
+                f"{self.label!r} for {day}: {type(exc).__name__}: {exc}. This run is NOT "
+                "falling back to another source."
+            ) from exc
+
+    def _refuse(self, day: dt.date, reason: str) -> MissingSourceError:
+        return MissingSourceError(
+            f"the published daily panel for {day} on {self.label!r} is refused: {reason}. "
+            "This run is NOT falling back to another source."
+        )
+
+    def _manifest(self, day: dt.date, payload: bytes) -> dict[str, Any]:
+        try:
+            decoded = json.loads(payload)
+        except ValueError as exc:
+            raise self._refuse(day, f"manifest.json is not JSON ({exc})") from exc
+        if not isinstance(decoded, dict):
+            raise self._refuse(day, "manifest.json is not a JSON object")
+        manifest = cast("dict[str, Any]", decoded)
+        version = manifest.get("schema_version")
+        if version != PUBLISHED_MANIFEST_SCHEMA_VERSION:
+            raise self._refuse(
+                day,
+                f"manifest schema_version is {version!r}; this reader supports only "
+                f"{PUBLISHED_MANIFEST_SCHEMA_VERSION!r}",
+            )
+        fields = set(manifest)
+        if fields != _MANIFEST_FIELDS:
+            absent = sorted(_MANIFEST_FIELDS - fields)
+            unexpected = sorted(fields - _MANIFEST_FIELDS)
+            raise self._refuse(
+                day,
+                f"manifest fields differ from {PUBLISHED_MANIFEST_SCHEMA_VERSION}: "
+                f"missing {absent}, unexpected {unexpected}",
+            )
+        if manifest["panel_schema_version"] != PUBLISHED_PANEL_SCHEMA_VERSION:
+            raise self._refuse(
+                day,
+                f"panel_schema_version is {manifest['panel_schema_version']!r}; this reader "
+                f"supports only {PUBLISHED_PANEL_SCHEMA_VERSION!r}",
+            )
+        for name in _MANIFEST_COUNTS:
+            value = manifest[name]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise self._refuse(day, f"manifest {name} is {value!r}, not a positive integer")
+        for name in _MANIFEST_NAME_LISTS:
+            names = manifest[name]
+            if (
+                not isinstance(names, list)
+                or not all(isinstance(n, str) and n for n in cast("list[Any]", names))
+                or names != sorted(set(cast("list[str]", names)))
+            ):
+                raise self._refuse(day, f"manifest {name} is not a sorted list of unique symbols")
+        for name in ("trading_day", "first_trading_day", "last_trading_day"):
+            try:
+                dt.date.fromisoformat(str(manifest[name]))
+            except ValueError as exc:
+                raise self._refuse(
+                    day,
+                    f"manifest {name} {manifest[name]!r} is not a date",
+                ) from exc
+        sha = manifest["panel_sha256"]
+        if not isinstance(sha, str) or len(sha) != 64 or sha != sha.lower():
+            raise self._refuse(day, f"manifest panel_sha256 {sha!r} is not a lowercase SHA-256")
+        for name in ("producer_revision", "generated_at"):
+            if not isinstance(manifest[name], str) or not manifest[name]:
+                raise self._refuse(day, f"manifest {name} is empty")
+        if dt.date.fromisoformat(manifest["trading_day"]) != day:
+            raise self._refuse(
+                day,
+                f"manifest is for trading day {manifest['trading_day']}, not {day}",
+            )
+        return manifest
+
+    def _frame(self, day: dt.date, manifest: dict[str, Any], payload: bytes) -> pd.DataFrame:
+        import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
+
+        if len(payload) != manifest["panel_bytes"]:
+            raise self._refuse(
+                day,
+                f"panel.parquet is {len(payload)} bytes; the manifest binds "
+                f"{manifest['panel_bytes']}",
+            )
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest != manifest["panel_sha256"]:
+            raise self._refuse(
+                day,
+                f"panel.parquet SHA-256 {digest} differs from the manifest's "
+                f"{manifest['panel_sha256']}",
+            )
+        try:
+            frame = pd.read_parquet(io.BytesIO(payload))
+        except Exception as exc:
+            raise self._refuse(day, f"panel.parquet is not readable ({exc})") from exc
+        expected = set(PUBLISHED_PANEL_COLUMNS)
+        if len(frame.columns) != len(expected) or set(frame.columns) != expected:
+            raise self._refuse(
+                day,
+                f"panel columns {list(frame.columns)} are not the "
+                f"{PUBLISHED_PANEL_SCHEMA_VERSION} columns {list(PUBLISHED_PANEL_COLUMNS)}",
+            )
+        frame = frame[list(PUBLISHED_PANEL_COLUMNS)].copy()
+        if frame.empty:
+            raise self._refuse(day, "panel.parquet carries no rows")
+        if bool(frame.isna().any().any()):
+            raise self._refuse(day, "panel carries null cells")
+        self._validate_rows(day, frame)
+        frame["trading_day"] = pd.to_datetime(frame["trading_day"]).dt.date  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType] - pandas stubs are incomplete here
+        self._validate_counts(day, manifest, frame)
+        return frame
+
+    def _validate_rows(self, day: dt.date, frame: pd.DataFrame) -> None:
+        import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
+
+        tickers = frame["ticker"]
+        if not all(isinstance(t, str) and t.strip() == t and t for t in tickers):  # pyright: ignore[reportUnknownVariableType] - pandas stubs are incomplete here
+            raise self._refuse(day, "panel carries a ticker that is not a non-empty string")
+        if not all(isinstance(v, bool) for v in frame["retained"]):  # pyright: ignore[reportUnknownVariableType] - pandas stubs are incomplete here
+            raise self._refuse(day, "panel `retained` column is not boolean")
+        for column in (*_PRICE_COLUMNS, "volume_raw"):
+            try:
+                numeric = pd.to_numeric(frame[column], errors="raise")  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] - pandas stubs are incomplete here
+            except (TypeError, ValueError) as exc:
+                raise self._refuse(day, f"panel column {column} is not numeric ({exc})") from exc
+            values = [float(v) for v in numeric]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType] - pandas stubs are incomplete here
+            if not all(math.isfinite(v) for v in values):
+                raise self._refuse(day, f"panel column {column} carries a non-finite value")
+            is_volume = column == "volume_raw"
+            lowest = min(values)
+            if lowest < 0 or (lowest == 0 and not is_volume):
+                kind = "negative" if is_volume else "non-positive"
+                raise self._refuse(day, f"panel column {column} carries a {kind} value")
+            frame[column] = numeric
+        if bool((frame["high_raw"] < frame["low_raw"]).any()):
+            raise self._refuse(day, "panel carries a row whose high_raw is below its low_raw")
+        try:
+            days = pd.to_datetime(frame["trading_day"])  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] - pandas stubs are incomplete here
+        except (TypeError, ValueError) as exc:
+            raise self._refuse(day, f"panel trading_day is not a date ({exc})") from exc
+        if bool((days.dt.normalize() != days).any()):  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
+            raise self._refuse(day, "panel trading_day carries an intraday component")
+        if bool((days.dt.date > day).any()):  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
+            raise self._refuse(day, f"panel carries rows after {day}")
+        if bool(pd.DataFrame({"d": days, "t": frame["ticker"]}).duplicated().any()):  # pyright: ignore[reportUnknownMemberType] - pandas stubs are incomplete here
+            raise self._refuse(day, "panel carries duplicate (trading_day, ticker) rows")
+
+    def _validate_counts(self, day: dt.date, manifest: dict[str, Any], frame: pd.DataFrame) -> None:
+        sessions = sorted(set(cast("list[dt.date]", list(frame["trading_day"]))))
+        observed: dict[str, object] = {
+            "rows": len(frame),
+            "symbols": int(frame["ticker"].nunique()),
+            "sessions": len(sessions),
+            "first_trading_day": sessions[0].isoformat(),
+            "last_trading_day": sessions[-1].isoformat(),
+        }
+        for name, value in observed.items():
+            if manifest[name] != value:
+                raise self._refuse(
+                    day,
+                    f"manifest {name} is {manifest[name]!r}; the panel carries {value!r}",
+                )
+        if sessions[-1] != day:
+            raise self._refuse(day, f"panel's last session is {sessions[-1]}, not {day}")
+        flags = frame.groupby("ticker")["retained"].agg(["min", "max"])
+        mixed = sorted(str(t) for t in flags.index[(flags["min"] != flags["max"]).to_numpy()])
+        if mixed:
+            raise self._refuse(day, f"symbol(s) {mixed} are retained on some rows and not others")
+        retained = sorted(str(t) for t in flags.index[flags["max"].to_numpy()])
+        if retained != manifest["retained_symbols"]:
+            raise self._refuse(
+                day,
+                f"manifest retained_symbols {manifest['retained_symbols']} differ from the "
+                f"panel's retained rows {retained}",
+            )
+        present = {str(t) for t in frame["ticker"].unique()}
+        overlap = sorted(present & set(manifest["unlisted_symbols"]))
+        if overlap:
+            raise self._refuse(
+                day,
+                f"symbol(s) {overlap} are both unlisted_symbols and carry rows in the panel",
+            )
+
+    def _load(self, day: dt.date) -> _PublishedDay:
+        cached = self._days.get(day)
+        if cached is None:
+            panel_path, manifest_path = published_artifact_paths(day)
+            manifest = self._manifest(day, self._fetch(manifest_path, what="manifest", day=day))
+            frame = self._frame(day, manifest, self._fetch(panel_path, what="panel", day=day))
+            needed = self._required_sessions()
+            if manifest["sessions"] < needed:
+                raise self._refuse(
+                    day,
+                    f"it carries {manifest['sessions']} session(s), below the {needed} the "
+                    "feature catalogue's deepest column needs",
+                )
+            cached = _PublishedDay(day, frame, manifest, panel_path, manifest_path)
+            self._days[day] = cached
+        self._last = cached
+        return cached
+
+    def _required_sessions(self) -> int:
+        if self._min_sessions is not None:
+            return self._min_sessions
+        from crucible.features import min_panel_trading_days  # noqa: PLC0415 - avoids an import cycle
+
+        return min_panel_trading_days()
+
+    def _windowed(self, published: _PublishedDay, *, lookback_days: int) -> pd.DataFrame:
+        """The artifact's rows inside ``(end - lookback_days, end]``."""
+        end = published.trading_day
+        window_start = end - dt.timedelta(days=lookback_days)
+        frame = published.frame
+        days = frame["trading_day"]
+        return cast("pd.DataFrame", frame[(days > window_start) & (days <= end)])
+
+    # -- PriceSource ---------------------------------------------------------
+
+    def load_panel(
+        self,
+        *,
+        end: dt.date,
+        lookback_days: int,
+        symbols: list[str] | None = None,
+    ) -> pd.DataFrame:
+        published = self._load(end)
+        window = self._windowed(published, lookback_days=lookback_days)
+        window_start = end - dt.timedelta(days=lookback_days)
+        unlisted: list[str] = []
+        if symbols is None:
+            window = cast("pd.DataFrame", window[~window["retained"]])
+        else:
+            wanted = set(symbols)
+            present = {str(t) for t in window["ticker"].unique()} & wanted
+            absent = sorted(wanted - present)
+            if absent:
+                bounds: dict[str, tuple[dt.date, dt.date] | None] = {}
+                declared_unlisted = set(published.manifest["unlisted_symbols"])
+                for sym in absent:
+                    rows = published.frame[published.frame["ticker"] == sym]
+                    bounds[sym] = _frame_date_bounds(rows) if len(rows) else None
+                missing, unlisted = _classify_absent_symbols(
+                    absent, bounds, window_start=window_start, window_end=end
+                )
+                # Symbols the producer names as holding no history in the window
+                # are a fact about the market; any other absent name is an outage.
+                unlisted = sorted({*unlisted, *(s for s in missing if s in declared_unlisted)})
+                missing = [s for s in missing if s not in declared_unlisted]
+                if missing:
+                    raise MissingSourceError(
+                        f"the published daily panel for {end} on {self.label!r} dropped "
+                        f"{len(missing)} of {len(wanted)} requested symbol(s): "
+                        f"{missing[:20]}{'…' if len(missing) > 20 else ''}. A requested symbol "
+                        "that silently drops out of the panel is survivorship bias introduced "
+                        "by the source — a partial publication must fail the run, not thin "
+                        "the panel."
+                    )
+            window = cast("pd.DataFrame", window[window["ticker"].isin(present)])
+        if window.empty:
+            raise self._refuse(end, "no rows fall inside the requested window and symbols")
+        panel = normalize_panel(_frames_by_ticker(window), end=end, lookback_days=lookback_days)
+        panel.attrs["unlisted_in_window"] = unlisted
+        return panel
+
+    def retained_symbols(self, *, end: dt.date, lookback_days: int) -> list[str]:
+        published = self._load(end)
+        window_start = end - dt.timedelta(days=lookback_days)
+        retained = published.frame[published.frame["retained"]]
+        names: list[str] = []
+        for ticker, rows in retained.groupby("ticker"):
+            bounds = _frame_date_bounds(cast("pd.DataFrame", rows))
+            if _overlaps_window(bounds, window_start=window_start, window_end=end):
+                names.append(str(ticker))
+        return sorted(names)
+
+    def load_departed(
+        self, *, end: dt.date, lookback_days: int, symbols: list[str]
+    ) -> DepartedHistory:
+        wanted = sorted(set(symbols))
+        if not wanted:
+            return DepartedHistory(panel=_empty_panel(), without_history=())
+        published = self._load(end)
+        window = self._windowed(published, lookback_days=lookback_days)
+        window_start = end - dt.timedelta(days=lookback_days)
+        declared_unlisted = set(published.manifest["unlisted_symbols"])
+        in_window = {str(t) for t in window["ticker"].unique()}
+        held = {str(t) for t in published.frame["ticker"].unique()}
+        without: list[str] = []
+        overlapping_but_empty: list[str] = []
+        for sym in wanted:
+            if sym in in_window:
+                continue
+            if sym not in held:
+                if sym not in declared_unlisted:
+                    without.append(sym)
+                continue
+            rows = published.frame[published.frame["ticker"] == sym]
+            bounds = _frame_date_bounds(rows)
+            if _overlaps_window(bounds, window_start=window_start, window_end=end):
+                overlapping_but_empty.append(sym)
+        if overlapping_but_empty:
+            raise MissingSourceError(
+                f"departed symbol(s) {overlapping_but_empty} have stored history overlapping "
+                f"the window ending {end} in the published panel but no row inside it — a "
+                "partial publication, not a departure."
+            )
+        wanted_present = sorted(set(wanted) & in_window)
+        if not wanted_present:
+            return DepartedHistory(panel=_empty_panel(), without_history=tuple(without))
+        subset = cast("pd.DataFrame", window[window["ticker"].isin(wanted_present)])
+        panel = normalize_panel(_frames_by_ticker(subset), end=end, lookback_days=lookback_days)
+        return DepartedHistory(panel=panel, without_history=tuple(without))
+
+    def snapshot_id(self) -> str:
+        """``published-panel:{label}:{trading_day}:{sha256}`` of the bytes read.
+
+        Content-addressed: a republished panel for the same day changes the
+        id, so the run that read the old bytes stays identifiable (§9.7).
+        """
+        if self._last is None:
+            raise MissingSourceError(
+                "PublishedPanelSource.snapshot_id() was asked before any panel was read; "
+                "there is no snapshot to name"
+            )
+        manifest = self._last.manifest
+        return f"published-panel:{self.label}:{manifest['trading_day']}:{manifest['panel_sha256']}"
+
+    def provenance(self) -> dict[str, object] | None:
+        """What was read: both artifact paths, the bound bytes and the revisions."""
+        if self._last is None:
+            return None
+        manifest = self._last.manifest
+        return {
+            "panel_path": self._last.panel_path,
+            "manifest_path": self._last.manifest_path,
+            "panel_schema_version": manifest["panel_schema_version"],
+            "manifest_schema_version": manifest["schema_version"],
+            "panel_sha256": manifest["panel_sha256"],
+            "panel_bytes": manifest["panel_bytes"],
+            "producer_revision": manifest["producer_revision"],
+            "generated_at": manifest["generated_at"],
+        }

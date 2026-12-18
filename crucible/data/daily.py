@@ -477,6 +477,14 @@ def run_daily(
         "feature_version": feature_version,
         "point_in_time": point_in_time_inputs.to_dict(),
     }
+    # A source with provenance beyond its snapshot id (the published panel's
+    # artifact paths, bound bytes and producer revision) records it here, so
+    # `explain` can name exactly which bytes this day was compiled from. Absent
+    # for a source with none: those coverage documents stay byte-identical.
+    describe = getattr(source, "provenance", None)
+    source_provenance = describe() if callable(describe) else None
+    if source_provenance is not None:
+        coverage["source_provenance"] = source_provenance
     ctx.record_output(
         coverage_key(trading_day.isoformat()),
         json.dumps(coverage, indent=2, sort_keys=True).encode("utf-8"),
