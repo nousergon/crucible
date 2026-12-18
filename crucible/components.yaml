@@ -455,6 +455,60 @@ components:
       cadence: daily
       offset_hours: 7
 
+  regime.daily:
+    description: >-
+      The market-state reading for one trading day: a point-in-time stress score
+      and its state (calm, normal, stressed, crisis), filed at
+      regime/{trading_day}.json from the trailing compiled feature layer and
+      the band edges in the strategy tree (aec#14082).
+    lifecycle: ACTIVE
+    signals:
+      execution: run.json
+      cost: run.json:cost_usd
+      resource: run.json:resource
+      lineage: run.json:inputs,outputs[regime/{trading_day}.json],rows_in,rows_out
+      # A reading is a record, not a graded outcome. Declared null rather than
+      # omitted.
+      outcome: null
+    log_location: cloudwatch:/crucible/regime.daily
+    log_retention_days: 90
+    alert_channel: telegram:crucible-pages
+    console_surface: crucible/runs
+    artifact_retention: forever
+    absence_watched_by: alerts.sweep
+    # On-demand as a row: its normal starter is `data.daily --then-serve`
+    # (`crucible.daily_chain.run_serve_chain`), which runs it before the three
+    # slots on the same box, and a failed reading fails that chain's exit. It
+    # has no EventBridge schedule of its own to grade for absence.
+    schedule: null
+    dispatch: null
+    deadline: null
+
+  regime.backfill:
+    description: >-
+      The market-state reading over a session range, so history that predates
+      regime.daily is filed with the same bytes the daily job would have
+      written. Refuses a missing compiled day or a conflicting document before
+      it writes anything.
+    lifecycle: ACTIVE
+    signals:
+      execution: run.json
+      cost: run.json:cost_usd
+      resource: run.json:resource
+      lineage: run.json:inputs,outputs[regime/*.json],rows_in,rows_out
+      outcome: null
+    log_location: cloudwatch:/crucible/regime.backfill
+    log_retention_days: 90
+    alert_channel: telegram:crucible-pages
+    console_surface: crucible/runs
+    artifact_retention: forever
+    absence_watched_by: alerts.sweep
+    # On-demand, like data.heal: it repairs a HISTORY, so there is no cadence
+    # to grade and its absence is read from the dispatcher's own record.
+    schedule: null
+    dispatch: null
+    deadline: null
+
   experiment.grade:
     description: Run one slot's arena cycle — ladder, pairings, pointer, retirements.
     lifecycle: ACTIVE

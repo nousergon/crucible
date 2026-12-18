@@ -406,6 +406,20 @@ class TestThenServe:
         )
         assert track_a.handle_data_daily(_data_args(tmp_path, THURSDAY, then_serve=True)) == 1
 
+    def test_a_failed_regime_stage_fails_the_chain_and_is_named(
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        store = LocalStore(tmp_path)
+        _ok(store, "data.daily", THURSDAY)
+        monkeypatch.setattr(track_a, "_today", lambda: THURSDAY)
+        monkeypatch.setattr(
+            track_a,
+            "run_serve_chain",
+            lambda trading_day, **kw: {"regime": 1, "m": 0, "u": 0, "s": 0},
+        )
+        assert track_a.handle_data_daily(_data_args(tmp_path, THURSDAY, then_serve=True)) == 1
+        assert "regime" in capsys.readouterr().out
+
 
 class TestRunServeChain:
     def test_the_slots_run_in_read_order_with_the_day_pinned(self) -> None:
@@ -417,24 +431,39 @@ class TestRunServeChain:
             main=lambda argv: argvs.append(argv) or 0,
             servers=dict.fromkeys("mus"),
         )
-        assert codes == {"m": 0, "u": 0, "s": 0}
-        assert [argv[2] for argv in argvs] == ["m", "u", "s"]
+        assert codes == {"regime": 0, "m": 0, "u": 0, "s": 0}
+        assert [argv[0] for argv in argvs] == ["regime.daily", *["serve.daily"] * 3]
+        assert [argv[2] for argv in argvs[1:]] == ["m", "u", "s"]
         for argv in argvs:
-            assert argv[:2] == ["serve.daily", "--slot"]
             assert argv[argv.index("--date") + 1] == "2026-10-08"
-            assert "--skip-if-ok" in argv
             assert argv[argv.index("--run-mode") + 1] == "live"
+        for argv in argvs[1:]:
+            assert argv[:2] == ["serve.daily", "--slot"]
+            assert "--skip-if-ok" in argv
 
     def test_every_slot_runs_after_a_failure_and_the_failure_is_reported(self) -> None:
         def _main(argv):
-            if argv[2] == "m":
+            if argv[0] == "serve.daily" and argv[2] == "m":
                 raise RuntimeError("fit of record could not be proven")
             return 0
 
         codes = run_serve_chain(
             THURSDAY, store=None, run_mode=None, main=_main, servers=dict.fromkeys("mus")
         )
-        assert codes == {"m": 1, "u": 0, "s": 0}
+        assert codes == {"regime": 0, "m": 1, "u": 0, "s": 0}
+
+    def test_every_slot_runs_after_regime_daily_fails(self) -> None:
+        argvs: list[list[str]] = []
+
+        def _main(argv):
+            argvs.append(argv)
+            return 1 if argv[0] == "regime.daily" else 0
+
+        codes = run_serve_chain(
+            THURSDAY, store=None, run_mode=None, main=_main, servers=dict.fromkeys("mus")
+        )
+        assert codes == {"regime": 1, "m": 0, "u": 0, "s": 0}
+        assert [argv[0] for argv in argvs].count("serve.daily") == 3
 
     def test_a_new_daily_server_cannot_be_left_out_silently(self) -> None:
         with pytest.raises(RuntimeError, match="DAILY_CHAIN_SERVE_ORDER"):

@@ -794,6 +794,17 @@ JOBS: dict[str, JobSpec] = {
         "Publish one slot's daily output for one trading day: M feed, U cut, or S inputs",
         True,
     ),
+    # aec#14082 (Regime 2). The market-state reading, filed per session at
+    # `regime/{day}.json`. `regime.daily` is a stage of `data.daily
+    # --then-serve` (`crucible.daily_chain.run_serve_chain`), not a clock of
+    # its own, and `regime.backfill` repairs a HISTORY, like `data.heal`: both
+    # are on-demand in `components.yaml`, so neither carries a deadline.
+    "regime.daily": JobSpec(
+        "regime.daily", "File the market-state reading for one trading day", False
+    ),
+    "regime.backfill": JobSpec(
+        "regime.backfill", "File the market-state reading over a session range", False
+    ),
     # `promote` and `explain` are weekly ARC stages (`components.yaml`,
     # `dispatch: arc`), so both are scheduled. Both read `False` here until
     # `alpha-engine-config-I11041` compared this table with the registry.
