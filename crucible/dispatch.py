@@ -13,7 +13,7 @@ are deployment configuration, read from `CRUCIBLE_DISPATCHER_FUNCTION` and
     1   the run failed, or ended clean without the manifest it owed
     2   refused here; nothing was launched
     75  no verdict: the box still runs, or died before it could file its record
-        (`crucible.alerts` pages that), or the record could not be read
+        (`crucible.alerts` pages that), or AWS did not answer the launch or a read
 """
 
 from __future__ import annotations
@@ -66,12 +66,14 @@ def refusal(args: Sequence[str], parsed: argparse.Namespace) -> str | None:
         return "write each option in full, with its value as a separate word"
     if parsed.run_mode is None:
         return "--run-mode is required: live writes production artifacts, replay does not"
-    if parsed.date is not None:
-        try:
-            resolve_date(parsed.date)
-        except SystemExit:
-            return "--date must be YYYY-MM-DD"
-    elif parsed.job in JOBS and not getattr(parsed, "skip_if_ok", False):
+    for name in ("date", "from_date", "to_date", "now"):
+        if (value := cast("str | None", getattr(parsed, name, None))) is not None:
+            try:
+                resolve_date(value)
+            except SystemExit:
+                return f"--{name.removesuffix('_date')} must be YYYY-MM-DD"
+    # A handler outside JOBS repairs records already filed, and takes no date.
+    if parsed.job in JOBS and parsed.date is None and not getattr(parsed, "skip_if_ok", False):
         return "--date is required: it decides which day's records this run writes"
     return None
 
@@ -102,6 +104,13 @@ def wait_for_exit(
         if clock() >= deadline:
             return None
         sleep(POLL_SECONDS)
+
+
+def _writes_manifest(parsed: argparse.Namespace) -> bool:
+    if getattr(parsed, "dry_run", False) or getattr(parsed, "preflight", False):
+        return False
+    # Only `gate` has `--publish`; without it, it reads and files nothing.
+    return parsed.job in JOBS and bool(getattr(parsed, "publish", True))
 
 
 def _grade(store: Store, record: DispatchExitDocument, *, writes_manifest: bool) -> int:
@@ -139,7 +148,8 @@ def _launch(payload: dict[str, str]) -> dict[str, object]:
     )
     body = cast("dict[str, object]", json.loads(cast("_Body", answer["Payload"]).read()))
     if answer.get("FunctionError"):
-        raise RuntimeError(f"the dispatcher failed: {body.get('errorType')}; see its log")
+        _log("dispatcher_failed", error=body.get("errorType"))
+        raise RuntimeError("the dispatcher failed; its own log says why")
     return body
 
 
@@ -163,25 +173,32 @@ def main(argv: Sequence[str] | None = None, *, launch: Launch = _launch) -> int:
     if why is not None:
         _log("dispatch_refused", job=job, reason=why)
         return REFUSED
-    # Opened before the launch, so a missing store refuses instead of losing sight of a box.
-    store = read_only(open_store(None), reason="a dispatch only reads the store")
+    try:
+        # Opened before the launch, so a missing store refuses instead of losing sight of a box.
+        store = read_only(open_store(None), reason="a dispatch only reads the store")
+    except Exception as exc:  # noqa: BLE001 -- whatever it was, nothing is launched
+        _log("dispatch_refused", job=job, reason="the store did not open", error=type(exc).__name__)
+        return REFUSED
 
     requested_by = cast("str", options.requested_by)
-    started = launch({"job": job, "args": " ".join(args), "requested_by": requested_by})
-    if skipped := started.get("skipped"):
-        _log("dispatch_skipped", job=job, reason=skipped)
-        return OK
-    dispatch_id = cast("str", started["dispatch_id"])
-    _log("dispatch_started", job=job, dispatch_id=dispatch_id, instance=started.get("instance_id"))
-    writes_manifest = job in JOBS and not (
-        getattr(parsed, "dry_run", False) or getattr(parsed, "preflight", False)
-    )
+    dispatch_id = error = None
     try:
+        started = launch({"job": job, "args": " ".join(args), "requested_by": requested_by})
+        if skipped := started.get("skipped"):
+            _log("dispatch_skipped", job=job, reason=skipped)
+            return OK
+        dispatch_id = cast("str", started["dispatch_id"])
+        _log(
+            "dispatch_started",
+            job=job,
+            dispatch_id=dispatch_id,
+            instance=started.get("instance_id"),
+        )
         record = wait_for_exit(store, job, dispatch_id, wait_seconds=cast("int", options.wait))
         if record is not None:
-            return _grade(store, record, writes_manifest=writes_manifest)
-        error = None
+            return _grade(store, record, writes_manifest=_writes_manifest(parsed))
     except Exception as exc:  # noqa: BLE001 -- losing sight of a run says nothing about it
+        # The type only: AWS puts account ids and resource names in its messages.
         error = type(exc).__name__
     _log("dispatch_unknown", job=job, dispatch_id=dispatch_id, error=error)
     return UNKNOWN

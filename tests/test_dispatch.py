@@ -98,6 +98,7 @@ def test_a_clean_exit_without_the_manifest_it_owed_fails(store: LocalStore) -> N
         ["--date", DAY, "--run-mode", "live;reboot"],
         ["--date", DAY, "--run-mode", "live", "--no-such-flag"],
         ["--date", "2026-13-45", "--run-mode", "live"],
+        ["--date", DAY, "--run-mode", "live", "--now", "2026-13-45"],
         ["--help"],
     ],
 )
@@ -105,7 +106,8 @@ def test_a_malformed_dispatch_launches_nothing(store: LocalStore, args: list[str
     def launch(payload: dict[str, str]) -> dict[str, object]:
         raise AssertionError(f"launched {payload}")
 
-    assert dispatch.main([JOB, "--", *args], launch=launch) == 2
+    job = "alerts.sweep" if "--now" in args else JOB
+    assert dispatch.main([job, "--", *args], launch=launch) == 2
 
 
 @pytest.mark.parametrize("date", [["--date=2026-09-04"], ["--dat", "2026-09-04"]])
@@ -122,6 +124,31 @@ def test_a_rehearsal_is_graded_without_an_earlier_runs_manifest(store: LocalStor
     assert _run(store, end, manifest="failed", extra="--dry-run") == 0
 
 
+@pytest.mark.parametrize(
+    ("job", "args"),
+    [
+        ("migrate.code_sha", ["--run-mode", "live"]),
+        ("gate", ["--every-gate", "--date", DAY, "--run-mode", "live"]),
+    ],
+)
+def test_a_command_that_files_no_manifest_can_pass(
+    store: LocalStore, job: str, args: list[str]
+) -> None:
+    def launch(_: dict[str, str]) -> dict[str, object]:
+        store.put_bytes(dispatch_key(job, "abc"), b"{}")
+        _exit(store, "abc", "ok", 0, job=job, expected_manifest_key=None, manifest_written=False)
+        return {"dispatch_id": "abc"}
+
+    assert dispatch.main(["--wait", "0", job, "--", *args], launch=launch) == 0
+
+
+def test_a_missing_store_refuses_before_the_launch(
+    store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CRUCIBLE_STORE")
+    assert dispatch.main(ARGS, launch=lambda _: {"skipped": "never reached"}) == 2
+
+
 def test_losing_sight_of_a_run_is_not_reported_as_its_failure(store: LocalStore) -> None:
     def unreadable() -> None:
         store.put_bytes(f"{dispatch_key(JOB, 'abc').removesuffix('.json')}.exit.json", b"{")
@@ -130,7 +157,7 @@ def test_losing_sight_of_a_run_is_not_reported_as_its_failure(store: LocalStore)
 
 
 def test_one_dispatch_never_starts_two_boxes_or_hides_a_launch_error(
-    store: LocalStore, monkeypatch: pytest.MonkeyPatch
+    store: LocalStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     seen: dict[str, Any] = {}
 
@@ -146,6 +173,6 @@ def test_one_dispatch_never_starts_two_boxes_or_hides_a_launch_error(
         return Client()
 
     monkeypatch.setattr(boto3, "client", client)
-    with pytest.raises(RuntimeError, match="NoCapacity"):
-        dispatch.main(ARGS)
+    assert dispatch.main(ARGS) == 75  # a box may have started before the dispatcher failed
+    assert "NoCapacity" in capsys.readouterr().out
     assert seen["lambda"].retries == {"total_max_attempts": 1}
