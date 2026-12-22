@@ -95,7 +95,7 @@ def test_a_clean_exit_without_the_manifest_it_owed_fails(store: LocalStore) -> N
     [
         ["--run-mode", "live"],
         ["--date", DAY],
-        ["--date", DAY, "--run-mode", "live;reboot"],
+        ["--date", DAY, "--run-mode", "live", "--symbols", "A;reboot"],
         ["--date", DAY, "--run-mode", "live", "--no-such-flag"],
         ["--date", "2026-13-45", "--run-mode", "live"],
         ["--date", DAY, "--run-mode", "live", "--now", "2026-13-45"],
@@ -110,13 +110,27 @@ def test_a_malformed_dispatch_launches_nothing(store: LocalStore, args: list[str
     assert dispatch.main([job, "--", *args], launch=launch) == 2
 
 
-@pytest.mark.parametrize("date", [["--date=2026-09-04"], ["--dat", "2026-09-04"]])
-def test_a_week_the_dispatcher_would_misread_is_not_reported_done(
-    store: LocalStore, date: list[str]
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--date=2026-09-04"],
+        ["--dat", "2026-09-04"],
+        ["--preflight"],
+        ["--dry-run"],
+        ["--store", "s3://another/store"],
+    ],
+)
+def test_a_request_the_dispatcher_would_misread_is_not_reported_done(
+    store: LocalStore, extra: list[str]
 ) -> None:
-    """It looks for the exact word `--date`, else it answers for the current week."""
-    args = ["weekly", "--", *date, "--run-mode", "live", "--skip-if-ok"]
+    """For `weekly --skip-if-ok` it reads this week's manifest, whatever else was asked."""
+    args = ["weekly", "--", "--run-mode", "live", "--skip-if-ok", *extra]
     assert dispatch.main(args, launch=lambda _: {"skipped": "week already ok"}) == 2
+
+
+def test_a_finished_week_is_not_started_again(store: LocalStore) -> None:
+    args = ["weekly", "--", "--run-mode", "live", "--skip-if-ok"]
+    assert dispatch.main(args, launch=lambda _: {"skipped": "weekly arc reads 'ok'"}) == 0
 
 
 def test_a_rehearsal_is_graded_without_an_earlier_runs_manifest(store: LocalStore) -> None:

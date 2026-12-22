@@ -64,6 +64,11 @@ def refusal(args: Sequence[str], parsed: argparse.Namespace) -> str | None:
     # The dispatcher looks for the exact word `--date`; argparse also takes `--dat` and `--date=`.
     if any(name not in parsed and f"{name}_date" not in parsed for name in options):
         return "write each option in full, with its value as a separate word"
+    if parsed.store is not None:
+        return "--store is refused: the box and this command use the deployed store"
+    # The dispatcher answers --skip-if-ok from the week's manifest, before a box could rehearse.
+    if getattr(parsed, "skip_if_ok", False) and not _writes_manifest(parsed):
+        return "--skip-if-ok does not go with --dry-run or --preflight"
     if parsed.run_mode is None:
         return "--run-mode is required: live writes production artifacts, replay does not"
     for name in ("date", "from_date", "to_date", "now"):
