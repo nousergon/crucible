@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
 from pathlib import Path
@@ -46,7 +47,13 @@ def _exit(store: LocalStore, dispatch_id: str, exit_class: str, code: int, **ove
     write_exit_record(store, build_exit_document(**{**fields, **over}))
 
 
-def _run(store: LocalStore, *end: Any, manifest: str | None = None, extra: str = "") -> int:
+def _run(
+    store: LocalStore,
+    *end: Any,
+    manifest: str | None = None,
+    extra: str = "",
+    first: str = "--wait=0",
+) -> int:
     """Dispatch once; the box "ends" as the launch returns."""
 
     def launch(payload: dict[str, str]) -> dict[str, object]:
@@ -59,7 +66,7 @@ def _run(store: LocalStore, *end: Any, manifest: str | None = None, extra: str =
             step()
         return {"dispatch_id": "abc", "instance_id": "i-0"}
 
-    return dispatch.main(["--wait", "0", *ARGS, *extra.split()], launch=launch)
+    return dispatch.main([first, "--wait", "0", *ARGS, *extra.split()], launch=launch)
 
 
 @pytest.mark.parametrize("reclaimed_first", [True, False], ids=["reclaimed", "died_in_bootstrap"])
@@ -76,9 +83,42 @@ def test_a_relaunched_box_is_graded_on_its_successor(
 
 def test_a_run_that_left_no_verdict_is_unknown_not_passed(store: LocalStore) -> None:
     assert _run(store) == 75
-    # Reclaimed, and the promised second box has not appeared.
-    end = lambda: _exit(store, "abc", "spot_reclaimed", 143, manifest_written=False)  # noqa: E731
-    assert _run(store, end) == 75
+
+
+@pytest.mark.parametrize("reclaimed", [False, True], ids=["running", "relaunch_promised"])
+def test_the_same_job_never_runs_twice_at_once(store: LocalStore, reclaimed: bool) -> None:
+    def first() -> None:
+        started = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        document = json.dumps({"job": JOB, "dispatched_at_utc": started})
+        store.put_bytes(dispatch_key(JOB, "abc"), document.encode())
+        if reclaimed:
+            _exit(store, "abc", "spot_reclaimed", 143, manifest_written=False)
+
+    assert _run(store, first) == 75
+    never = lambda _: {"skipped": "never reached"}  # noqa: E731
+    assert dispatch.main(ARGS, launch=never) == 2
+    assert dispatch.main(["--allow-concurrent", *ARGS], launch=never) == 0
+
+
+def test_a_dispatch_lost_long_ago_does_not_block_its_job(store: LocalStore) -> None:
+    lost = {"job": JOB, "dispatched_at_utc": "2026-09-30T01:00:36Z"}
+    store.put_bytes(dispatch_key(JOB, "lost"), json.dumps(lost).encode())
+    assert _run(store, lambda: _exit(store, "abc", "ok", 0), manifest="ok") == 0
+
+
+def test_a_tenth_attempt_is_newer_than_the_second(store: LocalStore) -> None:
+    _exit(store, "abc-r2", "failed", 1)
+    for attempt in ("abc-r2", "abc-r10"):
+        store.put_bytes(dispatch_key(JOB, attempt), b"{}")
+    assert (
+        _run(
+            store,
+            lambda: _exit(store, "abc-r10", "ok", 0),
+            manifest="ok",
+            first="--allow-concurrent",
+        )
+        == 0
+    )
 
 
 def test_an_earlier_runs_manifest_cannot_pass_a_failed_run(store: LocalStore) -> None:

@@ -19,27 +19,37 @@ are deployment configuration, read from `CRUCIBLE_DISPATCHER_FUNCTION` and
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Protocol, cast
 
+from crucible.alerts import DISPATCH_ABSENCE_HORIZON
 from crucible.cli import JOBS, build_parser, resolve_date
 from crucible.documents import load_store_document
-from crucible.keys import dispatch_attempts_prefix, dispatch_exit_key, parse_dispatch_key
-from crucible.models import DispatchExitDocument
+from crucible.keys import (
+    dispatch_attempts_prefix,
+    dispatch_exit_key,
+    dispatch_key,
+    dispatch_prefix,
+    parse_dispatch_key,
+)
+from crucible.models import DispatchExitDocument, DispatchRecordDocument
 from crucible.store import Store, open_store, read_only
 
-__all__ = ["main", "refusal", "wait_for_exit"]
+__all__ = ["main", "refusal", "unfinished", "wait_for_exit"]
 
 FUNCTION_ENV = "CRUCIBLE_DISPATCHER_FUNCTION"
 OK, FAILED, REFUSED, UNKNOWN = 0, 1, 2, 75
 POLL_SECONDS = 30.0
 #: The box's shell splits the arguments on spaces, so anything else could run as a command there.
 _SAFE_ARGUMENT = re.compile(r"[A-Za-z0-9._:/=,+@-]+")
+#: The dispatcher names a relaunch `{first id}-r{attempt}`.
+_RELAUNCH = re.compile(r"-r(\d+)$")
 
 type Launch = Callable[[dict[str, str]], dict[str, object]]
 
@@ -83,6 +93,42 @@ def refusal(args: Sequence[str], parsed: argparse.Namespace) -> str | None:
     return None
 
 
+def _last_attempt(keys: Iterable[str], job: str, dispatch_id: str) -> str:
+    """The newest attempt of this dispatch on file; `dispatch_id` when none is yet."""
+    prefix = dispatch_attempts_prefix(job, dispatch_id)
+    found = [
+        parsed[1] for key in keys if key.startswith(prefix) and (parsed := parse_dispatch_key(key))
+    ]
+    number = {a: int(m[1]) if (m := _RELAUNCH.search(a)) else 1 for a in found}
+    return max(number, key=lambda attempt: number[attempt], default=dispatch_id)
+
+
+def _final_exit(
+    store: Store, keys: Collection[str], job: str, attempt: str
+) -> DispatchExitDocument | None:
+    if (key := dispatch_exit_key(job, attempt)) not in keys:
+        return None
+    record = DispatchExitDocument.model_validate(load_store_document(store, key))
+    return None if record.redispatch_expected else record
+
+
+def unfinished(store: Store, job: str, *, now: dt.datetime) -> str | None:
+    """A dispatch of this job that has not ended, or `None`.
+
+    One without an exit record counts until `crucible.alerts` calls it lost.
+    """
+    keys = set(store.list_keys(dispatch_prefix(job)))
+    dispatches = {_RELAUNCH.sub("", found[1]) for key in keys if (found := parse_dispatch_key(key))}
+    for attempt in sorted(_last_attempt(keys, job, one) for one in dispatches):
+        document = load_store_document(store, dispatch_key(job, attempt))
+        started = DispatchRecordDocument.model_validate(document).dispatched_at_utc
+        if started and now - dt.datetime.fromisoformat(started) >= DISPATCH_ABSENCE_HORIZON:
+            continue
+        if _final_exit(store, keys, job, attempt) is None:
+            return attempt
+    return None
+
+
 def wait_for_exit(
     store: Store,
     job: str,
@@ -98,14 +144,11 @@ def wait_for_exit(
     while True:
         # Listed, not fetched: S3 answers 403 for an absent object, the same as for lost access.
         keys = set(store.list_keys(dispatch_attempts_prefix(job, dispatch_id)))
-        attempts = sorted(found[1] for key in keys if (found := parse_dispatch_key(key)))
-        if attempts and attempts[-1] != current:
-            current = attempts[-1]
+        if (attempt := _last_attempt(keys, job, dispatch_id)) != current:
+            current = attempt
             _log("dispatch_relaunched", job=job, dispatch_id=current)
-        if (key := dispatch_exit_key(job, current)) in keys:
-            record = DispatchExitDocument.model_validate(load_store_document(store, key))
-            if not record.redispatch_expected:
-                return record
+        if record := _final_exit(store, keys, job, current):
+            return record
         if clock() >= deadline:
             return None
         sleep(POLL_SECONDS)
@@ -163,6 +206,11 @@ def main(argv: Sequence[str] | None = None, *, launch: Launch = _launch) -> int:
     parser.add_argument("job")
     parser.add_argument("--wait", type=int, default=2400, metavar="SECONDS")
     parser.add_argument("--requested-by", default="operator", help="recorded on the dispatch")
+    parser.add_argument(
+        "--allow-concurrent",
+        action="store_true",
+        help="start beside a running one; only where neither can overwrite the other",
+    )
     parser.add_argument("args", nargs="*", help="the job's own arguments, after --")
     options = parser.parse_args(argv)
     job, args = cast("str", options.job), cast("list[str]", options.args)
@@ -181,8 +229,18 @@ def main(argv: Sequence[str] | None = None, *, launch: Launch = _launch) -> int:
     try:
         # Opened before the launch, so a missing store refuses instead of losing sight of a box.
         store = read_only(open_store(None), reason="a dispatch only reads the store")
+        beside = (
+            None
+            if options.allow_concurrent
+            else unfinished(store, job, now=dt.datetime.now(dt.UTC))
+        )
     except Exception as exc:  # noqa: BLE001 -- whatever it was, nothing is launched
-        _log("dispatch_refused", job=job, reason="the store did not open", error=type(exc).__name__)
+        _log(
+            "dispatch_refused", job=job, reason="the store cannot be read", error=type(exc).__name__
+        )
+        return REFUSED
+    if beside is not None:
+        _log("dispatch_refused", job=job, reason="this job is still running", dispatch_id=beside)
         return REFUSED
 
     requested_by = cast("str", options.requested_by)
