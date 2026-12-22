@@ -338,8 +338,18 @@ def identifier_candidates(arn: str) -> set[str]:
     These are ALTERNATIVE SPELLINGS OF ONE RESOURCE, and that is the whole
     point: a match on any of them is a match, and a miss on one of them is
     not a finding.
+
+    An EventBridge rule on a custom event bus is the one compound case: its ARN
+    is `...:rule/<bus>/<name>` and CloudFormation gives it the physical id
+    `<bus>|<name>`, which neither suffix spelling produces.
     """
-    return {arn, arn.rsplit("/", 1)[-1], arn.rsplit(":", 1)[-1]}
+    candidates = {arn, arn.rsplit("/", 1)[-1], arn.rsplit(":", 1)[-1]}
+    resource = arn.rsplit(":", 1)[-1]
+    if arn.startswith("arn:") and ":events:" in arn and resource.count("/") == 2:
+        _, bus, name = resource.split("/")
+        if resource.startswith("rule/"):
+            candidates.add(f"{bus}|{name}")
+    return candidates
 
 
 def tagged_resources(tagging: _TaggingClient) -> list[TaggedResource]:
