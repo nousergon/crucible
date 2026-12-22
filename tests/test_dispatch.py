@@ -101,7 +101,7 @@ def test_the_same_job_never_runs_twice_at_once(store: LocalStore, reclaimed: boo
 
 
 def test_a_finished_run_can_be_run_again(store: LocalStore) -> None:
-    assert _run(store, lambda: _exit(store, "abc", "failed", 1)) == 1
+    assert _run(store, lambda: _exit(store, "abc", "failed", 1), manifest="failed") == 1
     assert dispatch.main(ARGS, launch=lambda _: {"skipped": "the launch was reached"}) == 0
 
 
