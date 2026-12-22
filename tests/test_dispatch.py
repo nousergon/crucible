@@ -100,6 +100,11 @@ def test_the_same_job_never_runs_twice_at_once(store: LocalStore, reclaimed: boo
     assert dispatch.main(["--allow-concurrent", *ARGS], launch=never) == 0
 
 
+def test_a_finished_run_can_be_run_again(store: LocalStore) -> None:
+    assert _run(store, lambda: _exit(store, "abc", "failed", 1)) == 1
+    assert dispatch.main(ARGS, launch=lambda _: {"skipped": "the launch was reached"}) == 0
+
+
 def test_a_dispatch_lost_long_ago_does_not_block_its_job(store: LocalStore) -> None:
     lost = {"job": JOB, "dispatched_at_utc": "2026-09-30T01:00:36Z"}
     store.put_bytes(dispatch_key(JOB, "lost"), json.dumps(lost).encode())
