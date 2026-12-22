@@ -96,6 +96,7 @@ __all__ = [
     "data_panel_key",
     "declared_universe_key",
     "declared_universe_prefix",
+    "dispatch_attempts_prefix",
     "dispatch_exit_key",
     "dispatch_key",
     "dispatch_prefix",
@@ -376,6 +377,11 @@ def dispatch_key(job: str, dispatch_id: str) -> str:
             "— it is a path segment, and this is the one place that is enforced."
         )
     return f"{dispatch_prefix(job)}{dispatch_id}.json"
+
+
+def dispatch_attempts_prefix(job: str, dispatch_id: str) -> str:
+    """Every record of one dispatch, its relaunch's (`{dispatch_id}-r2`) included."""
+    return dispatch_key(job, dispatch_id).removesuffix(".json")
 
 
 #: The suffix separating a dispatch's TERMINAL record from its request record

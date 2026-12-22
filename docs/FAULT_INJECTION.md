@@ -19,8 +19,8 @@ what a valid record requires, and the traps that cost real exercises.
 | `stale_release_pointer` | `unreachable` | not inducible; two closed paths are executed instead | `faults/2026-08-07/stale_release_pointer.json` |
 
 The operator scripts live in `nous-ergon-ops/scripts/`:
-`run_fault1_spot_interruption.sh`, `run_fault3_router_500.sh`, and
-`dispatch_crucible_v2_job.sh` for anything else.
+`run_fault1_spot_interruption.sh` and `run_fault3_router_500.sh`. Anything else
+is `python -m crucible.dispatch`.
 
 ## The three outcome kinds are not three severities
 

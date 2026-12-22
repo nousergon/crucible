@@ -69,8 +69,11 @@ of the framework, so it is read from the environment rather than published
 here (`alpha-engine-config-I10156`):
 
 ```
-aws lambda invoke --function-name "$CRUCIBLE_DISPATCHER_FUNCTION" --payload '{"job": "<job>", "args": "<cli args>"}' out.json
+python -m crucible.dispatch <job> -- --date YYYY-MM-DD --run-mode replay <job args>
 ```
+
+It refuses a malformed dispatch before a box is bought, waits for the run and
+exits with its verdict (`crucible/dispatch.py`).
 
 ### add an experiment
 

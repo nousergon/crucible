@@ -1,0 +1,173 @@
+"""`python -m crucible.dispatch [--wait SECONDS] JOB -- ARGS...`: run a job on AWS and grade it.
+
+One Lambda call starts the box, which files `runs/_dispatch/{job}/{id}.exit.json`
+(`crucible.dispatch_exit`) as it ends. That record names this attempt's exit code
+and the manifest it bound, so nothing here works out which manifest to look for.
+A box the dispatcher relaunches is followed to its successor's record.
+
+It is not a job: it writes nothing to the store. The function name and the store
+are deployment configuration, read from `CRUCIBLE_DISPATCHER_FUNCTION` and
+`CRUCIBLE_STORE`. Each step prints one JSON line. The exit code is the verdict:
+
+    0   ok, or the dispatcher launched nothing because the work is done
+    1   the run failed, or ended clean without the manifest it owed
+    2   refused here; nothing was launched
+    75  no exit record yet: the box still runs, or died before it could write one
+        (`crucible.alerts` pages a dispatch that never ends)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from collections.abc import Callable, Sequence
+from typing import Protocol, cast
+
+from crucible.cli import JOBS, build_parser
+from crucible.documents import load_store_document
+from crucible.keys import dispatch_attempts_prefix, dispatch_exit_key, parse_dispatch_key
+from crucible.models import DispatchExitDocument
+from crucible.store import Store, open_store, read_only
+
+__all__ = ["main", "refusal", "wait_for_exit"]
+
+FUNCTION_ENV = "CRUCIBLE_DISPATCHER_FUNCTION"
+OK, FAILED, REFUSED, UNKNOWN = 0, 1, 2, 75
+POLL_SECONDS = 30.0
+#: The box's shell splits the arguments on spaces, so anything else could run as a command there.
+_SAFE_ARGUMENT = re.compile(r"[A-Za-z0-9._:/=,+@-]+")
+
+type Launch = Callable[[dict[str, str]], dict[str, object]]
+
+
+class _Body(Protocol):
+    def read(self) -> bytes: ...
+
+
+class _Lambda(Protocol):
+    def invoke(self, *, FunctionName: str, Payload: bytes) -> dict[str, object]: ...
+
+
+def _log(event: str, **fields: object) -> None:
+    print(json.dumps({"event": event, **fields}), flush=True)
+
+
+def refusal(job: str, args: Sequence[str]) -> str | None:
+    """Why this dispatch must not launch, or `None`. An unknown job or flag exits 2 in argparse."""
+    if unsafe := [arg for arg in args if not _SAFE_ARGUMENT.fullmatch(arg)]:
+        return f"arguments {unsafe!r} hold characters the box's shell would interpret"
+    parsed = build_parser().parse_args([job, *args])
+    if parsed.run_mode is None:
+        return "--run-mode is required: live writes production artifacts, replay does not"
+    if job in JOBS and parsed.date is None and not getattr(parsed, "skip_if_ok", False):
+        return "--date is required: it decides which day's records this run writes"
+    return None
+
+
+def wait_for_exit(
+    store: Store,
+    job: str,
+    dispatch_id: str,
+    *,
+    wait_seconds: float,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> DispatchExitDocument | None:
+    """The exit record of this dispatch's last attempt, or `None` when the wait ends first."""
+    deadline = clock() + wait_seconds
+    current = dispatch_id
+    while True:
+        # Listed, not fetched: S3 answers 403 for an absent object, the same as for lost access.
+        keys = set(store.list_keys(dispatch_attempts_prefix(job, dispatch_id)))
+        attempts = sorted(found[1] for key in keys if (found := parse_dispatch_key(key)))
+        if attempts and attempts[-1] != current:
+            current = attempts[-1]
+            _log("dispatch_relaunched", job=job, dispatch_id=current)
+        if (key := dispatch_exit_key(job, current)) in keys:
+            record = DispatchExitDocument.model_validate(load_store_document(store, key))
+            if not record.redispatch_expected:
+                return record
+        if clock() >= deadline:
+            return None
+        sleep(POLL_SECONDS)
+
+
+def _grade(store: Store, record: DispatchExitDocument, *, owes_manifest: bool) -> int:
+    manifest: dict[str, object] = {}
+    if record.manifest_written and record.expected_manifest_key:
+        manifest = load_store_document(store, record.expected_manifest_key)
+    status = manifest.get("status")
+    ok = record.exit_code == 0 and (status == "ok" if manifest else not owes_manifest)
+    _log(
+        "dispatch_ended",
+        job=record.job,
+        dispatch_id=record.dispatch_id,
+        outcome="ok" if ok else "failed",
+        exit_class=record.exit_class,
+        exit_code=record.exit_code,
+        run_id=manifest.get("run_id"),
+        manifest=record.expected_manifest_key,
+        manifest_status=status,
+        reason=manifest.get("reason") or record.last_error_line,
+        log_group=record.log_group,
+        log_stream=record.log_stream,
+    )
+    return OK if ok else FAILED
+
+
+def _launch(payload: dict[str, str]) -> dict[str, object]:
+    # As in `crucible.store`: no AWS SDK on the import path.
+    import boto3  # noqa: PLC0415  # pyright: ignore[reportMissingTypeStubs]
+    from botocore.config import Config  # noqa: PLC0415  # pyright: ignore[reportMissingTypeStubs]
+
+    # One attempt: a retried call would start a second box.
+    config = Config(read_timeout=120, retries={"total_max_attempts": 1})
+    client = cast("_Lambda", boto3.client("lambda", config=config))  # pyright: ignore[reportUnknownMemberType]
+    answer = client.invoke(
+        FunctionName=os.environ[FUNCTION_ENV], Payload=json.dumps(payload).encode("utf-8")
+    )
+    body = cast("_Body", answer["Payload"]).read().decode("utf-8")
+    if answer.get("FunctionError"):
+        raise RuntimeError(f"the dispatcher failed: {body}")
+    return cast("dict[str, object]", json.loads(body))
+
+
+def main(argv: Sequence[str] | None = None, *, launch: Launch = _launch) -> int:
+    parser = argparse.ArgumentParser(prog="python -m crucible.dispatch", description=__doc__)
+    parser.add_argument("job")
+    parser.add_argument("--wait", type=float, default=2400.0, metavar="SECONDS")
+    parser.add_argument("--requested-by", default="operator", help="recorded on the dispatch")
+    parser.add_argument("args", nargs="*", help="the job's own arguments, after --")
+    options = parser.parse_args(argv)
+    job, args = cast("str", options.job), cast("list[str]", options.args)
+
+    why = refusal(job, args)
+    if why is None and not os.environ.get(FUNCTION_ENV):
+        why = f"{FUNCTION_ENV} is not set"
+    if why is not None:
+        _log("dispatch_refused", job=job, reason=why)
+        return REFUSED
+    # Opened before the launch, so a missing store refuses instead of losing sight of a box.
+    store = read_only(open_store(None), reason="a dispatch only reads the store")
+
+    requested_by = cast("str", options.requested_by)
+    started = launch({"job": job, "args": " ".join(args), "requested_by": requested_by})
+    if skipped := started.get("skipped"):
+        _log("dispatch_skipped", job=job, reason=skipped)
+        return OK
+    dispatch_id = cast("str", started["dispatch_id"])
+    _log("dispatch_started", job=job, dispatch_id=dispatch_id, instance=started.get("instance_id"))
+    record = wait_for_exit(store, job, dispatch_id, wait_seconds=cast("float", options.wait))
+    if record is None:
+        _log("dispatch_unknown", job=job, dispatch_id=dispatch_id, waited_seconds=options.wait)
+        return UNKNOWN
+    writes_none = {"--skip-if-ok", "--dry-run"} & set(args)
+    return _grade(store, record, owes_manifest=job in JOBS and not writes_none)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
