@@ -83,7 +83,24 @@
     },
     "turnover_one_way_total": {"type": "number", "minimum": 0},
     "cost_bps_total": {"type": "number", "minimum": 0},
-    "solver_status": {"type": "string", "minLength": 1}
+    "solver_status": {"type": "string", "minLength": 1},
+    "stance_cap_counts": {
+      "type": "object",
+      "description": "Per-decision-day name counts by stance, including missing labels. Excludes benchmark and cash.",
+      "propertyNames": {"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "momentum": {"type": "integer", "minimum": 0},
+          "value": {"type": "integer", "minimum": 0},
+          "quality": {"type": "integer", "minimum": 0},
+          "catalyst": {"type": "integer", "minimum": 0},
+          "missing": {"type": "integer", "minimum": 0}
+        },
+        "required": ["momentum", "value", "quality", "catalyst", "missing"],
+        "additionalProperties": false
+      }
+    }
   },
   "$defs": {
     "Component": {

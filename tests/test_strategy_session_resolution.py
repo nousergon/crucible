@@ -141,6 +141,8 @@ class TestTheResolverIsTheGradesResolution:
         (s_session,) = settled.sessions
         for field in ("alpha_hat", "eligibility", "stance_caps", "returns_panel", "adv_usd"):
             np.testing.assert_array_equal(getattr(d_session, field), getattr(s_session, field))
+        assert np.any(d_session.stance_caps < 1.0)
+        assert d_session.stance_cap_counts == s_session.stance_cap_counts
         assert decision.settled is False
         assert np.isnan(d_session.realized_returns).all()
         assert math.isnan(d_session.benchmark_return) and math.isnan(UNSETTLED_RETURN)
@@ -157,6 +159,7 @@ class TestTheResolverIsTheGradesResolution:
 
         d_book, s_book = build(decision), build(settled)
         assert d_book.weights == s_book.weights
+        assert d_book.evidence["stance_cap_counts"] == {day: d_session.stance_cap_counts}
         assert d_book.book.cost_bps == s_book.book.cost_bps
         assert d_book.book.turnover == s_book.book.turnover
 

@@ -3139,6 +3139,7 @@ def portfolio_evidence(
     sessions: int,
     turnover_one_way_total: float,
     cost_bps_total: float,
+    stance_cap_counts: Mapping[str, Mapping[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Build and VALIDATE the construction evidence for one graded arm.
 
@@ -3191,6 +3192,8 @@ def portfolio_evidence(
         "cost_bps_total": float(cost_bps_total),
         "solver_status": str(diagnostics.get("status", "unknown")),
     }
+    if stance_cap_counts:
+        document["stance_cap_counts"] = dict(stance_cap_counts)
     errors = sorted(_evidence_validator().iter_errors(document), key=lambda e: list(e.path))
     if errors:
         paths = "; ".join(

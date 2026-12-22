@@ -60,7 +60,7 @@ from crucible.attribution import (
     load_attribution_params_from_store,
 )
 from crucible.features import DEFAULT_FEATURE_VERSION, feature_names, read_features
-from crucible.keys import arm_predictions_key, coverage_key, features_key
+from crucible.keys import arm_predictions_key, coverage_key, data_panel_key, features_key
 from crucible.portfolio import (
     PORTFOLIO_PARAM_FIELDS,
     CostModel,
@@ -77,6 +77,8 @@ from crucible.portfolio import (
 from crucible.slots.arms import SupersededArmUndeclaredError, resolve_declared_lineage
 from crucible.slots.inputs import InputRefusal, PredictionUncertainty, SlotUnservableError
 from crucible.slots.vocab import refuse_unknown_keys
+from crucible.stance import STANCE_FACTORS, Stance, read_stances
+from crucible.store import Store
 
 __all__ = [
     "ALPHA_SLOT",
@@ -896,6 +898,9 @@ class SessionInputs:
     hard_exit: np.ndarray | None = None
     #: The drawdown ladder's sizing multiplier for this session (1.0 = off).
     buy_multiplier: float = 1.0
+    #: Presence marks caps from the stance producer as relative multipliers.
+    #: Legacy inputs and direct callers supply absolute upper bounds.
+    stance_cap_counts: Mapping[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -1044,6 +1049,10 @@ def construct_book(
     all_diagnostics: list[dict[str, Any]] = []
 
     for session in sessions:
+        caps = np.asarray(session.stance_caps, dtype=np.float64)
+        if session.stance_cap_counts is not None and params.max_position_pct is not None:
+            caps = caps * params.max_position_pct
+            caps[[universe.benchmark_idx, universe.cash_idx]] = 1.0
         _refuse_an_unpriceable_forced_exit(
             recipe=recipe, params=params, universe=universe, session=session, w_prev=w_prev
         )
@@ -1053,7 +1062,7 @@ def construct_book(
             session.returns_panel,
             w_prev,
             list(universe.sectors),
-            np.asarray(session.stance_caps, dtype=np.float64),
+            caps,
             np.asarray(session.eligibility, dtype=bool),
             universe.benchmark_idx,
             universe.cash_idx,
@@ -1113,6 +1122,11 @@ def construct_book(
         sessions=len(dates),
         turnover_one_way_total=float(sum(turnover)),
         cost_bps_total=float(sum(cost_bps)),
+        stance_cap_counts={
+            session.trading_day: session.stance_cap_counts
+            for session in sessions
+            if session.stance_cap_counts is not None
+        },
     )
     return ConstructedBook(
         book=book,
@@ -1906,6 +1920,10 @@ class ResolvedSession:
     #: Where the std came from and how it was produced, as a sentence. ``None``
     #: only on a document recorded before the field existed.
     alpha_uncertainty_source: str | None = None
+    #: New records carry the labels and their compiled feature key. Old records
+    #: omit both and retain absolute cap semantics.
+    stances: tuple[Stance | None, ...] | None = None
+    stance_feature_key: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1916,14 +1934,16 @@ class ResolvedSession:
             "eligibility": [bool(e) for e in self.eligibility],
             "stance_caps": [float(c) for c in self.stance_caps],
             # Every provenance field is REQUIRED and is a sentence, not a
-            # flag. Three of the four record an ABSENCE today; a document that
-            # simply omitted them would be indistinguishable from one whose
-            # producers all exist, which is the state this artifact will be in
-            # after phase 5 and must be told apart from now.
+            # flag. A recorded absence identifies the missing source.
             "alpha_source": self.alpha_source,
             "eligibility_source": self.eligibility_source,
             "sectors_source": self.sectors_source,
             "stance_caps_source": self.stance_caps_source,
+            **(
+                {"stances": list(self.stances), "stance_feature_key": self.stance_feature_key}
+                if self.stances is not None
+                else {}
+            ),
             "alpha_uncertainty": _floats_or_none(self.alpha_uncertainty),
             "alpha_uncertainty_epistemic": _floats_or_none(self.alpha_uncertainty_epistemic),
             "alpha_uncertainty_source": self.alpha_uncertainty_source,
@@ -1948,6 +1968,8 @@ class ResolvedSession:
             eligibility_source=str(document["eligibility_source"]),
             sectors_source=str(document["sectors_source"]),
             stance_caps_source=str(document["stance_caps_source"]),
+            stances=None if "stances" not in document else tuple(document["stances"]),
+            stance_feature_key=document.get("stance_feature_key"),
             # Optional: absent on every document recorded before
             # `alpha-engine-config-I12024`'s gate wiring, which then reads as
             # "no std recorded" and leaves the gate inert, exactly as it ran.
@@ -2301,6 +2323,9 @@ def resolve_session(store: Any, *, trading_day: str, ctx: Any = None) -> Resolve
 
     return _resolved_session(
         trading_day=trading_day,
+        store=store,
+        stance_feature_key=features_key(DEFAULT_FEATURE_VERSION, trading_day),
+        legacy_stance_source=None,
         predicted=predicted,
         cut=cut,
         alpha_source=alpha_source,
@@ -2314,6 +2339,9 @@ def _resolved_session(
     *,
     trading_day: str,
     predicted: Mapping[str, float],
+    store: Store,
+    stance_feature_key: str | None,
+    legacy_stance_source: str | None,
     cut: set[str] | None,
     alpha_source: str,
     eligibility_source: str,
@@ -2330,16 +2358,30 @@ def _resolved_session(
     tickers = tuple(sorted(predicted))
     eligibility = tuple(True if cut is None else t in cut for t in tickers)
     std, epistemic, std_source = _session_uncertainty(tickers, uncertainty, uncertainty_key)
+    stances: tuple[Stance | None, ...] | None = None
+    caps_source = legacy_stance_source
+    if stance_feature_key is not None:
+        by_name = read_stances(
+            store, trading_day=trading_day, feature_key=stance_feature_key, tickers=tickers
+        )
+        stances = tuple(by_name.get(ticker) for ticker in tickers)
+        caps_source = (
+            f"v1 feature classifier from {data_panel_key(trading_day)} and "
+            f"{stance_feature_key}; unclassified names use factor 1.0."
+        )
+    assert caps_source is not None
     return ResolvedSession(
         trading_day=trading_day,
         tickers=tickers,
         alpha_hat=tuple(float(predicted[t]) for t in tickers),
         eligibility=eligibility,
-        # One cap per name, uniform, because no stance producer exists: an
-        # arm's conviction stance is phase 5's. Uniform at 1.0 leaves the
-        # per-name bound to `max_sector_pct`, `min_position_pct` and the
-        # optimizer, which are the constraints that DO have declared values.
-        stance_caps=tuple(1.0 for _ in tickers),
+        stance_caps=(
+            tuple(1.0 for _ in tickers)
+            if stances is None
+            else tuple(1.0 if stance is None else STANCE_FACTORS[stance] for stance in stances)
+        ),
+        stances=stances,
+        stance_feature_key=stance_feature_key,
         alpha_source=alpha_source,
         eligibility_source=eligibility_source,
         sectors_source=(
@@ -2347,11 +2389,7 @@ def _resolved_session(
             f"catalogue declares no sector producer, so every name carries {UNSECTORED!r} "
             "and `max_sector_pct` binds on no group. Recorded rather than guessed."
         ),
-        stance_caps_source=(
-            "uniform 1.0 — no conviction-stance producer exists in v2 (phase 5). A "
-            "recorded absence: the binding per-name constraints this cycle are "
-            "`min_position_pct`, `max_sector_pct` and the optimizer's own."
-        ),
+        stance_caps_source=caps_source,
         alpha_uncertainty=std,
         alpha_uncertainty_epistemic=epistemic,
         alpha_uncertainty_source=std_source,
@@ -2409,8 +2447,7 @@ def re_resolve_session(store: Any, *, recorded: ResolvedSession) -> ResolvedSess
     The contamination half of the §9.1 attestation (:func:`_attest`). Its
     question is "has anything this session was constructed from been REVISED
     since the decision date?", so the second pass must read the artifacts the
-    session recorded — ``alpha_source`` and ``eligibility_source`` — and
-    nothing else.
+    session recorded for alpha, eligibility, and stance caps.
 
     It used to call :func:`resolve_session`, which re-reads the CURRENT M and
     U champion pointers. Once either pointer moved, the second pass built the
@@ -2511,6 +2548,9 @@ def re_resolve_session(store: Any, *, recorded: ResolvedSession) -> ResolvedSess
         )
     again = _resolved_session(
         trading_day=day,
+        store=store,
+        stance_feature_key=recorded.stance_feature_key,
+        legacy_stance_source=recorded.stance_caps_source,
         predicted=predicted,
         cut=cut,
         alpha_source=alpha_source,
@@ -3146,6 +3186,12 @@ def _build_sessions(
         realized_row = returns.loc[settle].reindex(list(universe.tickers))
         realized = np.nan_to_num(realized_row.to_numpy(dtype="float64"), nan=0.0)
         realized[universe.cash_idx] = 0.0
+        stance_counts: dict[str, int] | None = None
+        if session.stances is not None:
+            stance_counts = dict.fromkeys((*STANCE_FACTORS, "missing"), 0)
+            for ticker, stance in zip(session.tickers, session.stances, strict=True):
+                if index[ticker] not in sentinels:
+                    stance_counts[stance or "missing"] += 1
         out.append(
             SessionInputs(
                 trading_day=session.trading_day,
@@ -3156,6 +3202,7 @@ def _build_sessions(
                 benchmark_return=float(returns.loc[settle, benchmark]),
                 returns_panel=panel_matrix,
                 adv_usd=adv,
+                stance_cap_counts=stance_counts,
                 alpha_uncertainty=alpha_std,
                 alpha_uncertainty_epistemic=alpha_std_epistemic,
             )
