@@ -12,8 +12,8 @@ are deployment configuration, read from `CRUCIBLE_DISPATCHER_FUNCTION` and
     0   ok, or the dispatcher launched nothing because the work is done
     1   the run failed, or ended clean without the manifest it owed
     2   refused here; nothing was launched
-    75  no exit record yet: the box still runs, or died before it could write one
-        (`crucible.alerts` pages a dispatch that never ends)
+    75  no verdict: the box still runs, or died before it could file its record
+        (`crucible.alerts` pages that), or the record could not be read
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Protocol, cast
 
-from crucible.cli import JOBS, build_parser
+from crucible.cli import JOBS, build_parser, resolve_date
 from crucible.documents import load_store_document
 from crucible.keys import dispatch_attempts_prefix, dispatch_exit_key, parse_dispatch_key
 from crucible.models import DispatchExitDocument
@@ -56,14 +56,22 @@ def _log(event: str, **fields: object) -> None:
     print(json.dumps({"event": event, **fields}), flush=True)
 
 
-def refusal(job: str, args: Sequence[str]) -> str | None:
-    """Why this dispatch must not launch, or `None`. An unknown job or flag exits 2 in argparse."""
-    if unsafe := [arg for arg in args if not _SAFE_ARGUMENT.fullmatch(arg)]:
-        return f"arguments {unsafe!r} hold characters the box's shell would interpret"
-    parsed = build_parser().parse_args([job, *args])
+def refusal(args: Sequence[str], parsed: argparse.Namespace) -> str | None:
+    """Why this dispatch must not launch, or `None`."""
+    if not all(_SAFE_ARGUMENT.fullmatch(arg) for arg in args):
+        return "an argument holds a character the box's shell would interpret"
+    options = [arg[2:].replace("-", "_") for arg in args if arg.startswith("--")]
+    # The dispatcher looks for the exact word `--date`; argparse also takes `--dat` and `--date=`.
+    if any(name not in parsed and f"{name}_date" not in parsed for name in options):
+        return "write each option in full, with its value as a separate word"
     if parsed.run_mode is None:
         return "--run-mode is required: live writes production artifacts, replay does not"
-    if job in JOBS and parsed.date is None and not getattr(parsed, "skip_if_ok", False):
+    if parsed.date is not None:
+        try:
+            resolve_date(parsed.date)
+        except SystemExit:
+            return "--date must be YYYY-MM-DD"
+    elif parsed.job in JOBS and not getattr(parsed, "skip_if_ok", False):
         return "--date is required: it decides which day's records this run writes"
     return None
 
@@ -96,12 +104,12 @@ def wait_for_exit(
         sleep(POLL_SECONDS)
 
 
-def _grade(store: Store, record: DispatchExitDocument, *, owes_manifest: bool) -> int:
+def _grade(store: Store, record: DispatchExitDocument, *, writes_manifest: bool) -> int:
     manifest: dict[str, object] = {}
-    if record.manifest_written and record.expected_manifest_key:
+    # A rehearsal names the key too, but what lies there is an earlier run's.
+    if writes_manifest and record.manifest_written and record.expected_manifest_key:
         manifest = load_store_document(store, record.expected_manifest_key)
-    status = manifest.get("status")
-    ok = record.exit_code == 0 and (status == "ok" if manifest else not owes_manifest)
+    ok = record.exit_code == 0 and (manifest.get("status") == "ok" or not writes_manifest)
     _log(
         "dispatch_ended",
         job=record.job,
@@ -111,8 +119,7 @@ def _grade(store: Store, record: DispatchExitDocument, *, owes_manifest: bool) -
         exit_code=record.exit_code,
         run_id=manifest.get("run_id"),
         manifest=record.expected_manifest_key,
-        manifest_status=status,
-        reason=manifest.get("reason") or record.last_error_line,
+        manifest_status=manifest.get("status"),
         log_group=record.log_group,
         log_stream=record.log_stream,
     )
@@ -130,22 +137,27 @@ def _launch(payload: dict[str, str]) -> dict[str, object]:
     answer = client.invoke(
         FunctionName=os.environ[FUNCTION_ENV], Payload=json.dumps(payload).encode("utf-8")
     )
-    body = cast("_Body", answer["Payload"]).read().decode("utf-8")
+    body = cast("dict[str, object]", json.loads(cast("_Body", answer["Payload"]).read()))
     if answer.get("FunctionError"):
-        raise RuntimeError(f"the dispatcher failed: {body}")
-    return cast("dict[str, object]", json.loads(body))
+        raise RuntimeError(f"the dispatcher failed: {body.get('errorType')}; see its log")
+    return body
 
 
 def main(argv: Sequence[str] | None = None, *, launch: Launch = _launch) -> int:
     parser = argparse.ArgumentParser(prog="python -m crucible.dispatch", description=__doc__)
     parser.add_argument("job")
-    parser.add_argument("--wait", type=float, default=2400.0, metavar="SECONDS")
+    parser.add_argument("--wait", type=int, default=2400, metavar="SECONDS")
     parser.add_argument("--requested-by", default="operator", help="recorded on the dispatch")
     parser.add_argument("args", nargs="*", help="the job's own arguments, after --")
     options = parser.parse_args(argv)
     job, args = cast("str", options.job), cast("list[str]", options.args)
 
-    why = refusal(job, args)
+    try:
+        # argparse names an unknown job or option, or a missing value, on stderr.
+        parsed = build_parser().parse_args([job, *args])
+    except SystemExit:
+        return REFUSED  # `--help` too: it exits 0, which here would mean the job is done
+    why = refusal(args, parsed)
     if why is None and not os.environ.get(FUNCTION_ENV):
         why = f"{FUNCTION_ENV} is not set"
     if why is not None:
@@ -161,12 +173,18 @@ def main(argv: Sequence[str] | None = None, *, launch: Launch = _launch) -> int:
         return OK
     dispatch_id = cast("str", started["dispatch_id"])
     _log("dispatch_started", job=job, dispatch_id=dispatch_id, instance=started.get("instance_id"))
-    record = wait_for_exit(store, job, dispatch_id, wait_seconds=cast("float", options.wait))
-    if record is None:
-        _log("dispatch_unknown", job=job, dispatch_id=dispatch_id, waited_seconds=options.wait)
-        return UNKNOWN
-    writes_none = {"--skip-if-ok", "--dry-run"} & set(args)
-    return _grade(store, record, owes_manifest=job in JOBS and not writes_none)
+    writes_manifest = job in JOBS and not (
+        getattr(parsed, "dry_run", False) or getattr(parsed, "preflight", False)
+    )
+    try:
+        record = wait_for_exit(store, job, dispatch_id, wait_seconds=cast("int", options.wait))
+        if record is not None:
+            return _grade(store, record, writes_manifest=writes_manifest)
+        error = None
+    except Exception as exc:  # noqa: BLE001 -- losing sight of a run says nothing about it
+        error = type(exc).__name__
+    _log("dispatch_unknown", job=job, dispatch_id=dispatch_id, error=error)
+    return UNKNOWN
 
 
 if __name__ == "__main__":

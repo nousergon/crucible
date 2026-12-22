@@ -72,7 +72,7 @@ here (`alpha-engine-config-I10156`):
 python -m crucible.dispatch <job> -- --date YYYY-MM-DD --run-mode replay <job args>
 ```
 
-It refuses a malformed dispatch before a box is bought, waits for the run and
+It refuses arguments the CLI cannot read before a box is bought, waits for the run and
 exits with its verdict (`crucible/dispatch.py`).
 
 ### add an experiment

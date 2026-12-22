@@ -46,11 +46,12 @@ def _exit(store: LocalStore, dispatch_id: str, exit_class: str, code: int, **ove
     write_exit_record(store, build_exit_document(**{**fields, **over}))
 
 
-def _run(store: LocalStore, *end: Any, manifest: str | None = None, wait: str = "0") -> int:
+def _run(store: LocalStore, *end: Any, manifest: str | None = None, extra: str = "") -> int:
     """Dispatch once; the box "ends" as the launch returns."""
 
     def launch(payload: dict[str, str]) -> dict[str, object]:
-        assert payload == {"job": JOB, "args": " ".join(ARGS[2:]), "requested_by": "operator"}
+        args = " ".join([*ARGS[2:], *extra.split()])
+        assert payload == {"job": JOB, "args": args, "requested_by": "operator"}
         store.put_bytes(dispatch_key(JOB, "abc"), b"{}")
         if manifest:
             store.put_bytes(MANIFEST, json.dumps({"status": manifest}).encode())
@@ -58,7 +59,7 @@ def _run(store: LocalStore, *end: Any, manifest: str | None = None, wait: str = 
             step()
         return {"dispatch_id": "abc", "instance_id": "i-0"}
 
-    return dispatch.main(["--wait", wait, *ARGS], launch=launch)
+    return dispatch.main(["--wait", "0", *ARGS, *extra.split()], launch=launch)
 
 
 @pytest.mark.parametrize("reclaimed_first", [True, False], ids=["reclaimed", "died_in_bootstrap"])
@@ -96,17 +97,36 @@ def test_a_clean_exit_without_the_manifest_it_owed_fails(store: LocalStore) -> N
         ["--date", DAY],
         ["--date", DAY, "--run-mode", "live;reboot"],
         ["--date", DAY, "--run-mode", "live", "--no-such-flag"],
+        ["--date", "2026-13-45", "--run-mode", "live"],
+        ["--help"],
     ],
 )
 def test_a_malformed_dispatch_launches_nothing(store: LocalStore, args: list[str]) -> None:
     def launch(payload: dict[str, str]) -> dict[str, object]:
         raise AssertionError(f"launched {payload}")
 
-    try:
-        code = dispatch.main([JOB, "--", *args], launch=launch)
-    except SystemExit as refused:  # argparse's own refusal
-        code = refused.code
-    assert code == 2
+    assert dispatch.main([JOB, "--", *args], launch=launch) == 2
+
+
+@pytest.mark.parametrize("date", [["--date=2026-09-04"], ["--dat", "2026-09-04"]])
+def test_a_week_the_dispatcher_would_misread_is_not_reported_done(
+    store: LocalStore, date: list[str]
+) -> None:
+    """It looks for the exact word `--date`, else it answers for the current week."""
+    args = ["weekly", "--", *date, "--run-mode", "live", "--skip-if-ok"]
+    assert dispatch.main(args, launch=lambda _: {"skipped": "week already ok"}) == 2
+
+
+def test_a_rehearsal_is_graded_without_an_earlier_runs_manifest(store: LocalStore) -> None:
+    end = lambda: _exit(store, "abc", "ok", 0)  # noqa: E731
+    assert _run(store, end, manifest="failed", extra="--dry-run") == 0
+
+
+def test_losing_sight_of_a_run_is_not_reported_as_its_failure(store: LocalStore) -> None:
+    def unreadable() -> None:
+        store.put_bytes(f"{dispatch_key(JOB, 'abc').removesuffix('.json')}.exit.json", b"{")
+
+    assert _run(store, unreadable) == 75
 
 
 def test_one_dispatch_never_starts_two_boxes_or_hides_a_launch_error(
@@ -116,13 +136,16 @@ def test_one_dispatch_never_starts_two_boxes_or_hides_a_launch_error(
 
     class Client:
         def invoke(self, **_: Any) -> dict[str, Any]:
-            return {"FunctionError": "Unhandled", "Payload": io.BytesIO(b"no capacity")}
+            return {
+                "FunctionError": "Unhandled",
+                "Payload": io.BytesIO(b'{"errorType": "NoCapacity"}'),
+            }
 
     def client(name: str, config: Any) -> Client:
         seen[name] = config
         return Client()
 
     monkeypatch.setattr(boto3, "client", client)
-    with pytest.raises(RuntimeError, match="no capacity"):
+    with pytest.raises(RuntimeError, match="NoCapacity"):
         dispatch.main(ARGS)
     assert seen["lambda"].retries == {"total_max_attempts": 1}
