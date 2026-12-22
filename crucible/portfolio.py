@@ -995,8 +995,12 @@ def solve_target_weights(
     hard_exit: np.ndarray | None = None,
     buy_multiplier: float = 1.0,
     held_sessions: np.ndarray | None = None,
+    preserve_stance_caps: bool = False,
 ) -> OptimizerResult:
     """Solve the constrained MVO and return target weights plus diagnostics.
+
+    When ``preserve_stance_caps`` is set, the declared stance bounds also
+    constrain the fallback and the numerical adjustments after a solve.
 
     Args:
         tickers: the length-N universe. Must contain the benchmark fill and a
@@ -1213,6 +1217,10 @@ def solve_target_weights(
 
     if weights is None:
         weights = _fallback_weights(w_prev, cash_idx, params.cash_sleeve_pct, forced=forced)
+        if preserve_stance_caps:
+            weights = _trim_to_name_caps(
+                weights, stance_caps, benchmark_idx, cash_idx, cash_only=True
+            )
         diagnostics = _build_diagnostics(
             weights,
             w_prev,
@@ -1287,6 +1295,10 @@ def solve_target_weights(
             stepped_cap, float
         ):
             turnover_meta["turnover_constraint_cap"] = stepped_cap
+    if preserve_stance_caps:
+        weights = _trim_to_name_caps(
+            weights, effective_caps, benchmark_idx, cash_idx, cash_only=cash_floor_only
+        )
     weights, governor = _apply_turnover_governor(
         weights,
         w_prev,
@@ -1934,6 +1946,26 @@ def _clip_and_renormalize(
     if total > 0:
         weights = weights / total
     return weights, mass_zeroed
+
+
+def _trim_to_name_caps(
+    weights: np.ndarray,
+    caps: np.ndarray,
+    benchmark_idx: int,
+    cash_idx: int,
+    *,
+    cash_only: bool,
+) -> np.ndarray:
+    """Keep a fallback or dust adjustment inside the stock weight bounds."""
+    clipped = np.minimum(weights, caps)
+    clipped[[benchmark_idx, cash_idx]] = weights[[benchmark_idx, cash_idx]]
+    excess = float((weights - clipped).sum())
+    if excess > 0.0:
+        # The benchmark is the ordinary fill. A throttle or an infeasible
+        # solve allows the residual to wait in cash.
+        fill = cash_idx if cash_only else benchmark_idx
+        clipped[fill] += excess
+    return clipped
 
 
 def _name_caps(
@@ -3139,6 +3171,7 @@ def portfolio_evidence(
     sessions: int,
     turnover_one_way_total: float,
     cost_bps_total: float,
+    stance_cap_counts: Mapping[str, Mapping[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Build and VALIDATE the construction evidence for one graded arm.
 
@@ -3191,6 +3224,8 @@ def portfolio_evidence(
         "cost_bps_total": float(cost_bps_total),
         "solver_status": str(diagnostics.get("status", "unknown")),
     }
+    if stance_cap_counts:
+        document["stance_cap_counts"] = dict(stance_cap_counts)
     errors = sorted(_evidence_validator().iter_errors(document), key=lambda e: list(e.path))
     if errors:
         paths = "; ".join(

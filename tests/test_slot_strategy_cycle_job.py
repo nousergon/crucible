@@ -436,7 +436,8 @@ class TestTheEvidenceReachesARealManifest:
             assert document["eligibility_source"] == shadow_key(U_CHAMPION, day.isoformat())
             # Each absence is a SENTENCE on the record, not a missing key.
             assert "no sector column" in document["sectors_source"]
-            assert "no conviction-stance producer" in document["stance_caps_source"]
+            assert data_panel_key(day.isoformat()) in document["stance_caps_source"]
+            assert len(document["stances"]) == len(document["tickers"])
 
     def test_the_grade_is_point_in_time_not_reconstructed(self, world) -> None:
         """The property `session_inputs_key` exists for.
