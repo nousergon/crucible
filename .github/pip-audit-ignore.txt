@@ -1,0 +1,10 @@
+# pip-audit findings suppressed in CI, one vulnerability id per line.
+# Each entry needs a reason, the approver and a review-by date. Remove it once
+# a fixed version exists, or when the date passes.
+#
+# lightgbm <= 4.7.0, no fixed release yet. The bug is an out-of-bounds write
+# during SHAP feature-contribution prediction (pred_contrib) on a crafted TEXT
+# model file. crucible fits its boosters in-process, never loads an outside
+# model file, and never calls pred_contrib (git grep on main, 2026-12-22).
+# Approved by Brian 2026-12-22 16:41Z. Review by 2027-01-31.
+GHSA-fhjh-xqqj-cjf5
