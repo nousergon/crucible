@@ -46,6 +46,7 @@ def classify_stance(
 ) -> Stance:
     """Port v1's raw scores. Softmax is monotonic and sizing needs only the winner."""
     momentum_20d = _finite(momentum_20d, 0.0)
+    # V1 also treats numeric zero on these three inputs as its default.
     price_vs_ma50 = _finite(price_vs_ma50, 1.0) or 1.0
     realized_vol_20d = _finite(realized_vol_20d, 0.20) or 0.20
     debt_to_equity = _finite(debt_to_equity, 0.5) or 0.5
@@ -86,12 +87,16 @@ def read_stances(
         features = read_features(store.get_bytes(feature_key))
         if "debt_to_equity_div2_ratio" in features:
             rows = cast(
-                "Iterable[tuple[str, float]]",
+                "Iterable[tuple[str, float | None]]",
                 cast("pd.DataFrame", features[["ticker", "debt_to_equity_div2_ratio"]]).itertuples(
                     index=False, name=None
                 ),
             )
-            debt = {ticker: 2.0 * ratio for ticker, ratio in rows if ticker in wanted}
+            debt = {
+                ticker: 2.0 * ratio
+                for ticker, ratio in rows
+                if ticker in wanted and ratio is not None
+            }
 
     stances: dict[str, Stance] = {
         ticker: classify_stance(debt_to_equity=ratio)
@@ -104,7 +109,9 @@ def read_stances(
 
     day = dt.date.fromisoformat(trading_day)
     panel = pd.read_parquet(  # pyright: ignore[reportUnknownMemberType] - parquet filter stubs
-        BytesIO(store.get_bytes(panel_key)), columns=["ticker", "trading_day", "close_raw"]
+        BytesIO(store.get_bytes(panel_key)),
+        columns=["ticker", "trading_day", "close_raw"],
+        filters=[("trading_day", "<=", day), ("ticker", "in", list(wanted))],
     ).sort_values("trading_day")
     rows = cast(
         "Iterable[tuple[str, dt.date, float]]",
@@ -138,7 +145,8 @@ def read_stances(
             ]
             vol = statistics.stdev(daily) * math.sqrt(252.0)
         ma50 = statistics.mean(close) if len(close) == 50 else math.nan
-        # Preserve the v1 input convention (fractional distance from the SMA).
+        # The v1 feature supplies fractional distance even though its scorer
+        # centers the bonus at 1. Preserve that pairing for parity.
         ma_distance = (latest - ma50) / ma50 if ma50 > 0.0 else math.nan
         stances[ticker] = classify_stance(
             momentum_20d=momentum,

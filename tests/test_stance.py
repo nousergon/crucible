@@ -26,6 +26,10 @@ def test_classifier_matches_v1_on_fixed_inputs() -> None:
     assert classify_stance(momentum_20d=-0.20, eps_ttm=2.0) == "value"
     assert classify_stance() == "quality"
     assert classify_stance(days_to_earnings=10.0) == "catalyst"
+    assert classify_stance(momentum_20d=-0.08, debt_to_equity=0.0) == "value"
+    assert classify_stance(momentum_20d=-0.06, debt_to_equity=0.0) == "quality"
+    assert classify_stance(momentum_20d=0.07, price_vs_ma50=1.01, debt_to_equity=1.0) == "quality"
+    assert classify_stance(momentum_20d=0.07, price_vs_ma50=1.12, debt_to_equity=1.0) == "momentum"
 
 
 def test_value_is_capped_at_seven_tenths_of_max_and_momentum_at_max(world) -> None:
@@ -99,3 +103,19 @@ def test_value_is_capped_at_seven_tenths_of_max_and_momentum_at_max(world) -> No
         "catalyst": 0,
         "missing": 1,
     }
+
+
+def test_dust_renormalization_cannot_raise_a_stock_above_its_stance_cap() -> None:
+    from crucible.portfolio import solve_target_weights
+    from tests.test_portfolio import _baseline_universe
+    from tests.test_portfolio import _params as portfolio_params
+
+    inputs = _baseline_universe(n_active=4, sector_labels=["a", "b", "c", "d"])
+    inputs["params"] = portfolio_params(
+        max_position_pct=0.10, min_position_pct=0.04, max_daily_turnover=None
+    )
+    inputs["stance_caps"] = np.array([0.07, 0.03, 0.03, 0.03, 1.0, 1.0])
+    inputs["alpha_hat"] = np.array([0.5, 0.5, 0.5, 0.5, 0.0, 0.0])
+    result = solve_target_weights(**inputs, preserve_stance_caps=True)
+    assert result.weights[0] == pytest.approx(0.07, abs=1e-8)
+    assert sum(result.weights) == pytest.approx(1.0)

@@ -898,8 +898,9 @@ class SessionInputs:
     hard_exit: np.ndarray | None = None
     #: The drawdown ladder's sizing multiplier for this session (1.0 = off).
     buy_multiplier: float = 1.0
-    #: Presence marks caps from the stance producer as relative multipliers.
+    #: Caps from the stance producer are relative to the arm's position ceiling.
     #: Legacy inputs and direct callers supply absolute upper bounds.
+    stance_caps_relative: bool = False
     stance_cap_counts: Mapping[str, int] | None = None
 
 
@@ -1050,8 +1051,8 @@ def construct_book(
 
     for session in sessions:
         caps = np.asarray(session.stance_caps, dtype=np.float64)
-        if session.stance_cap_counts is not None and params.max_position_pct is not None:
-            caps = caps * params.max_position_pct
+        if session.stance_caps_relative:
+            caps = caps * (params.max_position_pct or 1.0)
             caps[[universe.benchmark_idx, universe.cash_idx]] = 1.0
         _refuse_an_unpriceable_forced_exit(
             recipe=recipe, params=params, universe=universe, session=session, w_prev=w_prev
@@ -1077,6 +1078,7 @@ def construct_book(
             hard_exit=session.hard_exit,
             buy_multiplier=session.buy_multiplier,
             held_sessions=ages,
+            preserve_stance_caps=session.stance_caps_relative,
         )
         weights = np.asarray(result.weights, dtype=np.float64)
         delta = weights - w_prev
@@ -2369,7 +2371,8 @@ def _resolved_session(
             f"v1 feature classifier from {data_panel_key(trading_day)} and "
             f"{stance_feature_key}; unclassified names use factor 1.0."
         )
-    assert caps_source is not None
+    if caps_source is None:
+        raise ValueError("session stance caps require a feature key or legacy source")
     return ResolvedSession(
         trading_day=trading_day,
         tickers=tickers,
@@ -3202,6 +3205,7 @@ def _build_sessions(
                 benchmark_return=float(returns.loc[settle, benchmark]),
                 returns_panel=panel_matrix,
                 adv_usd=adv,
+                stance_caps_relative=session.stances is not None,
                 stance_cap_counts=stance_counts,
                 alpha_uncertainty=alpha_std,
                 alpha_uncertainty_epistemic=alpha_std_epistemic,
