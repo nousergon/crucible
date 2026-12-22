@@ -2,8 +2,10 @@
 
 The strategy tree is private and is published from another repository, so this
 is the check that repository runs before a merge. It lays the tree out as the
-store holds it and reads it back with the functions the jobs call, so a tree
-that passes here is one a box can read. There is no second copy of any rule.
+store holds it and reads it back with the functions the jobs call, so there
+is no second copy of their rules. `slots/regime.yaml` has no job reading it
+yet; its own loader checks it. Links to arms already in the live register
+(`supersedes` in U and R) are not checked: that needs the store.
 
 It is not a job: it writes nothing to a store and needs no credentials.
 """
@@ -14,7 +16,6 @@ import argparse
 import shutil
 import sys
 import tempfile
-from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import cast
@@ -82,8 +83,12 @@ def strategy_faults(directory: Path, *, refused: Collection[str] = ()) -> list[s
                 if not load.n_read:
                     faults.append(f"arms/{slot}: no recipes")
                 refusals |= {f"{slot}/{item.arm}": item.reason for item in load.refusals}
-                repeated = sorted(n for n, count in Counter(load.names).items() if count > 1)
-                faults += [f"arms/{slot}: two files name the arm {name!r}" for name in repeated]
+                arms = {*load.names, *load.refused_names}
+                files = {path.stem for path in directory.glob(f"arms/{slot}/*.yaml")}
+                if arms != files:
+                    faults.append(f"arms/{slot}: file and arm names differ: {sorted(arms ^ files)}")
+                if strays := sorted(spec.name for spec in load.specs if spec.slot != slot):
+                    faults.append(f"arms/{slot}: declared for another slot: {strays}")
         for name, read in _DOCUMENTS.items():
             try:
                 read(store)
@@ -95,7 +100,7 @@ def strategy_faults(directory: Path, *, refused: Collection[str] = ()) -> list[s
     for path in sorted(p for p in directory.rglob("*") if p.is_file()):
         name = path.relative_to(directory).as_posix()
         if path not in recipes and name not in _DOCUMENTS:
-            faults.append(f"{name}: no job reads this file")
+            faults.append(f"{name}: not a file this tree holds")
     return faults
 
 

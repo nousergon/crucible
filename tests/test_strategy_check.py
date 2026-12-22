@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,10 +29,10 @@ def test_every_unreadable_missing_or_unread_file_is_named(
     assert strategy_check.main([str(strategy_dir)]) == 1
 
     assert [line.split(": ")[0] for line in capsys.readouterr().err.splitlines()] == [
-        "arms/u",  # the copied name
+        "arms/u",  # the copy names an arm that is not its file's name
         *("arms/r", "arms/m", "arms/s"),  # no recipes at all
         *("holdout.json", "slots/attribution.yaml", "slots/s.yaml", "v1_carryover.yaml"),
-        "arms/u/typo.yml",  # no job reads this file
+        "arms/u/typo.yml",  # not a file the tree holds
     ]
 
 
@@ -42,7 +44,12 @@ def test_only_the_named_refusals_pass(
     def load(slot: str, **_: object) -> RecipeLoad:
         arms = load_arm_specs("u", strategy_dir=strategy_dir)
         refused = (InputRefusal(arm="known", reason="no producer", unresolvable=("x",)),)
+        arms = [replace(arm, slot=slot) for arm in arms]
         return RecipeLoad(slot, tuple(arms), refused if slot == "m" else (), ())
+
+    for slot in "rms":
+        shutil.copytree(strategy_dir / "arms" / "u", strategy_dir / "arms" / slot)
+    (strategy_dir / "arms" / "m" / "known.yaml").touch()
 
     monkeypatch.setattr(strategy_check, "load_registrable_recipes", load)
     monkeypatch.setattr(strategy_check, "_DOCUMENTS", {})
