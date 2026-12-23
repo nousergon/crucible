@@ -682,3 +682,19 @@ def _a_registry_resolves_in_ci(tmp_path_factory):
         yield
     finally:
         os.environ.pop("LLM_MODEL_REGISTRY_PATH", None)
+
+
+@pytest.fixture
+def dispatcher(monkeypatch: pytest.MonkeyPatch):
+    """The dispatcher function in production's shape, on Monday evening in New York."""
+    from tests.support.dispatcher import Dispatcher, FakeAws
+
+    return Dispatcher(FakeAws(dt.datetime(2026, 12, 21, 23, 15, tzinfo=dt.UTC)), monkeypatch)
+
+
+@pytest.fixture
+def box(tmp_path, dispatcher):
+    """A machine that boots what `dispatcher` gave it."""
+    from tests.support.dispatcher import Box
+
+    return Box(tmp_path / "box", dispatcher.aws)

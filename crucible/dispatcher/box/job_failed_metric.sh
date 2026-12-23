@@ -1,0 +1,1 @@
+  if [ "$code" != 0 ] && [ "$phase" != reclaimed ] && [ -z "${PAGED:-}" ]; then timeout 60 aws cloudwatch put-metric-data --namespace @@{metric_namespace} --metric-name JobFailed --unit Count --value 1 || true; fi
