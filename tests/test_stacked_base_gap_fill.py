@@ -200,3 +200,34 @@ def test_a_warming_challenger_does_not_fail_the_slot(store, strategy) -> None:
 
     assert [w["arm"] for w in result["warming"]] == ["stacked"]
     assert result["champion_feed"] is not None
+
+
+def test_a_gap_on_every_base_of_a_two_base_stack_is_filled(tmp_path) -> None:
+    """One missed weekly leaves a gap on EACH base; the panel names one base per
+    refusal, so the weekly fills them in turn and then fits the stack."""
+    store = _seeded_store(tmp_path / "store")
+    arms = tmp_path / "strategy" / "arms" / SLOT
+    _write_recipe(arms, "base", features=["momentum_20d_zscore"])
+    _write_recipe(arms, "other", features=["volatility_20d_ratio"])
+    _write_recipe(
+        arms,
+        "stacked",
+        features=["volatility_20d_ratio"],
+        inputs=["predictions[base]", "predictions[other]"],
+    )
+    strategy = _Settings(tmp_path / "strategy")
+    gap = SESSIONS[RUN_INDEX - 7 : RUN_INDEX]
+    ids = {}
+    for arm in ("base", "other"):
+        _, history = _backfill(
+            store, strategy, arm=arm, start=WARMUP_FROM, end=SESSIONS[RUN_INDEX - 8]
+        )
+        ids[arm] = history["arm_id"]
+
+    result = _weekly(store, strategy)
+
+    assert len(result["arms"]) == 3, result
+    for arm_id in ids.values():
+        assert all(store.exists(arm_predictions_key(arm_id, d)) for d in gap)
+    filled = [m for m in _manifest(store)["metrics"] if m["name"] == BASE_GAP_FILLED_METRIC]
+    assert sorted(m["value"] for m in filled) == [7.0, 7.0]

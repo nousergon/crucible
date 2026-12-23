@@ -4603,7 +4603,8 @@ def _stack_aware_panel(
     settings: object,
 ) -> FeaturePanel:
     """:func:`design_panel` over the recipe's whole training window, filling a
-    short recent base gap once (:func:`_fill_recent_base_gap`) before refusing.
+    short recent gap on each base, once per base (:func:`_fill_recent_base_gap`),
+    before refusing.
 
     The window is the declared one plus the label horizon whose final rows
     `settled_training_days` purges: asking for fewer sessions than the
@@ -4623,14 +4624,19 @@ def _stack_aware_panel(
             strategy_dir=getattr(settings, "strategy_dir", None),
         )
 
-    try:
-        return build()
-    except BasePredictionsUnavailableError as exc:
-        if not _fill_recent_base_gap(
-            ctx, exc, trading_day=trading_day, recipes=recipes, specs=specs, settings=settings
-        ):
-            raise
-    return build()
+    # One fill per base: a stack reads several bases, and one missed weekly
+    # leaves a gap on each, but the panel names one base per refusal. A base
+    # refused again after its own fill made no progress, so the refusal stands.
+    filled: set[str | None] = set()
+    while True:
+        try:
+            return build()
+        except BasePredictionsUnavailableError as exc:
+            if exc.base_arm_id in filled or not _fill_recent_base_gap(
+                ctx, exc, trading_day=trading_day, recipes=recipes, specs=specs, settings=settings
+            ):
+                raise
+            filled.add(exc.base_arm_id)
 
 
 def _produce_arms(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
