@@ -1,0 +1,12 @@
+# What only the owner merges here, beyond the shared rules of nousergon_lib.redline.
+# Read from the base of a change, so a change is judged by the rules it would replace.
+schema_version: 1
+# Code that decides what the book holds, how large, and which arm and release trade. hard_risk counts in every repository.
+trading_paths:
+  crucible:
+    - crucible/portfolio.py
+    - crucible/promote.py
+    - crucible/release.py
+    - crucible/slots/strategy.py
+    - crucible/stance.py
+generated: [.basedpyright/baseline.json]
