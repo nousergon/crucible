@@ -497,7 +497,7 @@ jobs:
         run: echo "::add-mask::${{ vars.AWS_ACCOUNT_ID }}"
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: ${{ env.ACCEPTANCE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -614,5 +614,5 @@ jobs:
     # was cancelled (superseded, or by a human), and never weaker than the
     # `failure()` arm this job already had.
     if: ${{ always() && github.event_name != 'pull_request' && (failure() || (contains(needs.*.result, 'cancelled') && !cancelled())) }}
-    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@242fc621cb28b1f310ea67ae8c3db78f1b6479a8
+    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@184e4bbd5c11c5fcbf62ef656a5da5049310fba7
     secrets: inherit
