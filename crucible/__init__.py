@@ -8,8 +8,7 @@ cross-section the fitting run published, to ``rtol=1e-9, atol=1e-12``
 fit is bit-reproducible on whichever box runs it, and a multi-threaded BLAS or
 OpenMP reduction sums in an order that depends on the thread count, so the
 backfill box and the serve box disagreed by ~1e-10 — past ``atol`` on a
-near-zero prediction — and staging `serve.daily m` refused its feed on
-2026-12-17.
+near-zero prediction — and the daily serve refused its feed.
 
 OpenBLAS and OpenMP read their thread count ONCE, when the shared library is
 loaded, i.e. on the first ``import numpy`` (or lightgbm). Setting it any later

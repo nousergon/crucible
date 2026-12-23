@@ -4750,8 +4750,8 @@ def _reconstruction_worst(
     by absolute difference (`alpha-engine-config-I16381`). The tolerance is
     per element, so the name with the largest absolute difference can be
     comfortably inside its own band while a near-zero name, whose band
-    collapses to ``atol``, is the one that failed: on 2026-12-17 the message
-    named SNDK, whose 1.8e-10 difference sat inside its 4.8e-10 band. A
+    collapses to ``atol``, is the one that failed: a name near 0.5 with a
+    1.8e-10 difference sits inside its ~5e-10 band and must not be named. A
     non-finite comparison (NaN on either side) ranks first, since
     :func:`numpy.allclose` fails it for any tolerance. Diagnostic only: the
     pass/fail decision stays the ``np.allclose`` call in

@@ -1,11 +1,10 @@
 """The M slot's fit-reconstruction proof: reproducible on any box, and a
 refusal that names the element that actually failed.
 
-`alpha-engine-config-I16381`: staging `serve.daily m` for 2026-12-17 refused
-its feed with `FitReconstructionError`, naming SNDK (0.4751165893540237 vs
-0.4751165891696871). That 1.8e-10 difference sits inside SNDK's own band
-(``atol + rtol * |b|`` ~ 4.8e-10); the element that failed was a near-zero
-prediction, whose band collapses to ``atol = 1e-12``. The tolerances are not
+`alpha-engine-config-I16381`: a `FitReconstructionError` named the element
+with the largest absolute difference (~1.8e-10 on a value near 0.5), which sits
+inside its own band (``atol + rtol * |b|`` ~ 5e-10); the element that failed
+was a near-zero prediction, whose band collapses to ``atol = 1e-12``. The tolerances are not
 under test here and must not move — the fix is reproducibility plus a
 correct diagnostic.
 """
@@ -51,20 +50,18 @@ class TestWorstElement:
         assert not self._check(rederived, published)
 
     def test_the_failing_near_zero_name_is_named_not_the_largest_abs_diff(self) -> None:
-        """The 2026-12-17 shape: SNDK has the largest absolute difference but is
-        inside its own band; the near-zero name is the one over tolerance."""
-        published = {"SNDK": 0.4751165891696871, "NEAR": 2e-12, "MID": 0.01}
-        rederived = {"SNDK": 0.4751165893540237, "NEAR": 2e-12 + 1e-10, "MID": 0.01}
+        """BIG has the largest absolute difference but is inside its own band;
+        the near-zero name is the one over tolerance."""
+        published = {"BIG": 0.5, "NEAR": 2e-12, "MID": 0.01}
+        rederived = {"BIG": 0.5 + 1.8e-10, "NEAR": 2e-12 + 1e-10, "MID": 0.01}
         assert not self._check(rederived, published)
         names = sorted(published)
-        assert abs(rederived["SNDK"] - published["SNDK"]) > abs(
-            rederived["NEAR"] - published["NEAR"]
-        )
+        assert abs(rederived["BIG"] - published["BIG"]) > abs(rederived["NEAR"] - published["NEAR"])
 
         message = _reconstruction_worst(names, rederived, published)
 
         assert message.startswith("worst over tolerance NEAR:")
-        assert "SNDK" not in message
+        assert "BIG" not in message
         expected_tolerance = model._RECONSTRUCTION_ATOL + model._RECONSTRUCTION_RTOL * 2e-12
         assert f"tolerance {expected_tolerance!r}" in message
 
