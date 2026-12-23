@@ -20,9 +20,11 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import sys
 from collections.abc import Callable
 from typing import Any
 
+from crucible.alerts import page_failed_run
 from crucible.backfill import run_backfill
 from crucible.calendar import is_trading_day, resolve_trading_day
 from crucible.components import NYSE_TZ
@@ -56,6 +58,7 @@ from crucible.slots.arms import (
     write_register,
 )
 from crucible.slots.inputs import SlotUnservableError
+from crucible.store import Store
 
 __all__ = ["HANDLERS", "add_track_a_arguments"]
 
@@ -1101,15 +1104,20 @@ def _serve_daily_body(
         return 0
     module = servers[args.slot]
     result: dict[str, Any] = {}
-    ctx = run_job(
-        "serve.daily",
-        lambda c: result.update(module.serve_daily(c, settings=config)),
-        store=store,
-        trading_day=args.trading_day,
-        run_mode=getattr(args, "run_mode", None),
-        dry_run=bool(getattr(args, "dry_run", False)),
-        discriminator=args.slot,
-    )
+    try:
+        ctx = run_job(
+            "serve.daily",
+            lambda c: result.update(module.serve_daily(c, settings=config)),
+            store=store,
+            trading_day=args.trading_day,
+            run_mode=getattr(args, "run_mode", None),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            discriminator=args.slot,
+        )
+    except Exception:
+        if not getattr(args, "dry_run", False):
+            _page_serve_failure_now(store, args.trading_day, args.slot)
+        raise
     print(
         json.dumps(
             {
@@ -1121,6 +1129,30 @@ def _serve_daily_body(
         )
     )
     return 0
+
+
+def _page_serve_failure_now(store: Store, trading_day: dt.date, slot: str) -> None:
+    """Page a failed `serve.daily` the moment its manifest is written.
+
+    `alpha-engine-config-I16157`: a failed serve is a session without that
+    slot's feed, and the 21:00 ET sweep would page it about 23 hours later.
+    :func:`crucible.alerts.page_failed_run` files the sweep's own failure
+    page, so the sweep re-observes it rather than sending it twice.
+
+    One bounded swallow (repo rule 5): (a) a page that could not be sent
+    here -- no topic in this process's environment, a transport error --
+    (b) leaves the run's own failure, which the caller re-raises, and the
+    21:00 ET sweep, which still pages it; (c) the reason is printed on the
+    box console, which ships to the job's log stream.
+    """
+    try:
+        page_failed_run(store, job="serve.daily", trading_day=trading_day, discriminator=slot)
+    except Exception as exc:  # noqa: BLE001 - see (a)-(c) above
+        print(
+            f"serve.daily --slot {slot}: the at-once failure page was not sent "
+            f"({type(exc).__name__}: {exc}); the 21:00 ET alerts.sweep still pages it",
+            file=sys.stderr,
+        )
 
 
 def handle_experiment_backfill(args: argparse.Namespace) -> int:
