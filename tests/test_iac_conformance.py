@@ -26,6 +26,7 @@ from crucible.tags import TAG_KEY, TAG_VALUE
 from tests.support.infrastructure import FUNCTION, TOPIC, publish
 
 FRIDAY = dt.date(2026, 8, 28)
+NEXT_FRIDAY = dt.date(2026, 9, 4)
 PRIOR_FRIDAY = dt.date(2026, 8, 21)
 ROGUE = "arn:aws:sns:us-east-1:123456789012:rogue-topic"
 INSTANCE = "arn:aws:ec2:us-east-1:123456789012:instance/i-0ab"
@@ -157,6 +158,7 @@ class TestTheWeeklyJob:
         publish(LocalStore(tmp_path))
 
     def test_a_first_finding_is_recorded_and_does_not_page(self, tmp_path, monkeypatch) -> None:
+        _run(tmp_path, monkeypatch, CLEAN, day=PRIOR_FRIDAY)
         metrics = _run(tmp_path, monkeypatch, [*CLEAN, ROGUE])
         assert metrics[COMPARISON_ACCOUNT_VS_DECLARED]["status"] == "BREACH"
         assert metrics[COMPARISON_PERSISTED]["status"] == "OK"
@@ -172,6 +174,17 @@ class TestTheWeeklyJob:
         _run(tmp_path, monkeypatch, [*CLEAN, ROGUE], day=PRIOR_FRIDAY)
         metrics = _run(tmp_path, monkeypatch, CLEAN)
         assert metrics[COMPARISON_ACCOUNT_VS_DECLARED]["status"] == "OK"
+        assert metrics[COMPARISON_PERSISTED]["status"] == "OK"
+
+    def test_a_week_nobody_could_read_counts_as_a_clean_one(self, tmp_path, monkeypatch) -> None:
+        """A finding, then a refused read, then a finding: none of the
+        three weeks may say that nothing persisted."""
+        denied = ROLES | {"admin": _client_error("AccessDenied")}
+        found = [*CLEAN, ROGUE]
+        for day, roles in ((PRIOR_FRIDAY, ROLES), (FRIDAY, denied), (NEXT_FRIDAY, ROLES)):
+            metrics = _run(tmp_path, monkeypatch, found, day=day, roles=roles)
+            assert metrics[COMPARISON_PERSISTED]["status"] == "unmeasurable"
+            assert metrics[COMPARISON_PERSISTED]["value"] is None
 
     def test_a_missing_grant_costs_one_metric_not_the_whole_arc(
         self, tmp_path, monkeypatch
@@ -186,8 +199,8 @@ class TestTheWeeklyJob:
     def test_unpublished_documents_are_unmeasurable_not_clean(self, tmp_path, monkeypatch) -> None:
         for path in (tmp_path / "infrastructure").iterdir():
             path.unlink()
-        account = _run(tmp_path, monkeypatch, CLEAN)[COMPARISON_ACCOUNT_VS_DECLARED]
-        assert account["status"] == "unmeasurable"
+        metrics = _run(tmp_path, monkeypatch, CLEAN)
+        assert {m["status"] for m in metrics.values()} == {"unmeasurable"}
 
     def test_a_dry_run_writes_nothing(self, tmp_path, monkeypatch) -> None:
         assert _run(tmp_path, monkeypatch, CLEAN, dry_run=True) == {}

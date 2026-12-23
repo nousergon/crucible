@@ -221,32 +221,23 @@ def _previous_trading_day_one_week_back(trading_day: dt.date) -> dt.date:
     return subtract_trading_days(trading_day, TRADING_DAYS_PER_WEEK)
 
 
-def _previous_week_had_findings(store: Store, trading_day: dt.date) -> bool:
-    """Whether last week's `iac.conformance` manifest recorded a BREACH.
+def _findings_a_week_ago(store: Store, key: str) -> bool | None:
+    """Whether the run at ``key`` had a finding, or `None` when nobody knows:
+    no run, an unreadable manifest, or a comparison that could not be made."""
+    document = read_store_document(store, key).document or {}
+    metrics: list[object] = document.get("metrics") or []
+    for metric in metrics:
+        if _is_mapping(metric) and metric.get("name") == COMPARISON_ACCOUNT_VS_DECLARED:
+            return {"OK": False, "BREACH": True}.get(str(metric.get("status")))
+    return None
 
-    **Absent and unreadable are both treated as "not confirmed persisted",
-    deliberately** (the swallow rule 5 requires naming): the first Saturday
-    this job ever ran has no prior manifest, and a corrupt or inaccessible
-    prior manifest is a fact about read access, not about whether a finding
-    is real. Reading either as "persisted" would page on a finding this
-    process cannot actually confirm was there last week — the SAFE direction
-    is to treat both as "not yet two weeks", which under-pages by at most one
-    week rather than paging on an unconfirmed premise. The read outcome
-    (absent vs. unreadable) is recorded on this week's own
-    `iac_conformance_persisted` metric's `status_reason`, so the swallow is
-    never silent.
-    """
-    previous_day = _previous_trading_day_one_week_back(trading_day)
-    key = manifest_key(IAC_CONFORMANCE_JOB, previous_day.isoformat())
-    read = read_store_document(store, key)
-    if read.absent or read.document is None:
+
+def _persistence(now: bool | None, before: bool | None) -> bool | None:
+    """Whether a finding stood both weeks. `None` when the answer rests on a
+    week nobody could read: an unknown week is never a clean one."""
+    if now is False:
         return False
-    metrics: list[object] = read.document.get("metrics") or []
-    return any(
-        m.get("name") == COMPARISON_ACCOUNT_VS_DECLARED and m.get("status") == "BREACH"
-        for m in metrics
-        if _is_mapping(m)
-    )
+    return None if now is None or before is None else before
 
 
 def _tagging_client() -> Any:
@@ -305,25 +296,24 @@ def iac_conformance_handler(args: argparse.Namespace) -> int:
                 )
             )
 
-        prev_had_findings = _previous_week_had_findings(store, ctx.trading_day)
-        this_week_has_findings = audit is not None and not audit.met
-        persisted = this_week_has_findings and prev_had_findings
         prev_day = _previous_trading_day_one_week_back(ctx.trading_day)
         prev_key = manifest_key(IAC_CONFORMANCE_JOB, prev_day.isoformat())
-        persistence_reason = (
-            f"findings this week: {this_week_has_findings}; prior week had findings: "
-            f"{prev_had_findings} (read from {prev_key}, absent/unreadable treated as "
-            "not-yet-persisted, per this function's docstring)"
-        )
+        findings_now = None if audit is None else not audit.met
+        findings_before = _findings_a_week_ago(store, prev_key)
+        persisted = _persistence(findings_now, findings_before)
+        words = {True: "yes", False: "no", None: "unknown"}
         metrics.append(
             _metric(
                 COMPARISON_PERSISTED,
-                status="BREACH" if persisted else "OK",
-                status_reason=persistence_reason,
+                status={True: "BREACH", False: "OK", None: "unmeasurable"}[persisted],
+                status_reason=(
+                    f"findings this week: {words[findings_now]}; a week ago: "
+                    f"{words[findings_before]} (read from {prev_key})"
+                ),
                 now=now,
                 source_path=f"{IAC_CONFORMANCE_MODULE}.iac_conformance_handler",
-                value=1.0 if persisted else 0.0,
-                unit="bool",
+                value=None if persisted is None else float(persisted),
+                unit=None if persisted is None else "bool",
             )
         )
 
