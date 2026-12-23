@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
+from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from crucible.documents import read_store_document
 from crucible.keys import INFRASTRUCTURE_ACCESS_KEY, INFRASTRUCTURE_JOBS_KEY
@@ -42,6 +43,9 @@ class InfrastructureUnreadableError(RuntimeError):
 class Access(BaseModel):
     """What only the owner may change."""
 
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["crucible_infrastructure.v1"]
     created_at: AwareDatetime
     machine_roles: tuple[str, ...] = Field(min_length=1)
     #: Deleted or about to be. The audit trail still names them, so they stay
@@ -66,6 +70,9 @@ class Access(BaseModel):
 class Jobs(BaseModel):
     """What CI may change."""
 
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["crucible_infrastructure.v1"]
     resources: tuple[str, ...] = Field(min_length=1)
     #: EC2 types that each started machine brings along with the tag.
     launches: tuple[str, ...] = ()
@@ -93,7 +100,11 @@ def _read[T: BaseModel](store: Store, key: str, model: type[T]) -> T:
     try:
         return model.model_validate(read.document)
     except ValidationError as exc:
-        raise InfrastructureUnreadableError(f"{key} is not valid: {exc}") from exc
+        # Where and what kind only: the values are names, and this text is published.
+        faults = ", ".join(
+            f"{'.'.join(map(str, error['loc']))} ({error['type']})" for error in exc.errors()
+        )
+        raise InfrastructureUnreadableError(f"{key} is not valid: {faults}") from None
 
 
 def read_access(store: Store) -> Access:
@@ -109,8 +120,7 @@ def read_access(store: Store) -> Access:
         written_at = head["LastModified"]
     except Exception as exc:
         raise InfrastructureUnreadableError(
-            f"the write time of {INFRASTRUCTURE_ACCESS_KEY} could not be read: "
-            f"{type(exc).__name__}: {exc}"
+            f"the write time of {INFRASTRUCTURE_ACCESS_KEY} could not be read: {type(exc).__name__}"
         ) from exc
     return access.model_copy(update={"written_at": written_at})
 

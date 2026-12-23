@@ -5207,19 +5207,20 @@ def _as_utc(value: dt.datetime) -> dt.datetime:
 #: detail, the board's setback cause and the tests all assert on them.
 _SOURCE_HUMAN_POINTER = "human release pointer move"
 _SOURCE_CREATED = "system created"
+_SOURCE_NO_HUMAN_POINTER = "no human release pointer move read since"
 
 
 def _human_pointer_flip(
     store: S3Store,
     pointer_at: dt.datetime,
     access: Access,
-) -> tuple[dt.datetime | None, str]:
-    """The latest HUMAN release-pointer move since the system was created, and why.
+) -> tuple[dt.datetime, str, str]:
+    """Where the window starts, which reading set it, and why.
 
     `alpha-engine-config-I10608`, Brian's ruling 2026-09-12 (option (a)).
-    Returns `(instant, detail)` where ``instant`` is `None` when every
-    pointer move since then was written by a machine principal —
-    the case that no longer restarts the window.
+    The start is the latest human move. When every move read was written by a
+    machine principal, the window is not restarted: it starts at the system's
+    creation, or at the oldest day read when that is later.
 
     **Never raises, and every failure resolves to HUMAN.** An unconfigured
     archive, an unreadable one, an uncovered day, an unparseable event time
@@ -5240,9 +5241,13 @@ def _human_pointer_flip(
 
     location = settings().cloudtrail_archive
     if not location:
-        return pointer_at, (
-            "no CloudTrail archive is configured, so the flip's writer is unknown and "
-            "the flip is treated as HUMAN"
+        return (
+            pointer_at,
+            _SOURCE_HUMAN_POINTER,
+            (
+                "no CloudTrail archive is configured, so the flip's writer is unknown and "
+                "the flip is treated as HUMAN"
+            ),
         )
     naked = location.removeprefix("s3://")
     try:
@@ -5259,28 +5264,42 @@ def _human_pointer_flip(
             cache=configured_day_cache(client),
         )
     except Exception as exc:  # noqa: BLE001 - recorded in the detail, never silent
-        return pointer_at, (
-            f"the flip's writer could not be read from the CloudTrail archive "
-            f"({type(exc).__name__}: {exc}), so it is treated as HUMAN"
+        return (
+            pointer_at,
+            _SOURCE_HUMAN_POINTER,
+            (
+                f"the flip's writer could not be read from the CloudTrail archive "
+                f"({type(exc).__name__}: {exc}), so it is treated as HUMAN"
+            ),
         )
     if attribution.unattributable is not None:
-        return pointer_at, f"{attribution.unattributable} — treated as HUMAN"
+        detail = f"{attribution.unattributable} — treated as HUMAN"
+        return pointer_at, _SOURCE_HUMAN_POINTER, detail
     if attribution.latest_human is not None:
         latest = max(
             (w for w in attribution.writes if not w.machine and w.at == attribution.latest_human),
             key=lambda w: w.at,
         )
-        return attribution.latest_human, (
-            f"written by {latest.principal} ({latest.principal_type}) via "
-            f"{latest.event_name} at {latest.at.isoformat()}, which is no machine "
-            "principal — a HUMAN pin, so it restarts the window"
+        return (
+            attribution.latest_human,
+            _SOURCE_HUMAN_POINTER,
+            (
+                f"written by {latest.principal} ({latest.principal_type}) via "
+                f"{latest.event_name} at {latest.at.isoformat()}, which is no machine "
+                "principal — a HUMAN pin, so it restarts the window"
+            ),
         )
     machines = sorted({w.principal for w in attribution.writes if w.machine})
-    return None, (
-        f"all {len(attribution.writes)} archived pointer write(s) since "
-        f"{access.created_at.isoformat()} were issued by machine principal(s) "
-        f"({', '.join(machines) or 'none'}), so the flip is the release pipeline "
-        "running unattended and does NOT restart the window"
+    source = _SOURCE_CREATED if attribution.since == access.created_at else _SOURCE_NO_HUMAN_POINTER
+    return (
+        attribution.since,
+        source,
+        (
+            f"all {len(attribution.writes)} archived pointer write(s) since "
+            f"{attribution.since.isoformat()} were issued by machine principal(s) "
+            f"({', '.join(machines) or 'none'}), so the flip is the release pipeline "
+            "running unattended and does NOT restart the window"
+        ),
     )
 
 
@@ -5304,12 +5323,10 @@ def _last_system_change(store: Store) -> _SystemChange:
         raise LastChangeUnreadableError(str(exc)) from exc
     if pointer_at <= access.created_at:
         # No archive read at all: this flip cannot move the start whoever wrote it.
-        human_at, detail = None, "at or before the system's creation, so its writer was not read"
-    else:
-        human_at, detail = _human_pointer_flip(cast("S3Store", store), pointer_at, access)
-    if human_at is None:
+        detail = "at or before the system's creation, so its writer was not read"
         return _SystemChange(access.created_at, _SOURCE_CREATED, pointer_at, detail, access)
-    return _SystemChange(human_at, _SOURCE_HUMAN_POINTER, pointer_at, detail, access)
+    at, source, detail = _human_pointer_flip(cast("S3Store", store), pointer_at, access)
+    return _SystemChange(at, source, pointer_at, detail, access)
 
 
 def last_system_change_provenance(store: Store) -> str | None:
@@ -5447,7 +5464,8 @@ def _clause_zero_human_mutating_calls(store: Store, window: list[dt.date]) -> Cl
     construction are load-bearing:
 
     * `last change = latest HUMAN release pointer move`, never before the
-      system was created — :func:`_last_system_change`. An infrastructure
+      system was created, and not looked for more than two weeks before the
+      pointer's latest move — :func:`_last_system_change`. An infrastructure
       change made by hand is a human mutating call like any other, with no
       carve-out for it here.
 

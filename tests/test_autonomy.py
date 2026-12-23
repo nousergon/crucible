@@ -676,19 +676,20 @@ class TestAttributingAPointerWrite:
         assert result.latest_human is None
         assert "will not parse" in (result.unattributable or "")
 
-    def test_the_backward_scan_is_bounded_and_says_so(self) -> None:
+    def test_the_backward_scan_reads_the_whole_archive_or_hides_where_it_stopped(self) -> None:
         """The floor is the system's creation, which recedes for ever: without
-        a bound every board render would read the whole archive."""
+        a bound every read would walk the whole archive."""
         days = autonomy._POINTER_ATTRIBUTION_MAX_DAYS
         covered = tuple(END - dt.timedelta(days=n) for n in range(days + 5))
         archive = _archive(
             {END: [_pointer_record(self.MACHINE_FLIP, A_MACHINE_ROLE)]}, cover=covered
         )
-        floor = self.MACHINE_FLIP - dt.timedelta(days=days + 2)
-        result = _attribute(archive, since=floor)
+        result = _attribute(archive, since=self.MACHINE_FLIP - dt.timedelta(days=days + 2))
         assert result.objects_read == days
+        assert result.unattributable is None
         assert result.latest_human is None
-        assert "as far back as this read goes" in (result.unattributable or "")
+        oldest = END - dt.timedelta(days=days - 1)
+        assert result.since == dt.datetime.combine(oldest, dt.time(), dt.UTC)
 
 
 # ---------------------------------------------------------------------------

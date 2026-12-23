@@ -185,7 +185,7 @@ class TestAClauseThatRaisesReadsUnmeasurable:
 class TestNoRegionConfigured:
     """The instance, kept alongside the class. `alpha-engine-config-I10328`:
     the failure was at CLIENT CONSTRUCTION, outside the try block guarding the
-    call — so a test that only made `describe_stacks` fail would have passed
+    call — so a test that only made the call fail would have passed
     against the broken code."""
 
     @staticmethod

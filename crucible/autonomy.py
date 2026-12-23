@@ -825,10 +825,11 @@ _POINTER_WRITE_EVENTS = frozenset({"PutObject", "CopyObject", "CompleteMultipart
 #: is treated as human by the caller.
 POINTER_ATTRIBUTION_TOLERANCE = dt.timedelta(minutes=5)
 
-#: How many calendar days back the attribution walks. One day of archive takes
-#: about 28 s to read, and the system's creation recedes for ever. Reaching the
-#: bound reads as "a person moved it", the strict direction.
-_POINTER_ATTRIBUTION_MAX_DAYS = 45
+#: How many calendar days, the flip's own included, the attribution walks back.
+#: One day of archive takes about 28 s to read and the system's creation recedes
+#: for ever. Two weeks always hold a whole weekly cycle, which is the most a
+#: window needs.
+_POINTER_ATTRIBUTION_MAX_DAYS = 14
 
 
 @dataclass(frozen=True)
@@ -862,6 +863,9 @@ class PointerAttribution:
     unattributable: str | None
     objects_read: int
     records_scanned: int
+    #: ``writes`` holds nothing older: the system's creation, or the day this
+    #: read stopped going back. A move before it was not looked for.
+    since: dt.datetime
 
 
 def attribute_pointer_writes(
@@ -890,8 +894,8 @@ def attribute_pointer_writes(
     ``since`` is the floor the answer has to beat: the day the system was
     created. The scan walks calendar days BACKWARD from ``until`` and stops at
     the first day carrying a human write: nothing older can change the answer.
-    Running out of :data:`_POINTER_ATTRIBUTION_MAX_DAYS` first is
-    `unattributable` too.
+    It goes back :data:`_POINTER_ATTRIBUTION_MAX_DAYS` at most, and the answer's
+    own ``since`` says how far it went.
 
     A day the trail delivered nothing for is `unattributable`, not "no writes
     that day": a trail always delivers, so an empty day means the trail does
@@ -933,21 +937,10 @@ def attribute_pointer_writes(
     objects_read = 0
     records_scanned = 0
     day = until.date()
+    oldest_day = day - dt.timedelta(days=_POINTER_ATTRIBUTION_MAX_DAYS - 1)
+    since = max(since, dt.datetime.combine(oldest_day, dt.time(), dt.UTC))
     floor_day = since.date()
-    oldest_day = until.date() - dt.timedelta(days=_POINTER_ATTRIBUTION_MAX_DAYS - 1)
     while day >= floor_day:
-        if day < oldest_day:
-            return PointerAttribution(
-                writes=tuple(sorted(writes, key=lambda w: w.at)),
-                latest_human=None,
-                unattributable=(
-                    f"no human pointer write in the {_POINTER_ATTRIBUTION_MAX_DAYS} days up to "
-                    f"{until.date().isoformat()}, which is as far back as this read goes, so who "
-                    "last moved the pointer by hand is unknown"
-                ),
-                objects_read=objects_read,
-                records_scanned=records_scanned,
-            )
         read = iter_archive_records(
             client,
             bucket=bucket,
@@ -974,6 +967,7 @@ def attribute_pointer_writes(
                 ),
                 objects_read=objects_read,
                 records_scanned=records_scanned,
+                since=since,
             )
         found_human = False
         for raw_record in read.records:
@@ -990,6 +984,7 @@ def attribute_pointer_writes(
                     ),
                     objects_read=objects_read,
                     records_scanned=records_scanned,
+                    since=since,
                 )
             name, kind = _principal(record)
             write = PointerWrite(
@@ -1008,7 +1003,7 @@ def attribute_pointer_writes(
     ordered = tuple(sorted(writes, key=lambda w: w.at))
     humans = [w.at for w in ordered if not w.machine and w.at > since]
     if humans:
-        return PointerAttribution(ordered, max(humans), None, objects_read, records_scanned)
+        return PointerAttribution(ordered, max(humans), None, objects_read, records_scanned, since)
     if not any(abs(w.at - until) <= POINTER_ATTRIBUTION_TOLERANCE for w in ordered):
         return PointerAttribution(
             writes=ordered,
@@ -1022,8 +1017,9 @@ def attribute_pointer_writes(
             ),
             objects_read=objects_read,
             records_scanned=records_scanned,
+            since=since,
         )
-    return PointerAttribution(ordered, None, None, objects_read, records_scanned)
+    return PointerAttribution(ordered, None, None, objects_read, records_scanned, since)
 
 
 def _pointer_event_instant(event_time: str) -> dt.datetime | None:

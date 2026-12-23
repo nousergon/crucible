@@ -2094,7 +2094,7 @@ def acceptance_reading_key(trading_day: str) -> str:
     rides on this document rather than on one of its own for a stated reason.
     The deliverable names two properties of the v2 resources: the cost tag,
     which the §2 clause above grades, and S3 versioning on the store. The
-    acceptance job is the one v2 CI identity that may read either — it holds
+    acceptance job is the one v2 CI identity that may read either — it may read
     `infrastructure/`, `tag:GetResources`, `iam:ListRoleTags`
     and `s3:GetBucketVersioning`, and can write exactly this prefix. Two
     documents from the same job at the same instant would be two artifacts

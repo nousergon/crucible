@@ -19,6 +19,7 @@ untagged one (measured 2026-09-01 on five correctly tagged roles).
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict
@@ -216,8 +217,13 @@ class TagAudit:
     def detail(self) -> str:
         if self.met:
             return f"{self.declared} declared resources, all carrying {TAG_KEY}={TAG_VALUE}"
-        names = ", ".join(self.untagged[:5])
-        return f"{len(self.untagged)} of {self.declared} declared resources untagged: {names}"
+        # Services and not names: the acceptance reading prints this in a public log.
+        services = Counter(arn.split(":")[2] for arn in self.untagged)
+        named = ", ".join(f"{count} {service}" for service, count in sorted(services.items()))
+        return (
+            f"{len(self.untagged)} of {self.declared} declared resources untagged: {named}. "
+            "The weekly comparison of account and declaration names them"
+        )
 
 
 def role_is_tagged(iam: IamClient, name: str) -> bool:

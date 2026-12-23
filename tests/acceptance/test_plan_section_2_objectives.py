@@ -505,7 +505,9 @@ class TestCost:
                 # ERROR, not UNMEASURABLE and not UNMET.
                 raise
             _unmeasurable(clause, requirement, exc, phase="phase0", record_property=record_property)
-        assert audit.met, f"UNMET — {clause}: {audit.detail()}"
+        # Not `assert audit.met`: pytest would print the audit, names included.
+        if not audit.met:
+            pytest.fail(f"UNMET — {clause}: {audit.detail()}", pytrace=False)
 
 
 class TestNoThirdState:

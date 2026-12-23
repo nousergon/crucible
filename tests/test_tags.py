@@ -62,10 +62,13 @@ class TestTheDifference:
         assert audit.met, audit.detail()
         assert audit.declared == 3
 
-    def test_an_untagged_resource_and_an_untagged_role_are_both_named(self, tmp_path) -> None:
+    def test_an_untagged_resource_or_role_is_missed_or_its_name_reaches_a_public_log(
+        self, tmp_path
+    ) -> None:
         audit = _audit(tmp_path, [TOPIC], set())
         assert audit.untagged == (ROLE, FUNCTION)
-        assert FUNCTION in audit.detail()
+        assert "2 of 3 declared resources untagged: 1 iam, 1 lambda" in audit.detail()
+        assert "test-" not in audit.detail()
 
 
 class _FakeCe:

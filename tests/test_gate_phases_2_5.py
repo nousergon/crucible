@@ -499,7 +499,10 @@ def _store_whose_pointer_flipped(at: dt.datetime | None, *, raises: Exception | 
 def _system_created(monkeypatch: pytest.MonkeyPatch, at: dt.datetime) -> None:
     """A system created at ``at`` that declares one machine role."""
     access = Access(
-        created_at=at, machine_roles=(MACHINE_ROLE,), resources=("arn:aws:sns:a:1:a-topic",)
+        schema_version="crucible_infrastructure.v1",
+        created_at=at,
+        machine_roles=(MACHINE_ROLE,),
+        resources=("arn:aws:sns:a:1:a-topic",),
     )
     monkeypatch.setattr(gate_module, "read_access", lambda _store: access)
 
@@ -1025,8 +1028,10 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The same instant, written by the pipeline instead: the window keeps
-        its start at the system's creation eighteen days earlier and the clause
-        reads MET. This pair IS the ruling."""
+        its start and the clause reads MET. This pair IS the ruling.
+
+        The system is older than the walk back goes, so the start is the day
+        the walk ended. Not finding a human move is not a human move."""
         _archive(monkeypatch)
         flip_at = CHANGE_AN_HOUR_BEFORE_THE_READ
         _system_created(monkeypatch, CHANGE_LONG_BEFORE)
@@ -1039,7 +1044,13 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         store = _store_whose_pointer_flipped(flip_at)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.met and not clause.unmeasurable
-        assert f"window starts {CHANGE_LONG_BEFORE.isoformat()}" in clause.detail
+        oldest = flip_at.date() - dt.timedelta(
+            days=autonomy_module._POINTER_ATTRIBUTION_MAX_DAYS - 1
+        )
+        start = dt.datetime.combine(oldest, dt.time(), dt.UTC)
+        assert start > CHANGE_LONG_BEFORE
+        assert f"window starts {start.isoformat()} (no human release pointer move" in clause.detail
+        assert "treated as HUMAN" not in clause.detail
 
 
 class TestTheMinimumSpanIsDerivedFromTheCycleRequirement:
