@@ -205,8 +205,12 @@ class TestPnlLine:
         assert line == "P&L: +$10,239.00 (ledger)."
 
     def test_an_unknown_day_is_never_zero(self) -> None:
-        row = _metric(PNL_METRIC, "UNKNOWN", value=0.0, status_reason="no settled close")
+        row = _metric(PNL_METRIC, "UNREPORTED", value=None, status_reason="no settled close")
         assert pnl_line(self._reconcile(row)) == "P&L: unknown (no settled close)."
+
+    def test_a_non_finite_value_is_never_money(self) -> None:
+        line = pnl_line(self._reconcile(_metric(PNL_METRIC, value=float("nan"))))
+        assert line is not None and line.startswith("P&L: unknown")
 
     def test_no_row_says_so(self) -> None:
         assert pnl_line(self._reconcile()) == f"P&L: not recorded (no {PNL_METRIC} row)."

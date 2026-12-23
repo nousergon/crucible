@@ -28,6 +28,7 @@ never read here.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
@@ -162,7 +163,12 @@ def pnl_line(reconcile: RunReading) -> str | None:
     if row is None:
         return f"P&L: not recorded (no {PNL_METRIC} row)."
     value = row.get("value")
-    if row.get("status") != "OK" or not isinstance(value, int | float) or isinstance(value, bool):
+    if (
+        row.get("status") != "OK"
+        or not isinstance(value, int | float)
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+    ):
         reason = str(row.get("status_reason") or "no reason recorded").strip()
         return f"P&L: unknown ({reason[:80]})."
     sign = "-" if value < 0 else "+"
