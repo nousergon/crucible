@@ -44,9 +44,11 @@ from crucible.store import Store
 __all__ = [
     "NOTICE_SOURCE",
     "ORDER_BOOK_METRIC",
+    "PNL_METRIC",
     "RunReading",
     "daily_runs",
     "order_book_line",
+    "pnl_line",
     "read_runs",
     "render_notice",
     "send_notice",
@@ -62,6 +64,14 @@ ORDER_BOOK_METRIC = "trader_order_book_written"
 
 TRADER_SESSION_JOB = "trader.session"
 
+#: The day's P&L row the trader's reconcile records from its ledger views
+#: (crucible-trader `reconciliation_job`): ``value`` in dollars, ``status``
+#: ``OK`` when the ledger knows the day and its lines tie to its own NAV.
+#: Stated here for the same reason as :data:`ORDER_BOOK_METRIC`.
+PNL_METRIC = "ledger_pnl_today"
+
+TRADER_RECONCILE_JOB = "trader.reconcile"
+
 Document = Mapping[str, object]
 
 
@@ -71,7 +81,7 @@ def daily_runs() -> tuple[tuple[str, str | None], ...]:
         ("data.daily", None),
         *(("serve.daily", slot) for slot in DAILY_CHAIN_SERVE_ORDER),
         (TRADER_SESSION_JOB, None),
-        ("trader.reconcile", None),
+        (TRADER_RECONCILE_JOB, None),
     )
 
 
@@ -142,8 +152,25 @@ def order_book_line(session: RunReading) -> str:
     return line + "."
 
 
+def pnl_line(reconcile: RunReading) -> str | None:
+    """One line on the day's P&L from the ledger, or ``None`` when the
+    reconcile did not succeed (the head line already says so). A day the
+    ledger cannot value reads unknown, never as zero."""
+    if reconcile.manifest is None or reconcile.state != "ok":
+        return None
+    row = _metric(reconcile.manifest, PNL_METRIC)
+    if row is None:
+        return f"P&L: not recorded (no {PNL_METRIC} row)."
+    value = row.get("value")
+    if row.get("status") != "OK" or not isinstance(value, int | float) or isinstance(value, bool):
+        reason = str(row.get("status_reason") or "no reason recorded").strip()
+        return f"P&L: unknown ({reason[:80]})."
+    sign = "-" if value < 0 else "+"
+    return f"P&L: {sign}${abs(value):,.2f} (ledger)."
+
+
 def render_notice(trading_day: str, readings: Sequence[RunReading]) -> str:
-    """The HTML message, two or three lines. Every interpolated string is escaped."""
+    """The HTML message, three or four lines. Every interpolated string is escaped."""
     ok = [r for r in readings if r.state == "ok"]
     head = f"v2 pipelines {trading_day}: {len(ok)} of {len(readings)} succeeded"
     groups: list[str] = []
@@ -163,7 +190,12 @@ def render_notice(trading_day: str, readings: Sequence[RunReading]) -> str:
         if first is None
         else f"Look at runs/{first.job}/{trading_day}/ first; failures and absences also page."
     )
-    return "\n".join([f"<b>{report.escape(head)}</b>", report.escape(book), report.escape(action)])
+    lines = [f"<b>{report.escape(head)}</b>", report.escape(book)]
+    reconcile = next((r for r in readings if r.job == TRADER_RECONCILE_JOB), None)
+    pnl = pnl_line(reconcile) if reconcile is not None else None
+    if pnl is not None:
+        lines.append(report.escape(pnl))
+    return "\n".join([*lines, report.escape(action)])
 
 
 def send_notice(
