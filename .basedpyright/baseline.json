@@ -302,14 +302,6 @@
             {
                 "code": "reportExplicitAny",
                 "range": {
-                    "startColumn": 26,
-                    "endColumn": 29,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportExplicitAny",
-                "range": {
                     "startColumn": 15,
                     "endColumn": 18,
                     "lineCount": 1
