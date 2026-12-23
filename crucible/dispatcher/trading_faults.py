@@ -5,7 +5,7 @@ import hashlib
 from collections.abc import Mapping
 from typing import TypedDict
 
-from crucible.dispatcher.context import Context
+from crucible.dispatcher.context import NEW_YORK_OFFSET, Context
 from crucible.dispatcher.contract import TRADING_JOBS, TRADING_WAKE_ROOT
 from crucible.dispatcher.fixer import MAX_DETAIL, wake_fixer
 
@@ -36,8 +36,6 @@ FAILED_CHECK_MARK = "\u274c"
 #: Wakes per New York day, and how long a further fault joins the wake already at work.
 WAKE_LIMIT = 3
 FOLD_WINDOW = dt.timedelta(hours=2)
-#: New York's winter offset. In summer it is a day behind only while no session runs.
-NEW_YORK_OFFSET = dt.timedelta(hours=-5)
 
 
 class Alert(TypedDict, total=False):

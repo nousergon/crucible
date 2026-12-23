@@ -3,11 +3,9 @@
 import datetime as dt
 from typing import NamedTuple
 
-from crucible.dispatcher.context import Context
+from crucible.dispatcher.context import NEW_YORK_OFFSET, Context
 from crucible.dispatcher.contract import STORE_ROOT, WEEKLY_JOB
 
-#: New York's offset from UTC in winter. In summer the date is a day behind for one hour a night.
-NEW_YORK_OFFSET = dt.timedelta(hours=-5)
 SATURDAY = 5
 
 

@@ -41,6 +41,7 @@ def _noon(dispatcher) -> None:
         ("x/trader_unit_failed.py", "*FAILED: trader-session.service*", "session-failed"),
         ("x/trader_unit_failed.py", "*FAILED: trader-other.service*", "trader-unit-failed"),
         ("crucible-v2/failure", "FAILURE: serve.daily", "failure:serve.daily"),
+        ("crucible-v2/failure", "FAILURE: data.daily", "failure:data.daily"),
         ("crucible-v2/absence", "ABSENCE: trader.reconcile", "absence:trader.reconcile"),
         ("crucible-v2/failure", "FAILURE: experiment.run", None),
         ("crucible-v2/synthetic/failure", "FAILURE: serve.daily", None),

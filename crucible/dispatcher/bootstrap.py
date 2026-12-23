@@ -97,8 +97,6 @@ def start_up_script(settings: Settings, dispatch: Dispatch) -> str:
 def _blocks(settings: Settings, dispatch: Dispatch) -> dict[str, str]:
     """The lines only some machines run. An empty block leaves no line behind."""
     staged = not settings.is_production
-    if staged and not settings.read_through_before:
-        raise RuntimeError("READ_THROUGH_BEFORE must be set outside production")
     replay = _replay_universe(settings, dispatch)
     capped = settings.llm_cap_usd != DEFAULT_LLM_CAP
     synthetic = _synthetic_tag(dispatch.args)

@@ -20,6 +20,10 @@ from crucible.dispatcher.aws import (
 
 PRODUCTION = "prod"
 
+#: New York's offset from UTC in winter. In summer a date taken with it is a day behind for one hour
+#: a night, when no session runs.
+NEW_YORK_OFFSET = dt.timedelta(hours=-5)
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -60,13 +64,16 @@ class Settings:
 
     @classmethod
     def from_environment(cls, environment: Mapping[str, str]) -> "Settings":
-        return cls(
+        settings = cls(
             **{
                 field.name: environment[field.name.upper()]
                 for field in fields(cls)
                 if field.default is MISSING or field.name.upper() in environment
             }
         )
+        if not (settings.is_production or settings.read_through_before):
+            raise RuntimeError("READ_THROUGH_BEFORE must be set outside production")
+        return settings
 
     @property
     def candidate_types(self) -> list[str]:
