@@ -40,6 +40,7 @@ from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 
+from crucible.bench import SlotBenchError, active_bench
 from crucible.calendar import (
     TRADING_DAYS_PER_WEEK,
     assert_trading_day,
@@ -47,6 +48,7 @@ from crucible.calendar import (
     previous_trading_day,
     resolve_trading_day,
 )
+from crucible.champion import ChampionPointer, ChampionUnusableError
 from crucible.components import (
     NYSE_TZ,
     Component,
@@ -68,6 +70,7 @@ from crucible.keys import (
     RUNS_ROOT,
     TRADER_SHADOW_BOOKS_PREFIX,
     arena_cycle_key,
+    champion_key,
     dispatch_exit_key,
     dispatch_key,
     dispatch_prefix,
@@ -155,6 +158,7 @@ __all__ = [
     "evaluate_order_book",
     "evaluate_back_office_breaks",
     "evaluate_min_active_arms",
+    "evaluate_served_champion",
     "evaluate_shadow_books_absence",
     "group_pages",
     "shadow_books_due_at",
@@ -2041,6 +2045,33 @@ def _read_arena_cycle(store: Store, slot: str, day: dt.date) -> dict[str, Any] |
     return read.document
 
 
+def _latest_arena_cycle(
+    store: Store, slot: str, today: dt.date, *, access_faults: list[str] | None
+) -> tuple[dt.date, Mapping[str, object]] | None:
+    """``slot``'s most recent graded cycle, or None when it has none to judge.
+
+    No cycle in the window is not a finding here: an absent scheduled job pages
+    through :func:`evaluate_absence`. An unreadable one goes to ``access_faults``.
+    """
+    day = today
+    for _ in range(MIN_ACTIVE_ARMS_LOOKBACK_TRADING_DAYS):
+        cycle = _read_arena_cycle(store, slot, day)
+        if cycle is None:
+            day = previous_trading_day(day)
+            continue
+        if "__unreadable__" not in cycle:
+            return day, cycle
+        _record_fault(str(cycle["__unreadable__"]), access_faults)
+        return None
+    return None
+
+
+def _record_fault(problem: str, access_faults: list[str] | None) -> None:
+    if access_faults is None:
+        raise StoreAccessError(problem)
+    access_faults.append(problem)
+
+
 def evaluate_min_active_arms(
     store: Store,
     *,
@@ -2065,27 +2096,11 @@ def evaluate_min_active_arms(
     today = resolve_trading_day(moment)
     pages: list[Page] = []
     for slot in sorted(SLOTS):
-        day = today
-        latest: dict[str, Any] | None = None
-        latest_day: dt.date | None = None
-        for _ in range(MIN_ACTIVE_ARMS_LOOKBACK_TRADING_DAYS):
-            cycle = _read_arena_cycle(store, slot, day)
-            if cycle is not None:
-                latest, latest_day = cycle, day
-                break
-            day = previous_trading_day(day)
-        if latest is None or latest_day is None:
-            # No graded cycle for this slot in the window at all: nothing to
-            # page about here — a slot that has never run is not this
-            # condition's concern, and an absent scheduled job pages through
-            # `evaluate_absence` instead.
+        found = _latest_arena_cycle(store, slot, today, access_faults=access_faults)
+        if found is None:
             continue
-        if "__unreadable__" in latest:
-            if access_faults is None:
-                raise StoreAccessError(str(latest["__unreadable__"]))
-            access_faults.append(str(latest["__unreadable__"]))
-            continue
-        finding = latest.get(MIN_ACTIVE_ARMS_FINDING_METRIC)
+        latest_day, latest = found
+        finding = cast(Mapping[str, object] | None, latest.get(MIN_ACTIVE_ARMS_FINDING_METRIC))
         if not finding or finding.get("status") != "BELOW_FLOOR":
             continue
 
@@ -2151,6 +2166,84 @@ def evaluate_min_active_arms(
                     f"(latest reading {latest_day.isoformat()})"
                 ),
                 run_id=run_id,
+            )
+        )
+    return pages
+
+
+def evaluate_served_champion(
+    store: Store,
+    *,
+    now: dt.datetime | None = None,
+    access_faults: list[str] | None = None,
+) -> list[Page]:
+    """Page a slot whose pointer serves another arm than its latest cycle chose.
+
+    The trader follows the pointer, so this is a book traded on an arm the weekly
+    run did not pick: a cycle graded again after `promote`, a pointer written past
+    it, or a seated arm the register retired. Each run involved can be `ok`, so
+    neither condition saw it. Reuses the FAILURE condition, like
+    :func:`evaluate_min_active_arms`.
+
+    Silent when the difference is somebody's recorded choice (a bench, an operator
+    revert, a pointer newer than the cycle), when no pointer exists (the held
+    session pages), and until `promote` finished `ok` on that cycle: a failed or
+    missing `promote` pages by itself.
+    """
+    moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
+    today = resolve_trading_day(moment)
+    pages: list[Page] = []
+    for slot in sorted(SLOTS):
+        found = _latest_arena_cycle(store, slot, today, access_faults=access_faults)
+        if found is None:
+            continue
+        cycle_day, cycle = found[0].isoformat(), found[1]
+        decision = cast(Mapping[str, object], cycle["decision"])
+        chosen = decision.get("champion")
+        if chosen is None or decision.get("status") not in ("decided", "held"):
+            continue
+        promote = read_store_document(store, manifest_key("promote", cycle_day, discriminator=slot))
+        stored = read_store_document(store, champion_key(slot))
+        problem = promote.problem or stored.problem
+        if problem is not None:
+            _record_fault(problem, access_faults)
+            continue
+        if promote.document is None or promote.document.get("status") != "ok":
+            continue
+        if stored.document is None:
+            continue
+        try:
+            pointer = ChampionPointer.from_dict(stored.document)
+            bench = active_bench(store, slot, cycle_day)
+        except (ChampionUnusableError, SlotBenchError) as exc:
+            _record_fault(f"slot {slot}: {exc}", access_faults)
+            continue
+        chosen_by_operator = (
+            pointer.as_of == cycle_day and pointer.promotion_source == "operator_bootstrap"
+        )
+        if (
+            pointer.arm_id == chosen
+            or pointer.as_of > cycle_day
+            or chosen_by_operator
+            or bench is not None
+        ):
+            continue
+        pages.append(
+            Page(
+                condition="failure",
+                job=f"champions.{slot}",
+                trading_day=found[0],
+                reason=(
+                    f"slot {slot!r} serves {pointer.arm_id} (pointer as of {pointer.as_of}), but "
+                    f"its cycle of {cycle_day} is {decision['status']} on {chosen}: the trader "
+                    "follows an arm the weekly run did not pick\n"
+                    "    Auto-fix: none before the next weekly run.\n"
+                    f"    Resolution: read {arena_cycle_key(slot, cycle_day)}. If the cycle is "
+                    f"right, run `crucible promote --slot {slot} --date {cycle_day}` again; if the "
+                    f"pointer is right, record it with `crucible promote --slot {slot} --revert-to "
+                    "<arm> --reason <why>`."
+                ),
+                run_id=str(promote.document.get("run_id") or _UNPARSEABLE_RUN_ID),
             )
         )
     return pages
@@ -4112,6 +4205,7 @@ def sweep(
         )
         + evaluate_failure(store, now=moment, registry=registry, access_faults=access_faults)
         + evaluate_min_active_arms(store, now=moment, access_faults=access_faults)
+        + evaluate_served_champion(store, now=moment, access_faults=access_faults)
         + evaluate_held_session(store, now=moment, registry=registry, access_faults=access_faults)
         + evaluate_order_book(store, now=moment, registry=registry, access_faults=access_faults)
         + evaluate_back_office_breaks(
