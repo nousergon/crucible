@@ -969,11 +969,9 @@ components:
 
   iac.conformance:
     description: >-
-      Two independent IaC conformance readings: (a) live AWS resources
-      tagged system=crucible-v2 vs what the deployed template declares,
-      and (b) the deployed template vs the plan's own declared resource
-      and role inventory (alpha-engine-config-I10418). A finding pages
-      only once it persists two consecutive weekly cycles.
+      Compares every AWS resource tagged system=crucible-v2 with what the
+      infrastructure declares, in both directions (alpha-engine-config-I10418).
+      A finding pages only in its second week in a row.
     lifecycle: ACTIVE
     signals:
       execution: run.json

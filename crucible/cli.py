@@ -909,17 +909,11 @@ JOBS: dict[str, JobSpec] = {
     ),
     # alpha-engine-config-I10418. `dispatch: arc` in components.yaml, so
     # `crucible.weekly.arc_stages` picks it up as a stage of the SAME weekly
-    # run — no new schedule, no separate detector fleet, per the issue's own
-    # constraint. Two comparisons, both required: account vs template
-    # (crucible.iac_conformance.audit_account_vs_template) and template vs
-    # the plan's own declared inventory
-    # (crucible.iac_conformance.audit_template_vs_declared) — the second is
-    # what catches a stale plan objective the first renders GREEN against by
-    # construction. A finding pages only once it persists two consecutive
-    # weekly cycles (crucible.iac_conformance.IacConformanceDrift).
+    # run. A finding pages only in its second week in a row
+    # (crucible.iac_conformance.IacConformanceDrift).
     IAC_CONFORMANCE_JOB: JobSpec(
         IAC_CONFORMANCE_JOB,
-        "Account-vs-template and template-vs-declared-inventory IaC conformance",
+        "Tagged AWS resources vs what the infrastructure declares",
         True,
     ),
     # alpha-engine-config-I10459. Promotes the integration tier's summary

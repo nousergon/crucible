@@ -15,6 +15,7 @@ import datetime as dt
 from crucible.autonomy import ArchiveMissingError
 from crucible.board import HumanTouchReading, _read_human_touch_count, build_board
 from crucible.store import LocalStore
+from tests.support.infrastructure import publish
 
 
 class _FakeCounted:
@@ -51,47 +52,55 @@ def _counted(count: int) -> _FakeCounted:
     return fake
 
 
+def _store(tmp_path) -> LocalStore:
+    store = LocalStore(tmp_path / "store")
+    publish(store)
+    return store
+
+
 class TestNoArchiveConfigured:
-    def test_reads_unmeasured_never_zero(self, monkeypatch) -> None:
+    def test_reads_unmeasured_never_zero(self, tmp_path, monkeypatch) -> None:
         monkeypatch.delenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", raising=False)
-        reading = _read_human_touch_count(dt.date(2026, 9, 10))
+        reading = _read_human_touch_count(_store(tmp_path), dt.date(2026, 9, 10))
         assert reading.measured is False
         assert reading.count == 0
         assert "no CloudTrail archive" in reading.detail
 
 
 class TestAConfiguredArchive:
-    def test_a_clean_month_reads_zero_and_measured(self, monkeypatch) -> None:
+    def test_a_clean_month_reads_zero_and_measured(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://trail/prefix")
         monkeypatch.setattr("crucible.autonomy.count_operator_actions", lambda *a, **k: _counted(0))
-        reading = _read_human_touch_count(dt.date(2026, 9, 10))
+        reading = _read_human_touch_count(_store(tmp_path), dt.date(2026, 9, 10))
         assert reading.measured is True
         assert reading.count == 0
         assert reading.month == "2026-09"
 
-    def test_a_non_zero_month_is_a_finding_naming_the_calls(self, monkeypatch) -> None:
+    def test_a_non_zero_month_is_a_finding_naming_the_calls(self, tmp_path, monkeypatch) -> None:
         """A non-zero month is a FINDING, never a gate quietly re-passed —
         the reading names the calls rather than collapsing to a bare count."""
         monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://trail/prefix")
         monkeypatch.setattr("crucible.autonomy.count_operator_actions", lambda *a, **k: _counted(2))
-        reading = _read_human_touch_count(dt.date(2026, 9, 10))
+        reading = _read_human_touch_count(_store(tmp_path), dt.date(2026, 9, 10))
         assert reading.count == 2
         assert reading.measured is True
         assert len(reading.actions) == 2
         assert reading.to_dict()["actions"][0]["event_name"] == "UpdateFunctionCode"
 
-    def test_a_missing_archive_error_reads_unmeasured_not_zero(self, monkeypatch) -> None:
+    def test_a_missing_archive_error_reads_unmeasured_not_zero(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://trail/prefix")
 
         def _raise(*a, **k):
             raise ArchiveMissingError("no trail")
 
         monkeypatch.setattr("crucible.autonomy.count_operator_actions", _raise)
-        reading = _read_human_touch_count(dt.date(2026, 9, 10))
+        reading = _read_human_touch_count(_store(tmp_path), dt.date(2026, 9, 10))
         assert reading.measured is False
         assert reading.count == 0
 
-    def test_an_unexpected_failure_is_unmeasured_not_a_crashed_board(self, monkeypatch) -> None:
+    def test_an_unexpected_failure_is_unmeasured_not_a_crashed_board(
+        self, tmp_path, monkeypatch
+    ) -> None:
         """A credential or network failure must not take the whole board
         render down — the same posture `_clause_zero_human_mutating_calls`
         takes for the identical read."""
@@ -101,11 +110,19 @@ class TestAConfiguredArchive:
             raise RuntimeError("boom")
 
         monkeypatch.setattr("crucible.autonomy.count_operator_actions", _raise)
-        reading = _read_human_touch_count(dt.date(2026, 9, 10))
+        reading = _read_human_touch_count(_store(tmp_path), dt.date(2026, 9, 10))
         assert reading.measured is False
         assert "boom" in reading.detail
 
-    def test_the_window_passed_is_month_to_date(self, monkeypatch) -> None:
+    def test_a_missing_role_list_reads_unmeasured_not_every_job_as_a_person(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://trail/prefix")
+        reading = _read_human_touch_count(LocalStore(tmp_path / "store"), dt.date(2026, 9, 10))
+        assert reading.measured is False
+        assert "InfrastructureUnreadableError" in reading.detail
+
+    def test_the_window_passed_is_month_to_date(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://trail/prefix")
         captured = {}
 
@@ -114,11 +131,11 @@ class TestAConfiguredArchive:
             return _counted(0)
 
         monkeypatch.setattr("crucible.autonomy.count_operator_actions", _capture)
-        _read_human_touch_count(dt.date(2026, 9, 10))
+        _read_human_touch_count(_store(tmp_path), dt.date(2026, 9, 10))
         assert captured["start"] == dt.date(2026, 9, 1)
         assert captured["end"] == dt.date(2026, 9, 10)
 
-    def test_the_reserved_events_setting_is_forwarded(self, monkeypatch) -> None:
+    def test_the_reserved_events_setting_is_forwarded(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://trail/prefix")
         monkeypatch.setenv("CRUCIBLE_AUTONOMY_RESERVED_EVENTS", "ReservedEvent")
         captured = {}
@@ -128,7 +145,7 @@ class TestAConfiguredArchive:
             return _counted(0)
 
         monkeypatch.setattr("crucible.autonomy.count_operator_actions", _capture)
-        _read_human_touch_count(dt.date(2026, 9, 10))
+        _read_human_touch_count(_store(tmp_path), dt.date(2026, 9, 10))
         assert captured["reserved"] == frozenset({"ReservedEvent"})
 
 

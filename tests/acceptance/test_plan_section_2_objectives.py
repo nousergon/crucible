@@ -18,6 +18,7 @@ import ast
 import datetime as dt
 import inspect
 import json
+import os
 import pathlib
 from collections.abc import Callable
 from typing import Any, NoReturn
@@ -84,7 +85,7 @@ def _attempt(clause: str, requirement: str, fn: Callable[[], Any], *, phase: str
 #: means the type itself is eligible, not that every instance of it is.
 _UNMEASURABLE_ALLOWED_EXCEPTIONS = frozenset(
     {
-        "StackNotAppliedError",
+        "InfrastructureUnreadableError",
         "NoCredentialsError",
         "NoRegionError",
         "EndpointConnectionError",
@@ -96,7 +97,7 @@ _UNMEASURABLE_ALLOWED_EXCEPTIONS = frozenset(
 #: is not authorized" — an environment problem, not a system property. Any
 #: other `ClientError` code (a real API contract violation, a malformed
 #: request, a throttle) re-raises as an uncaught error: round-2 review finding
-#: 2 named an injected `TypeError` from `audit_stack_tags` reading as
+#: 2 named an injected `TypeError` from `audit_tags` reading as
 #: UNMEASURABLE under the old bare `except Exception`, which this closes.
 _CLIENT_ERROR_UNMEASURABLE_CODES = frozenset(
     {
@@ -231,7 +232,7 @@ class TestAutonomy:
         import gzip
 
         from crucible import autonomy as autonomy_module
-        from crucible.autonomy import ArchiveMissingError, machine_principals
+        from crucible.autonomy import ArchiveMissingError
 
         clause = "plan §2 row 1, closed by §11 risk 8"
         requirement = (
@@ -261,6 +262,7 @@ class TestAutonomy:
                 prefix="",
                 start=dt.date(2026, 8, 1),
                 end=dt.date(2026, 8, 29),
+                machines=frozenset(),
             )
 
         # 3. The window is walked day by day out of the archive, and an
@@ -272,40 +274,13 @@ class TestAutonomy:
             "readOnly": False,
             "requestID": "req-1",
             # "crucible-v2" is the marker `count_operator_actions` matches on
-            # by default (the stack name, which legitimately stays a literal
-            # — `crucible/config.py`'s own `DEFAULT_STACK_NAME`); the suffix
-            # is a synthetic fixture role, never a real IAM role name.
+            # by default; the suffix is a synthetic fixture role, never a real IAM role name.
             "requestParameters": {"roleName": "crucible-v2-fixture-role"},
             "userIdentity": {
                 "type": "AssumedRole",
                 "sessionContext": {"sessionIssuer": {"userName": "a-role-nobody-declared"}},
             },
         }
-
-        class _FakeCfn:
-            """A minimal stand-in for the `crucible-v2` stack description
-            `machine_principals` derives its allowlist from
-            (`alpha-engine-config-I10307`) — see `tests/test_autonomy.py`'s
-            fuller `_FakeCfn` for the shape this mirrors."""
-
-            def get_paginator(self, name: str):
-                assert name == "list_stack_resources"
-
-                class _Paginator:
-                    def paginate(self, *, StackName: str):  # noqa: N803
-                        yield {
-                            "StackResourceSummaries": [
-                                {
-                                    "LogicalResourceId": "Runtime",
-                                    "ResourceType": "AWS::IAM::Role",
-                                    "PhysicalResourceId": "a-declared-machine-role",
-                                }
-                            ]
-                        }
-
-                return _Paginator()
-
-        assert "a-role-nobody-declared" not in machine_principals(_FakeCfn())
 
         real_key = "t/2026/08/03/part.json.gz"
 
@@ -356,7 +331,7 @@ class TestAutonomy:
             prefix="t",
             start=dt.date(2026, 8, 1),
             end=dt.date(2026, 8, 29),
-            cfn=_FakeCfn(),
+            machines=frozenset({"a-declared-machine-role"}),
         )
         assert result.count == 1
         assert result.actions[0].principal == "a-role-nobody-declared"
@@ -459,31 +434,20 @@ class TestCost:
         """The one clause in this file that reads LIVE AWS, because the thing
         it asserts is a property of the account and not of the code.
 
-        It fails until the operator applies the CloudFormation stack, and that
-        is the design: the tag is applied BY the deploy, so a clause that
-        could pass without it would be asserting the template rather than the
-        account. `crucible.tags` raises `StackNotAppliedError` rather than
-        returning an empty difference, because an empty difference over an
-        empty stack is vacuous truth (principle 7).
+        What must carry the tag comes from the documents the infrastructure
+        publishes (`crucible.infrastructure`). Without them the reading is
+        UNMEASURABLE: an empty difference over an empty list is vacuous truth
+        (principle 7).
 
         **This clause's reading is credentials-dependent, and that is not a
-        regression** (`alpha-engine-config-I10329`): the fleet's default
-        laptop identity (`ne-laptop-agent`) is not granted
-        `cloudformation:ListStackResources` on `crucible-v2` and reads
-        UNMEASURABLE (AccessDenied), matching this repo's own AGENTS.md
-        ("Reading a gate from the laptop" — `AWS_PROFILE=ne-admin` is what
-        makes the two dollar clauses readable at all). Measured 2026-09-09:
-        UNMEASURABLE under the default profile, PASSES under
-        `AWS_PROFILE=ne-admin`. `ratchet.json` records this clause MET
-        because that is the correct reading under the granted profile; a
-        clean-checkout run with no `AWS_PROFILE` set will report it failed
-        and that failure is the credential gap, not a property of the
-        account or the code.
+        regression** (`alpha-engine-config-I10329`): an identity without the
+        tag reads gets UNMEASURABLE (AccessDenied). `ratchet.json` records the
+        clause MET because that is the reading under the granted identity.
 
         Round 2 (alpha-engine-config-I9828 review finding 2): the exception
         handling is a NAMED allowlist, not `except Exception`. A bare
         `except Exception` sent a code bug — an injected `TypeError` from
-        `audit_stack_tags` was the reviewer's reproduction — into
+        `audit_tags` was the reviewer's reproduction — into
         `_unmeasurable` exactly like a genuine credential failure would, and
         nothing here could then tell the two apart. Only the exception types
         that mean "the read itself could not happen" are caught; a
@@ -500,7 +464,8 @@ class TestCost:
         )
 
         from crucible.config import settings as load_settings
-        from crucible.tags import StackNotAppliedError, audit_stack_tags
+        from crucible.infrastructure import InfrastructureUnreadableError, read_infrastructure
+        from crucible.tags import audit_tags
 
         clause = "plan §2 row 3 / §6 phase-0"
         requirement = (
@@ -508,13 +473,15 @@ class TestCost:
             "cost row has a denominator and the <= $40/mo ceiling is measurable "
             "rather than asserted (§11 risk 7)."
         )
-        stack = load_settings().stack_name
         try:
             import boto3
 
-            audit = audit_stack_tags(
-                stack=stack,
-                cfn=boto3.client("cloudformation"),
+            # `STORE_URI` is what the acceptance job calls the store.
+            config = load_settings(store_uri=os.environ.get("STORE_URI"))
+            if not config.store_uri:
+                raise InfrastructureUnreadableError("no store is configured to read it from")
+            audit = audit_tags(
+                read_infrastructure(config.store()),
                 tagging=boto3.client("resourcegroupstaggingapi"),
                 # IAM is not a service `resourcegroupstaggingapi` covers, and
                 # it does not say so — it omits the resource, which reads as
@@ -522,9 +489,7 @@ class TestCost:
                 # roles reported as untagged.
                 iam=boto3.client("iam"),
             )
-        except StackNotAppliedError as exc:
-            # crucible.tags's own docstring: an absent stack is UNMEASURABLE,
-            # never a pass — there is nothing to tag yet.
+        except InfrastructureUnreadableError as exc:
             _unmeasurable(clause, requirement, exc, phase="phase0", record_property=record_property)
         except (NoCredentialsError, NoRegionError, EndpointConnectionError) as exc:
             # No credentials at all, no region configured, or the endpoint

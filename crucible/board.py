@@ -867,7 +867,7 @@ class HumanTouchReading:
         }
 
 
-def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -> HumanTouchReading:
+def _read_human_touch_count(store: Store, render_day: dt.date) -> HumanTouchReading:
     """The trailing-calendar-month human-touch count, read once per render.
 
     `alpha-engine-config-I10416`: generalises the SAME archive reader the
@@ -883,12 +883,15 @@ def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -
     """
     from crucible.autonomy import (  # noqa: PLC0415 - heavy import, one call site
         ArchiveMissingError,
-        StackUnmeasurableError,
         configured_day_cache,
         count_operator_actions,
         trailing_calendar_month,
     )
     from crucible.config import settings  # noqa: PLC0415 - one call site
+    from crucible.infrastructure import (  # noqa: PLC0415 - one call site
+        InfrastructureUnreadableError,
+        read_access,
+    )
 
     month_start, month_end = trailing_calendar_month(render_day)
     month_label = month_start.strftime("%Y-%m")
@@ -905,6 +908,7 @@ def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -
     bucket = cfg.cloudtrail_archive.removeprefix("s3://").partition("/")[0]
     prefix = cfg.cloudtrail_archive.removeprefix("s3://").partition("/")[2]
     try:
+        access = read_access(store)
         s3 = _autonomy_s3_client()
         counted = count_operator_actions(
             s3,
@@ -912,7 +916,7 @@ def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -
             prefix=prefix,
             start=month_start,
             end=month_end,
-            cfn=cfn,
+            machines=access.machines,
             reserved=frozenset(cfg.autonomy_reserved_events),
             # alpha-engine-config-I11792: month-to-date re-read every closed
             # day of the month on every render. Closed days come from the
@@ -921,7 +925,7 @@ def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -
             # every record, cached or not.
             cache=configured_day_cache(s3),
         )
-    except (ArchiveMissingError, StackUnmeasurableError) as exc:
+    except (ArchiveMissingError, InfrastructureUnreadableError) as exc:
         return HumanTouchReading(month_label, 0, (), f"{type(exc).__name__}: {exc}", measured=False)
     except Exception as exc:  # noqa: BLE001 - the failure IS the reading; see gate.py's
         # own `_clause_zero_human_mutating_calls`, which this mirrors: a
@@ -940,7 +944,7 @@ def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -
     detail = (
         f"{counted.count} human mutating call(s) over {month_start.isoformat()}.."
         f"{month_end.isoformat()}, {counted.records_scanned} records in "
-        f"{counted.objects_read} archive objects"
+        f"{counted.objects_read} archive objects; {access.provenance()}"
     )
     return HumanTouchReading(
         month_label,
@@ -1088,7 +1092,9 @@ def build_board(
     rows.append(_feature_layer_completeness_row(store))
     rows.append(_feature_layer_provenance_row(store))
 
-    touch = human_touch if human_touch is not None else _read_human_touch_count(moment.date())
+    touch = (
+        human_touch if human_touch is not None else _read_human_touch_count(store, moment.date())
+    )
     rows.extend(_standing_rows(store, day, touch))
     rows.extend(_slot_bench_rows(store))
 

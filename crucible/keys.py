@@ -45,6 +45,8 @@ __all__ = [
     "DRIFT_INPUTS",
     "EXPERIMENTS_ROOT",
     "FAULT_INJECTION_ROOT",
+    "INFRASTRUCTURE_ACCESS_KEY",
+    "INFRASTRUCTURE_JOBS_KEY",
     "INTEGRATION_STORE_SUBPREFIX",
     "MANIFEST_BASENAME",
     "MIGRATIONS_ROOT",
@@ -1446,10 +1448,9 @@ def drift_metrics_key(trading_day: str) -> str:
 
 
 def iac_conformance_key(trading_day: str) -> str:
-    """Where `crucible.iac_conformance` files both comparison readings for
-    the cycle (account-vs-template and template-vs-declared-inventory),
-    alongside the run manifest's own copy of each as a `MetricRecord`
-    (`alpha-engine-config-I10418`)."""
+    """Where `crucible.iac_conformance` files the cycle's comparison of what
+    is tagged with what is declared, alongside the run manifest's own copy as
+    a `MetricRecord` (`alpha-engine-config-I10418`)."""
     return f"iac/{trading_day}/conformance.json"
 
 
@@ -1660,6 +1661,11 @@ RELEASES_ROOT = "releases/"
 #: `crucible/release.py` until alpha-engine-config-I9899 round 2, when the
 #: call-site guard learned to resolve a module-level Name and found it.
 POINTER_KEY = f"{RELEASES_ROOT}current"
+
+#: What the system consists of, published by the code that declares it
+#: (`crucible.infrastructure`). No job here writes either.
+INFRASTRUCTURE_ACCESS_KEY = "infrastructure/access.json"
+INFRASTRUCTURE_JOBS_KEY = "infrastructure/jobs.json"
 
 #: The trader's separate pin. Two pointers, never one: a trader that followed
 #: `current` would be promoted by every merge, and release promotion to the
@@ -2089,7 +2095,7 @@ def acceptance_reading_key(trading_day: str) -> str:
     The deliverable names two properties of the v2 resources: the cost tag,
     which the §2 clause above grades, and S3 versioning on the store. The
     acceptance job is the one v2 CI identity that may read either — it holds
-    `cloudformation:ListStackResources`, `tag:GetResources`, `iam:ListRoleTags`
+    `infrastructure/`, `tag:GetResources`, `iam:ListRoleTags`
     and `s3:GetBucketVersioning`, and can write exactly this prefix. Two
     documents from the same job at the same instant would be two artifacts
     that can disagree about one deliverable, and the gate would then have to

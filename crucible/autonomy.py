@@ -19,53 +19,14 @@ output, and only the wrong one is easy.
 **Unknown principals count as HUMAN.** A classifier whose fall-through was
 "probably automation" would make the autonomy gate read clean the day a new
 role appears, which is exactly when it should not. The machine allowlist is
-:func:`machine_principals`, and everything else that mutates counts.
+`crucible.infrastructure.Access.machines`, and everything else that mutates
+counts.
 
-**The allowlist is DERIVED from the `crucible-v2` stack's own IAM::Role
-resources, never hand-kept (`alpha-engine-config-I10307`).** It was a
-five-literal tuple until `alpha-engine-config-I10156` (2026-09-07) made role
-names unpublishable in this now-public tree and moved it to
-`CRUCIBLE_MACHINE_PRINCIPALS`, a hand-kept comma-separated environment
-variable. That variable went stale the moment the stack grew past the five
-roles it was extracted from: measured 2026-09-09, the stack creates fourteen
-roles, and nine machine identities — including `gate-close`, which writes
-phase closing records, and `strategy-publish`, `morning-report` and `review`,
-which all write — scored as human touches on the one clause that must read
-zero. This is the bug class recorded 2026-09-06 (`ops-PR1087`,
-`alpha-engine-config-I10121`): a checker needing a hand-written twin of a
-source it could read. Nothing failed loud when the twin drifted; it produced
-a false UNMET nobody could see the cause of. `crucible-v2.yaml`'s own
-`system=crucible-v2` tag is asserted exhaustive over the stack's resources by
-phase 0's `v2_resources_tagged_and_versioned` clause, so
-`cloudformation:ListStackResources` is an equally exhaustive source and one
-this module can read directly rather than trust an operator to keep in sync.
-
-**Deriving from the stack does not weaken the "grows only by PR" invariant —
-it makes the PR mandatory instead of advisory.** The prior docstring's
-concern was that "an allowlist that can be widened at read time eventually
-contains whoever ran the query." An environment variable is exactly that: an
-operator sets it with one `gh variable set` command, no review, no template
-change. Widening a stack-derived allowlist requires creating a role in
-`nous-ergon-ops/infrastructure/cloudformation/crucible-v2.yaml` — a template
-PR plus an operator-gated `aws cloudformation deploy` — which is strictly
-stronger than the mechanism it replaces, not weaker. Leaving the old
-rationale in place beside the new mechanism is how a carve-out outlives its
-justification; `tests/test_no_infra_literals.py`'s preamble records that
-exact failure happening in this repo once already, over the `tests/`
-exemption.
-
-**Why `list_stack_resources` rather than `iam:list-role-tags`
-(`system=crucible-v2`) directly**, though phase 0 asserts the two sets equal:
-one CloudFormation call already returns every resource's logical id, type and
-physical id in one paginated read, `crucible.tags._stack_resources` already
-implements exactly that read with the "stack does not exist" / "stack has no
-resources" refusals this module needs verbatim, and IAM tag reads are a
-second API surface, a second permission
-(`iam:ListRoleTags`, distinct from `cloudformation:ListStackResources`) and a
-second network round trip per role for no additional exhaustiveness — the tag
-audit exists to prove the two answers agree, not because either is more
-authoritative. Filtering the stack's own `AWS::IAM::Role` resources is the
-narrower, single-call read.
+**The allowlist is published by the code that declares the roles**, never kept
+by hand here. A hand-kept list went stale the moment a role was added, and
+nine machine identities then counted as people (`alpha-engine-config-I10307`).
+Only the owner's own apply writes it, so an automatic job cannot excuse
+itself.
 
 **No archive is UNMEASURABLE, never zero.** A missing trail is the loudest
 possible way to have no human calls, and rendering it as `0` would be *no
@@ -95,7 +56,6 @@ from typing import Any, Protocol
 from crucible.models import CloudTrailRecord
 
 __all__ = [
-    "machine_principals",
     "ArchiveMissingError",
     "ArchiveRead",
     "CACHE_CLOSED_AFTER_DAYS",
@@ -104,12 +64,8 @@ __all__ = [
     "OperatorAction",
     "OperatorActionCount",
     "PointerAttribution",
-    "StackApply",
-    "StackApplyAttribution",
     "PointerWrite",
-    "StackUnmeasurableError",
     "attribute_pointer_writes",
-    "attribute_stack_applies",
     "configured_day_cache",
     "count_operator_actions",
     "date_partitions",
@@ -135,79 +91,6 @@ _ARCHIVE_WORKERS = 32
 #: thing distinguishing "this prefix already names a region" from "this prefix
 #: is the region LEVEL" is whether its immediate children are years.
 _YEAR = re.compile(r"^\d{4}$")
-
-
-def _cfn_client() -> Any:
-    """A CloudFormation client for the stack-resource read.
-
-    A module-level function, lazy and substitutable, for the same reason
-    `crucible.gate._s3_client` is: importing this module must not require an
-    AWS SDK, and a test replaces this rather than reaching for a credential
-    chain.
-    """
-    import boto3  # noqa: PLC0415 - lazy on purpose
-
-    return boto3.client("cloudformation")
-
-
-class StackUnmeasurableError(RuntimeError):
-    """The `crucible-v2` stack could not be described, or names no role.
-
-    Raised rather than returning an empty tuple. A stack that does not exist,
-    cannot be reached, or (having been edited some other way) genuinely lists
-    no `AWS::IAM::Role` resource is the loudest possible way to have no
-    machine principals — and grading against an empty allowlist would score
-    every machine action as a human touch, rendering a fully autonomous month
-    as a fully manual one. That is the same UNMEASURABLE-never-zero shape
-    :class:`ArchiveMissingError` enforces for the archive read this allowlist
-    feeds; the two are kept as separate exception types because the caller
-    (`crucible.gate._clause_zero_human_mutating_calls`) needs one story
-    either way — both are caught by its existing broad `except Exception`
-    and rendered UNMEASURABLE with the exception's own detail.
-    """
-
-
-def machine_principals(cfn: Any | None = None, *, stack: str | None = None) -> tuple[str, ...]:
-    """The exhaustive machine allowlist, derived from the `crucible-v2`
-    stack's own `AWS::IAM::Role` resources.
-
-    See the module docstring ("The allowlist is DERIVED...") for why this
-    reads the stack rather than a hand-kept environment variable, and why
-    `cloudformation:ListStackResources` rather than an IAM tag read.
-
-    ``cfn`` defaults to a lazily-constructed boto3 client (substituted in
-    tests); ``stack`` defaults to `crucible.config.settings().stack_name` —
-    the same `CRUCIBLE_STACK`-resolved name `crucible.tags.audit_stack_tags`
-    reads, so a second account or a renamed stack is one variable, not two.
-
-    Matched against the role NAME (CloudFormation's `PhysicalResourceId` for
-    an `AWS::IAM::Role`), not an ARN, because the account id is environment
-    and would make the allowlist wrong in a second account — the same
-    invariant the prior environment-variable form stated.
-    """
-    from crucible.config import settings  # noqa: PLC0415 - avoid an import cycle at module load
-    from crucible.tags import StackNotAppliedError, _stack_resources  # noqa: PLC0415
-
-    stack_name = stack or settings().stack_name
-    client = cfn if cfn is not None else _cfn_client()
-    try:
-        resources = _stack_resources(client, stack_name)
-    except StackNotAppliedError as exc:
-        raise StackUnmeasurableError(str(exc)) from exc
-    names = sorted(
-        {
-            physical
-            for r in resources
-            if r["ResourceType"] == "AWS::IAM::Role" and (physical := r.get("PhysicalResourceId"))
-        }
-    )
-    if not names:
-        raise StackUnmeasurableError(
-            f"stack {stack_name!r} lists no AWS::IAM::Role resource. An empty derived "
-            "allowlist would score every machine action as a human touch, exactly as an "
-            "unreadable stack does — this must never be reported as zero principals."
-        )
-    return tuple(names)
 
 
 class ArchiveMissingError(RuntimeError):
@@ -798,8 +681,8 @@ def count_operator_actions(
     prefix: str,
     start: dt.date,
     end: dt.date,
+    machines: frozenset[str],
     marker: str = "crucible-v2",
-    cfn: Any | None = None,
     reserved: frozenset[str] = frozenset(),
     cache: DayCache | None = None,
     today: dt.date | None = None,
@@ -808,12 +691,8 @@ def count_operator_actions(
 
     ``client`` is an S3 client. There is no CloudTrail client here and there
     is not meant to be one: the API this gate is forbidden to use is the only
-    thing a CloudTrail client would be for. ``cfn`` is a SEPARATE, optional
-    CloudFormation client — forwarded to :func:`machine_principals` for the
-    allowlist derivation, substitutable in tests the same way ``client`` is;
-    it defaults to `machine_principals`'s own lazily-constructed client, so a
-    production caller (`crucible.gate._clause_zero_human_mutating_calls`)
-    passes none.
+    thing a CloudTrail client would be for. ``machines`` is
+    `crucible.infrastructure.Access.machines`.
 
     ``reserved`` is `alpha-engine-config-I10416`'s §11 row 9 exclusion list —
     CloudTrail `eventName`s that are human-originated and mutating and are
@@ -842,10 +721,10 @@ def count_operator_actions(
     (`alpha-engine-config-I11792`). What a closed day caches is the
     mutating, ``marker``-naming records :func:`iter_archive_records` kept —
     before the machine-principal allowlist and ``reserved`` are applied. Both
-    of those are per-caller and change with config (a role added to the
-    stack, an operator-declared reservation), so they are applied fresh to
-    every read, cached day or not; a cached filtered count would silently
-    keep yesterday's answer to a question whose terms changed.
+    of those are per-caller and change with config (a new role, an
+    operator-declared reservation), so they are applied fresh to every read,
+    cached day or not; a cached filtered count would silently keep
+    yesterday's answer to a question whose terms changed.
     """
     if not bucket:
         raise ArchiveMissingError(
@@ -887,12 +766,6 @@ def count_operator_actions(
             "would report a fraction of the window as if it were the whole. "
             "UNMEASURABLE, not zero."
         )
-    # Derived ONCE per call, after the archive-coverage checks above rather
-    # than per candidate record: a bad bucket or an uncovered window must
-    # raise on the archive alone, with no CloudFormation call in between, and
-    # the read.records this loop walks is already the "a handful" set
-    # `_is_candidate` filtered down to — one stack read for all of them.
-    principals = machine_principals(cfn)
     actions: list[OperatorAction] = []
     for raw_record in read.records:
         # `alpha-engine-config-I10045` row 12: validated only HERE, on the
@@ -902,7 +775,7 @@ def count_operator_actions(
         # own docstring names the measured cost of doing otherwise).
         record = CloudTrailRecord.model_validate(raw_record)
         name, kind = _principal(record)
-        if name in principals:
+        if name in machines:
             continue
         if record.eventName in reserved:
             continue
@@ -927,7 +800,7 @@ def count_operator_actions(
 
 # ── alpha-engine-config-I10608: which pointer flips were HUMAN ─────────────
 # Brian's ruling 2026-09-12 (option (a)): the autonomy window restarts on a
-# human-originated change only. A release-pointer flip written by a stack
+# human-originated change only. A release-pointer flip written by a
 # machine principal — `deploy.yml` under `DeployRole` — IS the autonomy the
 # phase certifies, not an interruption of it, so it must not restart the
 # window. Only the pointer's OWN writer can settle that, and the pointer
@@ -951,6 +824,11 @@ _POINTER_WRITE_EVENTS = frozenset({"PutObject", "CopyObject", "CompleteMultipart
 #: (`HeadObject`) is the flip we attributed — a flip with no matching record
 #: is treated as human by the caller.
 POINTER_ATTRIBUTION_TOLERANCE = dt.timedelta(minutes=5)
+
+#: How many calendar days back the attribution walks. One day of archive takes
+#: about 28 s to read, and the system's creation recedes for ever. Reaching the
+#: bound reads as "a person moved it", the strict direction.
+_POINTER_ATTRIBUTION_MAX_DAYS = 45
 
 
 @dataclass(frozen=True)
@@ -995,7 +873,7 @@ def attribute_pointer_writes(
     object_key: str,
     since: dt.datetime,
     until: dt.datetime,
-    cfn: Any | None = None,
+    machines: frozenset[str],
     cache: DayCache | None = None,
     today: dt.date | None = None,
 ) -> PointerAttribution:
@@ -1009,13 +887,11 @@ def attribute_pointer_writes(
     :func:`_touches`'s deliberately broad substring scan would match any
     record that merely mentions the key.
 
-    ``since`` is the floor the answer has to beat: the stack's last apply,
-    which is human today and already starts the window. A pointer write at or
-    before it cannot move the start, so the scan walks calendar days BACKWARD
-    from ``until`` and stops at the first day carrying a human write — the
-    latest human write is on the newest day that has one, and nothing older
-    can change the answer. On a system flipping the pointer daily that is one
-    day of archive, not the whole span.
+    ``since`` is the floor the answer has to beat: the day the system was
+    created. The scan walks calendar days BACKWARD from ``until`` and stops at
+    the first day carrying a human write: nothing older can change the answer.
+    Running out of :data:`_POINTER_ATTRIBUTION_MAX_DAYS` first is
+    `unattributable` too.
 
     A day the trail delivered nothing for is `unattributable`, not "no writes
     that day": a trail always delivers, so an empty day means the trail does
@@ -1053,13 +929,25 @@ def attribute_pointer_writes(
         f"pointer-writes/v1/events={','.join(sorted(_POINTER_WRITE_EVENTS))}"
         f"/bucket={object_bucket}/key={object_key}/needle={needle!r}"
     )
-    principals: tuple[str, ...] | None = None
     writes: list[PointerWrite] = []
     objects_read = 0
     records_scanned = 0
     day = until.date()
     floor_day = since.date()
+    oldest_day = until.date() - dt.timedelta(days=_POINTER_ATTRIBUTION_MAX_DAYS - 1)
     while day >= floor_day:
+        if day < oldest_day:
+            return PointerAttribution(
+                writes=tuple(sorted(writes, key=lambda w: w.at)),
+                latest_human=None,
+                unattributable=(
+                    f"no human pointer write in the {_POINTER_ATTRIBUTION_MAX_DAYS} days up to "
+                    f"{until.date().isoformat()}, which is as far back as this read goes, so who "
+                    "last moved the pointer by hand is unknown"
+                ),
+                objects_read=objects_read,
+                records_scanned=records_scanned,
+            )
         read = iter_archive_records(
             client,
             bucket=bucket,
@@ -1103,17 +991,13 @@ def attribute_pointer_writes(
                     objects_read=objects_read,
                     records_scanned=records_scanned,
                 )
-            if principals is None:
-                # Derived lazily and ONCE: a span with no pointer write at all
-                # must not require a CloudFormation call to answer.
-                principals = machine_principals(cfn)
             name, kind = _principal(record)
             write = PointerWrite(
                 at=instant,
                 event_name=record.eventName,
                 principal=name,
                 principal_type=kind,
-                machine=name in principals,
+                machine=name in machines,
             )
             writes.append(write)
             if not write.machine and write.at > since:
@@ -1153,267 +1037,3 @@ def _pointer_event_instant(event_time: str) -> dt.datetime | None:
     if parsed.tzinfo is None:
         return None
     return parsed.astimezone(dt.UTC)
-
-
-# ── alpha-engine-config-I10609: which stack applies were HUMAN ─────────────
-# Brian ruled option (a) on `alpha-engine-config-I10609`: the `crucible-v2`
-# CloudFormation apply is automated on merge under a least-privilege machine
-# role, as five sibling stacks in `nous-ergon-ops` already are. That makes
-# "who applied the stack" exactly the question :func:`attribute_pointer_writes`
-# answers for the release pointer, and it has to be answered the same way —
-# from the archive — because `DescribeStacks` reports WHEN the stack last
-# changed and never WHO changed it. A stack carries no writer any more than
-# the pointer document does.
-#
-# The machine allowlist needs no extension to cover the new role: it is
-# DERIVED from the stack's own `AWS::IAM::Role` resources
-# (:func:`machine_principals`), and the apply role is declared IN that
-# template, so it joins the allowlist the moment the stack is applied. No
-# role name is written into this public tree, here or anywhere else.
-
-#: The CloudFormation calls that can change a stack. Broad on purpose, for
-#: the same reason `_POINTER_WRITE_EVENTS` is: an attribution set narrower
-#: than the API surface fails in the direction that reads clean, and an apply
-#: performed by a call this set does not name is UNATTRIBUTABLE — handled by
-#: the caller as HUMAN — rather than silently absent. `CreateChangeSet` is
-#: included although it changes nothing by itself: it is mutating, it names
-#: the stack, and `count_operator_actions` already counts it as a human
-#: action, so excluding it here would make the two readings disagree about
-#: the same event.
-_STACK_APPLY_EVENTS = frozenset(
-    {"CreateStack", "UpdateStack", "ExecuteChangeSet", "CreateChangeSet", "DeleteStack"}
-)
-
-#: The service the calls above are recorded under.
-_CLOUDFORMATION_SOURCE = "cloudformation.amazonaws.com"
-
-#: How far apart the stack's own change instant and the CloudTrail
-#: `eventTime` for the call that caused it may sit and still be the same
-#: event. Wider than `POINTER_ATTRIBUTION_TOLERANCE` and for a measured
-#: reason: the stack instant `crucible.gate._stack_last_updated` reports is
-#: the newest RESOURCE settle time, which trails `ExecuteChangeSet` by the
-#: length of the apply — 2-4 minutes for this template, and
-#: `nous-ergon-ops`'s own stack detector calls an apply STUCK rather than in
-#: flight at ten. Fifteen minutes is past the longest apply the fleet treats
-#: as healthy; it is slack, not a tolerance being leaned on.
-STACK_APPLY_ATTRIBUTION_TOLERANCE = dt.timedelta(minutes=15)
-
-#: How many calendar days back the apply attribution will walk before giving
-#: up and answering UNATTRIBUTABLE. The pointer read needs no such bound —
-#: its floor is the stack apply, which is by construction recent. This read's
-#: floor is the stack's CREATION, which recedes without limit as machine
-#: applies accumulate, so an unbounded walk would read months of archive
-#: inside the board job's timeout (one production day measured 2026-09-23 at
-#: ~1,750 objects and 28.5 s wall unfiltered at `_ARCHIVE_WORKERS`
-#: concurrency, `alpha-engine-config-I11448`). Reaching the bound resolves
-#: to UNATTRIBUTABLE, which the caller reads as HUMAN — the strict direction,
-#: never "no human applied it".
-_STACK_ATTRIBUTION_MAX_DAYS = 45
-
-
-@dataclass(frozen=True)
-class StackApply:
-    """One archived call that changed the graded stack, and who issued it."""
-
-    at: dt.datetime
-    event_name: str
-    principal: str
-    principal_type: str
-    machine: bool
-
-
-@dataclass(frozen=True)
-class StackApplyAttribution:
-    """What the archive could say about who has applied the stack.
-
-    ``unattributable`` is a REASON string when the archive could not settle
-    the question and `None` when it could — the same contract
-    :class:`PointerAttribution` carries, and for the same reason: the caller
-    (`crucible.gate._human_stack_apply`) turns any reason at all into "treat
-    the apply as human", which restarts the autonomy window and keeps the
-    clause UNMET for longer. Over-counting human changes is the safe
-    direction for a clause asserting a count of zero.
-    """
-
-    applies: tuple[StackApply, ...]
-    latest_human: dt.datetime | None
-    unattributable: str | None
-    objects_read: int
-    records_scanned: int
-
-
-def _names_stack(record: dict[str, Any], stack_name: str) -> bool:
-    """Whether ``record``'s `requestParameters` name ``stack_name``.
-
-    Matched on the parameter rather than by substring — `_touches`'s
-    deliberately broad scan would match any record merely mentioning the
-    stack — and accepting both spellings, because `ExecuteChangeSet` names
-    the stack by ARN where `UpdateStack` names it bare. A matcher that
-    compared only the bare name would attribute nothing on the one call that
-    actually applies a template.
-    """
-    params = record.get("requestParameters")
-    if not isinstance(params, dict):
-        return False
-    named = str(params.get("stackName") or "")
-    return named == stack_name or f":stack/{stack_name}/" in named
-
-
-def attribute_stack_applies(
-    client: Any,
-    *,
-    bucket: str,
-    prefix: str,
-    stack_name: str,
-    since: dt.datetime,
-    until: dt.datetime,
-    cfn: Any | None = None,
-    cache: DayCache | None = None,
-    today: dt.date | None = None,
-) -> StackApplyAttribution:
-    """Who applied ``stack_name`` in ``(since, until]``, from the archive.
-
-    ``bucket``/``prefix`` locate the CloudTrail archive. ``since`` is the
-    floor the answer has to beat — the stack's CREATION, whose own apply was
-    the operator bootstrap and is human by construction. The walk goes
-    BACKWARD from ``until`` and stops at the first day carrying a human
-    apply: the latest human apply is on the newest day that has one, and
-    nothing older can change the answer.
-
-    A day the trail delivered nothing for is `unattributable`, not "nobody
-    applied the stack that day": a trail always delivers, so an empty day
-    means the trail does not cover it, and counting a gap as silence is the
-    §11 risk 8 failure with a different cause. So is running out of
-    :data:`_STACK_ATTRIBUTION_MAX_DAYS` without reaching ``since``.
-    """
-    if not bucket:
-        raise ArchiveMissingError(
-            "no CloudTrail archive bucket is configured, so no stack apply can be "
-            "attributed to a principal."
-        )
-
-    def _is_stack_apply(record: dict[str, Any]) -> bool:
-        if record.get("eventSource") != _CLOUDFORMATION_SOURCE:
-            return False
-        if record.get("eventName") not in _STACK_APPLY_EVENTS:
-            return False
-        return _names_stack(record, stack_name)
-
-    # `alpha-engine-config-I11448`: ``_is_stack_apply`` accepts a record only
-    # when ``eventSource == _CLOUDFORMATION_SOURCE`` — a JSON STRING (no other
-    # JSON value compares equal to a str) whose decoded text IS the needle.
-    # The constant is printable ASCII with no character JSON must escape, so
-    # the raw bytes carry it literally unless a ``\u`` escape is present.
-    # The stack name would be an equally sound needle (`_names_stack` requires
-    # it as a substring of `stackName`), but measured 2026-09-21 it matched
-    # 216 of ~1,664 objects against this one's 116, and one needle suffices.
-    needle = literal_needle(_CLOUDFORMATION_SOURCE)
-    # Names `_is_stack_apply` and the needle exactly (I11792). The machine
-    # allowlist is applied below, on every read, never cached.
-    scope = (
-        f"stack-applies/v1/source={_CLOUDFORMATION_SOURCE}"
-        f"/events={','.join(sorted(_STACK_APPLY_EVENTS))}/stack={stack_name}/needle={needle!r}"
-    )
-    principals: tuple[str, ...] | None = None
-    applies: list[StackApply] = []
-    objects_read = 0
-    records_scanned = 0
-    day = until.date()
-    floor_day = since.date()
-    scanned_days = 0
-    while day >= floor_day:
-        if scanned_days >= _STACK_ATTRIBUTION_MAX_DAYS:
-            return StackApplyAttribution(
-                applies=tuple(sorted(applies, key=lambda a: a.at)),
-                latest_human=None,
-                unattributable=(
-                    f"scanned {scanned_days} calendar day(s) back from "
-                    f"{until.date().isoformat()} without reaching the stack's creation "
-                    f"({floor_day.isoformat()}) or finding a human apply, which is this "
-                    "read's bound — so who last applied the stack by hand is unknown"
-                ),
-                objects_read=objects_read,
-                records_scanned=records_scanned,
-            )
-        read = iter_archive_records(
-            client,
-            bucket=bucket,
-            prefix=prefix,
-            start=day,
-            end=day,
-            keep=_is_stack_apply,
-            needle=needle,
-            cache=cache,
-            cache_scope=scope,
-            today=today,
-        )
-        objects_read += read.objects_read
-        records_scanned += read.records_scanned
-        scanned_days += 1
-        if read.uncovered_days:
-            return StackApplyAttribution(
-                applies=tuple(sorted(applies, key=lambda a: a.at)),
-                latest_human=None,
-                unattributable=(
-                    f"the CloudTrail archive s3://{bucket}/{prefix} delivered no objects "
-                    f"for {day.isoformat()}, so who applied the stack that day cannot be "
-                    "read. A trail always delivers, so an uncovered day is a gap, not "
-                    "silence"
-                ),
-                objects_read=objects_read,
-                records_scanned=records_scanned,
-            )
-        found_human = False
-        for raw_record in read.records:
-            record = CloudTrailRecord.model_validate(raw_record)
-            instant = _pointer_event_instant(record.eventTime)
-            if instant is None:
-                return StackApplyAttribution(
-                    applies=tuple(sorted(applies, key=lambda a: a.at)),
-                    latest_human=None,
-                    unattributable=(
-                        f"a stack apply carried an eventTime that will not parse "
-                        f"({record.eventTime!r}), so it cannot be placed relative to the "
-                        "window's floor"
-                    ),
-                    objects_read=objects_read,
-                    records_scanned=records_scanned,
-                )
-            if principals is None:
-                # Derived lazily and ONCE, exactly as the pointer read does: a
-                # span with no apply at all must not require a CloudFormation
-                # call to answer.
-                principals = machine_principals(cfn)
-            name, kind = _principal(record)
-            applied = StackApply(
-                at=instant,
-                event_name=record.eventName,
-                principal=name,
-                principal_type=kind,
-                machine=name in principals,
-            )
-            applies.append(applied)
-            if not applied.machine and applied.at > since:
-                found_human = True
-        if found_human:
-            break
-        day -= dt.timedelta(days=1)
-    ordered = tuple(sorted(applies, key=lambda a: a.at))
-    humans = [a.at for a in ordered if not a.machine and a.at > since]
-    if humans:
-        return StackApplyAttribution(ordered, max(humans), None, objects_read, records_scanned)
-    if not any(abs(a.at - until) <= STACK_APPLY_ATTRIBUTION_TOLERANCE for a in ordered):
-        return StackApplyAttribution(
-            applies=ordered,
-            latest_human=None,
-            unattributable=(
-                f"the stack's own change instant {until.isoformat()} matches no archived "
-                f"{'/'.join(sorted(_STACK_APPLY_EVENTS))} on stack {stack_name!r} within "
-                f"{STACK_APPLY_ATTRIBUTION_TOLERANCE}, so the principal behind the change "
-                f"that is actually there is unknown ({len(ordered)} stack apply call(s) "
-                "were archived over the scanned days)"
-            ),
-            objects_read=objects_read,
-            records_scanned=records_scanned,
-        )
-    return StackApplyAttribution(ordered, None, None, objects_read, records_scanned)

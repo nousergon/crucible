@@ -34,10 +34,11 @@ is.
 from __future__ import annotations
 
 import datetime as dt
+import io
+import json
 
 import pytest
 
-import crucible.autonomy as autonomy_module
 import crucible.gate as gate_module
 from crucible.gate import (
     CLAUSE_FUNCTION_PREFIX,
@@ -45,25 +46,29 @@ from crucible.gate import (
     ClauseMisconfiguredError,
     _contained,
 )
+from crucible.keys import INFRASTRUCTURE_ACCESS_KEY
 from crucible.store import LocalStore, S3Store
+from tests.support.infrastructure import ACCESS
 
 DAY = dt.date(2026, 8, 28)
 
 #: The release pointer's flip instant, long enough before `DAY` that the window
-#: guards clear and the STACK read is the thing under test. Without a readable
-#: pointer, `_last_system_change` refuses before it ever reaches the stack, and
-#: a test using a `LocalStore` here would pass for the wrong reason — measured:
-#: it did, until this fixture replaced it.
+#: guards clear and the archive read is the thing under test.
 POINTER_FLIPPED_AT = dt.datetime(2026, 8, 10, 9, 0, tzinfo=dt.UTC)
 
 
 class _HeadOnlyS3:
     """An S3 client answering `head_object` (the pointer's flip instant) and
-    nothing else. A real `S3Store` with a substituted client, so the key the
-    head is taken against is part of what is exercised."""
+    the published role list, and nothing else. A real `S3Store` with a
+    substituted client, so the key the head is taken against is part of what is exercised."""
 
     def head_object(self, **_: object) -> dict:
         return {"LastModified": POINTER_FLIPPED_AT}
+
+    def get_object(self, *, Key: str, **_: object) -> dict:  # noqa: N803 - boto3's shape
+        if not Key.endswith(INFRASTRUCTURE_ACCESS_KEY):
+            raise KeyError(Key)
+        return {"Body": io.BytesIO(json.dumps(ACCESS).encode())}
 
     def get_paginator(self, name: str) -> object:
         raise AssertionError(f"no listing is expected in these tests, got {name!r}")
@@ -177,7 +182,7 @@ class TestAClauseThatRaisesReadsUnmeasurable:
         assert _contained(_clause_a_name)(None) is expected
 
 
-class TestTheStackReadThatCausedThis:
+class TestNoRegionConfigured:
     """The instance, kept alongside the class. `alpha-engine-config-I10328`:
     the failure was at CLIENT CONSTRUCTION, outside the try block guarding the
     call — so a test that only made `describe_stacks` fail would have passed
@@ -185,7 +190,7 @@ class TestTheStackReadThatCausedThis:
 
     @staticmethod
     def _no_region(monkeypatch: pytest.MonkeyPatch) -> None:
-        """`_cfn_client` raising the way boto3 does with no region configured.
+        """`boto3.client` raising the way it does with no region configured.
 
         Substituted rather than reproduced by unsetting environment variables:
         a laptop, a CI runner and the box each carry a different region
@@ -193,19 +198,12 @@ class TestTheStackReadThatCausedThis:
         have configured" is testing the machine.
         """
 
-        def _raise() -> object:
+        def _raise(*_: object, **__: object) -> object:
             from botocore.exceptions import NoRegionError
 
             raise NoRegionError()
 
-        monkeypatch.setattr(autonomy_module, "_cfn_client", _raise)
-
-    def test_the_stack_read_reports_unreadable_rather_than_no_region(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._no_region(monkeypatch)
-        with pytest.raises(gate_module.LastChangeUnreadableError, match="NoRegionError"):
-            gate_module._stack_last_updated()
+        monkeypatch.setattr("boto3.client", _raise)
 
     def test_the_autonomy_clause_reads_unmeasurable_with_no_region(
         self, monkeypatch: pytest.MonkeyPatch
@@ -213,10 +211,8 @@ class TestTheStackReadThatCausedThis:
         """The clause a box actually renders. UNMEASURABLE, not a raise and not
         a window starting at zero.
 
-        The pointer is READABLE here on purpose: `_last_system_change` reads it
-        first and refuses on a `LocalStore` before the stack read is reached at
-        all, so a `LocalStore` version of this test passes whether the stack
-        read is guarded or not."""
+        The pointer and the role list are READABLE here on purpose: without
+        them the clause refuses before it reaches the client at all."""
         monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://a-test-archive/trail")
         self._no_region(monkeypatch)
         clause = gate_module._clause_zero_human_mutating_calls(
