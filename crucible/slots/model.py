@@ -67,11 +67,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 import numpy as np
 import yaml
@@ -116,8 +116,15 @@ from crucible.slots.inputs import (
 )
 from crucible.slots.vocab import refuse_unknown_keys
 
+if TYPE_CHECKING:
+    from crucible.runner import RunContext
+    from crucible.store import Store
+
 __all__ = [
+    "BASE_GAP_FILLED_METRIC",
+    "BASE_GAP_FILL_CADENCES",
     "CPCV_OOS_IC_METRIC",
+    "ChampionWarmingError",
     "DAILY_FEED_METRIC",
     "DAILY_SERVE_JOB",
     "DEAD_SLOT_METRIC",
@@ -4394,6 +4401,238 @@ def _per_arm_refusal(recipe: ModelRecipe, exc: Exception) -> InputRefusal:
     return InputRefusal(arm=recipe.name, unresolvable=unresolvable, reason=str(exc))
 
 
+#: How far back the weekly fills a stacked arm's base itself, in multiples of
+#: that base's own `refit_cadence_trading_days` (`alpha-engine-config-I16157`).
+#: Two cadences covers one missed weekly plus the week the daily serve then
+#: could not score; a longer gap is a warm-up or an outage and stays a
+#: refusal that names `experiment.backfill`.
+BASE_GAP_FILL_CADENCES = 2
+
+#: The metric row a filled base gap leaves on the producing run's manifest.
+BASE_GAP_FILLED_METRIC = "base_gap_filled"
+
+
+def _write_arm_session(
+    ctx: RunContext, spec: RegisteredModelArm, panel: FeaturePanel, *, trading_day: str
+) -> tuple[str, int]:
+    """Fit one arm on ``panel`` and write its session: returns its id and the
+    rows excluded.
+
+    :func:`train_arm`, :func:`predict_cross_section` (through
+    :func:`score_cross_section`), then two writes of the same numbers --
+
+    * :func:`produce_arm_predictions`, the `arm_predictions.v1` artifact a
+      stacked arm consumes and `crucible explain` walks;
+    * a :class:`~crucible.slots.grading.ShadowSelection` and
+      :class:`~crucible.slots.grading.ScoredCrossSection` through
+      `write_shadow` / `write_cross_section`, exactly as
+      `crucible.slots.cycle.run_produce` writes them for R.
+
+    One function for the weekly's arms and for a base session the weekly
+    fills (:func:`_fill_recent_base_gap`), so a filled session is the same
+    three artifacts `experiment.backfill` writes.
+    """
+    from crucible.slots.grading import (  # noqa: PLC0415 - avoids a cycle
+        ScoredCrossSection,
+        ShadowSelection,
+        write_cross_section,
+        write_shadow,
+    )
+
+    recipe = spec.recipe
+    excluded_rows = 0
+    fit = train_arm(recipe, panel, as_of=trading_day)
+    if fit.completeness is not None:
+        # §9.2 class 4 and class 5, both: the count with its reason, and
+        # the ratio with the ceiling it was measured against. An excluded
+        # ticker-row that reaches no manifest is a suppression collection
+        # with no file (`crucible/AGENTS.md` rule 4).
+        ctx.record_metric(fit.completeness.as_metric(slot=SLOT, phase="training"))
+        if fit.completeness.rows_excluded:
+            ctx.record_rejected(fit.completeness.detail, fit.completeness.rows_excluded)
+            excluded_rows += fit.completeness.rows_excluded
+    predicted, serving = score_cross_section(fit, panel, trading_day=trading_day)
+    ctx.record_metric(serving.as_metric(slot=SLOT, phase="serving"))
+    if serving.rows_excluded:
+        ctx.record_rejected(serving.detail, serving.rows_excluded)
+        excluded_rows += serving.rows_excluded
+    produce_arm_predictions(ctx, fit=fit, panel=panel, trading_day=trading_day)
+    ranked = sorted(predicted.items(), key=lambda item: (-item[1], item[0]))
+    shadow = ShadowSelection(
+        arm_id=fit.arm_id,
+        trading_day=trading_day,
+        selection=tuple(ticker for ticker, _ in ranked[: spec.top_n]),
+        population=tuple(sorted(predicted)),
+        # Provenance, not a lookup: the M slot resolves no `crucible.slots.
+        # rankers` callable, and naming one here would claim a ranking
+        # function this arm never ran. The estimator IS what ranked it.
+        ranker=f"model:{recipe.estimator.kind}",
+        params=dict(spec.params),
+        feature_version=panel.feature_version,
+    )
+    write_shadow(ctx.store, shadow)
+    ctx.record_output(
+        shadow_key(shadow.arm_id, shadow.trading_day),
+        json.dumps(shadow.to_dict(), indent=2, sort_keys=True).encode("utf-8"),
+        schema_version="shadow.v1",
+    )
+    cross_section = ScoredCrossSection(
+        arm_id=fit.arm_id,
+        trading_day=trading_day,
+        ranks=tuple(
+            (ticker, score, position) for position, (ticker, score) in enumerate(ranked, start=1)
+        ),
+    )
+    write_cross_section(ctx.store, cross_section)
+    ctx.record_output(
+        cross_section_key(cross_section.arm_id, cross_section.trading_day),
+        json.dumps(cross_section.to_dict(), indent=2, sort_keys=True).encode("utf-8"),
+        schema_version="cross_section.v2",
+    )
+    return fit.arm_id, excluded_rows
+
+
+def _recent_sessions(trading_day: str, count: int) -> list[str]:
+    """The ``count`` NYSE sessions before ``trading_day``, oldest first."""
+    from crucible.calendar import previous_trading_day  # noqa: PLC0415 - avoids a cycle
+
+    days: list[str] = []
+    day = dt.date.fromisoformat(trading_day)
+    while len(days) < count:
+        day = previous_trading_day(day)
+        days.append(day.isoformat())
+    return sorted(days)
+
+
+def _fill_recent_base_gap(
+    ctx: RunContext,
+    exc: Exception,
+    *,
+    trading_day: str,
+    recipes: Sequence[ModelRecipe],
+    specs: Mapping[str, RegisteredModelArm],
+    settings: object,
+) -> list[str]:
+    """Produce a stacked arm's missing base sessions, when the gap is short and recent.
+
+    `alpha-engine-config-I16157`. One missed weekly leaves the champion's
+    fit of record past its cadence, so every daily serve after it fails and
+    writes no base predictions; the next weekly then refused the stack as
+    warming on exactly those sessions, never refitted it, and the slot stayed
+    wedged with nothing scheduled to unwedge it.
+
+    The fill is the same fit `experiment.backfill` makes for each session --
+    :func:`design_panel` at the session, point-in-time, then
+    :func:`_write_arm_session` -- under the weekly's own manifest
+    (:func:`crucible.runner.rebind_trading_day`), so the sessions it writes
+    are byte-for-byte what the backfill would have written.
+
+    Bounded, and anything outside the bound returns ``[]`` so the caller
+    keeps the refusal, whose message names the backfill command:
+
+    * the refusal is a :class:`BasePredictionsUnavailableError` that names
+      its base and the missing sessions;
+    * the base is a registered arm;
+    * every missing session is one of the last
+      :data:`BASE_GAP_FILL_CADENCES` x the base's refit cadence before
+      ``trading_day``. A gap further back is a base still warming up or an
+      outage, and a person decides how to repair it.
+
+    A base session that itself refuses (its own base gap, an empty design)
+    stops the fill and is returned as nothing filled; the stack then refuses
+    with its original cause. A :class:`TrainingIntegrityError` is not caught:
+    it fails the slot, as it does on the weekly's own arms.
+    """
+    from crucible.runner import rebind_trading_day  # noqa: PLC0415 - avoids a cycle
+
+    if not isinstance(exc, BasePredictionsUnavailableError) or not exc.missing:
+        return []
+    spec = specs.get(exc.base_arm_id or "")
+    if spec is None:
+        return []
+    base = spec.recipe
+    window = set(
+        _recent_sessions(trading_day, BASE_GAP_FILL_CADENCES * base.refit_cadence_trading_days)
+    )
+    if not set(exc.missing) <= window:
+        return []
+    for session in exc.missing:
+        day_ctx = rebind_trading_day(ctx, dt.date.fromisoformat(session))
+        try:
+            panel = _stack_aware_panel(
+                day_ctx,
+                base,
+                source=FeatureLayerSource(store=ctx.store),
+                trading_day=session,
+                recipes=recipes,
+                specs=specs,
+                settings=settings,
+            )
+        except PER_ARM_REFUSALS:
+            return []
+        _write_arm_session(day_ctx, spec, panel, trading_day=session)
+    ctx.record_metric(
+        {
+            "name": BASE_GAP_FILLED_METRIC,
+            "module": f"crucible.slots.{SLOT}",
+            "metric_type": "repair",
+            "value": float(len(exc.missing)),
+            "unit": "sessions",
+            "n_floor": 1,
+            "status": "OK",
+            "status_reason": (
+                f"base arm {base.arm_id!r} had no predictions for {len(exc.missing)} "
+                f"recent session(s) ({exc.missing[0]}..{exc.missing[-1]}); produced them "
+                f"before fitting the arm that stacks on it for {trading_day}"
+            ),
+            "source_path": f"arm_predictions/{base.arm_id}/",
+            "last_updated_utc": _utc_now(),
+        }
+    )
+    return list(exc.missing)
+
+
+def _stack_aware_panel(
+    ctx: RunContext,
+    recipe: ModelRecipe,
+    *,
+    source: FeatureLayerSource,
+    trading_day: str,
+    recipes: Sequence[ModelRecipe],
+    specs: Mapping[str, RegisteredModelArm],
+    settings: object,
+) -> FeaturePanel:
+    """:func:`design_panel` over the recipe's whole training window, filling a
+    short recent base gap once (:func:`_fill_recent_base_gap`) before refusing.
+
+    The window is the declared one plus the label horizon whose final rows
+    `settled_training_days` purges: asking for fewer sessions than the
+    recipe's own `min_trading_days` would make `train_arm` refuse a window
+    the store could have supplied.
+    """
+
+    def build() -> FeaturePanel:
+        return design_panel(
+            recipe,
+            source=source,
+            trading_day=trading_day,
+            recipes=recipes,
+            store=ctx.store,
+            lookback_trading_days=_produce_lookback(recipe),
+            ctx=ctx,
+            strategy_dir=getattr(settings, "strategy_dir", None),
+        )
+
+    try:
+        return build()
+    except BasePredictionsUnavailableError as exc:
+        if not _fill_recent_base_gap(
+            ctx, exc, trading_day=trading_day, recipes=recipes, specs=specs, settings=settings
+        ):
+            raise
+    return build()
+
+
 def _produce_arms(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
     """Fit every selected M arm for one trading day and write its cross-section.
 
@@ -4439,12 +4678,6 @@ def _produce_arms(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
         write_register,
     )
     from crucible.slots.cycle import MissingArtifactError  # noqa: PLC0415 - avoids a cycle
-    from crucible.slots.grading import (  # noqa: PLC0415 - avoids a cycle
-        ScoredCrossSection,
-        ShadowSelection,
-        write_cross_section,
-        write_shadow,
-    )
 
     arm_name: str | None = kwargs.get("arm_name")
     feature_version: str | None = kwargs.get("feature_version")
@@ -4478,26 +4711,22 @@ def _produce_arms(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
     recipes = list(loaded.registered)
     produced: list[str] = []
     warming: list[InputRefusal] = []
+    warming_ids: dict[str, str] = {}
     excluded_rows = 0
+    # Every registered arm's spec, not the `--arm` filtered set: a gap fill
+    # produces a BASE the filtered run may not have selected.
+    specs_by_id = {s.recipe.arm_id: s for s in registration_specs(loaded)}
     for spec in _in_dependency_order(specs):
         recipe = spec.recipe
         try:
-            panel = design_panel(
+            panel = _stack_aware_panel(
+                ctx,
                 recipe,
                 source=source,
                 trading_day=trading_day,
                 recipes=recipes,
-                store=ctx.store,
-                # The whole declared training window, plus the label horizon
-                # whose final rows `settled_training_days` purges. Asking for
-                # fewer sessions than the recipe's own `min_trading_days` would
-                # make `train_arm` refuse a window the store could have
-                # supplied.
-                lookback_trading_days=(
-                    recipe.training_window.min_trading_days + recipe.label_horizon_trading_days
-                ),
-                ctx=ctx,
-                strategy_dir=getattr(settings, "strategy_dir", None),
+                specs=specs_by_id,
+                settings=settings,
             )
         except PER_ARM_REFUSALS as exc:
             # A DELIBERATE per-arm refusal, and the only swallow in this loop.
@@ -4531,57 +4760,11 @@ def _produce_arms(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
             # prediction, or a training window the layer cannot supply. Those
             # are `TrainingIntegrityError` and still fail the whole slot.
             warming.append(_per_arm_refusal(recipe, exc))
+            warming_ids[recipe.name] = recipe.arm_id
             continue
-        fit = train_arm(recipe, panel, as_of=trading_day)
-        if fit.completeness is not None:
-            # §9.2 class 4 and class 5, both: the count with its reason, and
-            # the ratio with the ceiling it was measured against. An excluded
-            # ticker-row that reaches no manifest is a suppression collection
-            # with no file (`crucible/AGENTS.md` rule 4).
-            ctx.record_metric(fit.completeness.as_metric(slot=SLOT, phase="training"))
-            if fit.completeness.rows_excluded:
-                ctx.record_rejected(fit.completeness.detail, fit.completeness.rows_excluded)
-                excluded_rows += fit.completeness.rows_excluded
-        predicted, serving = score_cross_section(fit, panel, trading_day=trading_day)
-        ctx.record_metric(serving.as_metric(slot=SLOT, phase="serving"))
-        if serving.rows_excluded:
-            ctx.record_rejected(serving.detail, serving.rows_excluded)
-            excluded_rows += serving.rows_excluded
-        produce_arm_predictions(ctx, fit=fit, panel=panel, trading_day=trading_day)
-        ranked = sorted(predicted.items(), key=lambda item: (-item[1], item[0]))
-        shadow = ShadowSelection(
-            arm_id=fit.arm_id,
-            trading_day=trading_day,
-            selection=tuple(ticker for ticker, _ in ranked[: spec.top_n]),
-            population=tuple(sorted(predicted)),
-            # Provenance, not a lookup: the M slot resolves no `crucible.slots.
-            # rankers` callable, and naming one here would claim a ranking
-            # function this arm never ran. The estimator IS what ranked it.
-            ranker=f"model:{recipe.estimator.kind}",
-            params=dict(spec.params),
-            feature_version=panel.feature_version,
-        )
-        write_shadow(ctx.store, shadow)
-        ctx.record_output(
-            shadow_key(shadow.arm_id, shadow.trading_day),
-            json.dumps(shadow.to_dict(), indent=2, sort_keys=True).encode("utf-8"),
-            schema_version="shadow.v1",
-        )
-        cross_section = ScoredCrossSection(
-            arm_id=fit.arm_id,
-            trading_day=trading_day,
-            ranks=tuple(
-                (ticker, score, position)
-                for position, (ticker, score) in enumerate(ranked, start=1)
-            ),
-        )
-        write_cross_section(ctx.store, cross_section)
-        ctx.record_output(
-            cross_section_key(cross_section.arm_id, cross_section.trading_day),
-            json.dumps(cross_section.to_dict(), indent=2, sort_keys=True).encode("utf-8"),
-            schema_version="cross_section.v2",
-        )
-        produced.append(fit.arm_id)
+        arm_id, excluded = _write_arm_session(ctx, spec, panel, trading_day=trading_day)
+        excluded_rows += excluded
+        produced.append(arm_id)
 
     for refusal in warming:
         ctx.record_metric(
@@ -4619,12 +4802,80 @@ def _produce_arms(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
         "trading_day": trading_day,
         "arms": produced,
         "refused": [{"arm": r.arm, "unresolvable": list(r.unresolvable)} for r in loaded.refused],
+        # The arms refused as warming THIS cycle, with their ids, so the
+        # serving half can tell a champion that produced nothing because its
+        # base has a gap from one that was never selected
+        # (`alpha-engine-config-I16157`).
+        "warming": [
+            WarmingArm(
+                arm=r.arm,
+                arm_id=warming_ids[r.arm],
+                unresolvable=list(r.unresolvable),
+                reason=r.reason,
+            )
+            for r in warming
+        ],
         "feature_version": str(source.version),
         # The count, not the record: the per-column detail is on the manifest
         # metric, and a payload that restated it would be a second copy free
         # to disagree with the first.
         "training_rows_excluded": excluded_rows,
     }
+
+
+class ChampionWarmingError(SlotUnservableError):
+    """The champion was refused as warming this cycle, so the slot has no feed.
+
+    `alpha-engine-config-I16157`. Raised by :func:`produce` before the feed
+    is published, so the failed manifest and its page name the champion's
+    own cause -- a base with no predictions for the named sessions, and the
+    command that fills them -- rather than the feed's "wrote no prediction
+    cross-section", which says only that something upstream did not run.
+    """
+
+    def __init__(self, refusal: InputRefusal, *, arm_id: str, trading_day: str) -> None:
+        super().__init__((refusal,))
+        self.args = (
+            f"slot {SLOT!r}: the champion {arm_id!r} was refused as warming for "
+            f"{trading_day}, so no feed can be published: {refusal.reason}",
+        )
+
+
+class WarmingArm(TypedDict):
+    """One arm `experiment.run --slot m` refused as warming, as its result reports it."""
+
+    arm: str
+    arm_id: str
+    unresolvable: list[str]
+    reason: str
+
+
+def _refuse_a_warming_champion(
+    store: Store, warming: Sequence[WarmingArm], *, trading_day: str
+) -> None:
+    """Raise :class:`ChampionWarmingError` when the champion is among the ``warming`` arms.
+
+    An absent or unreadable pointer is left to `publish_predictions_feed`,
+    which owns that refusal; this reads the pointer only to name the cause.
+    """
+    from crucible.champion import read_champion  # noqa: PLC0415 - avoids a cycle
+
+    if not warming:
+        return
+    try:
+        pointer = read_champion(store, SLOT)
+    except Exception:  # noqa: BLE001 - the feed publish raises this refusal itself
+        return
+    entry = next((w for w in warming if w["arm_id"] == pointer.arm_id), None)
+    if entry is None:
+        return
+    raise ChampionWarmingError(
+        InputRefusal(
+            arm=entry["arm"], unresolvable=tuple(entry["unresolvable"]), reason=entry["reason"]
+        ),
+        arm_id=pointer.arm_id,
+        trading_day=trading_day,
+    )
 
 
 def produce(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
@@ -4650,6 +4901,7 @@ def produce(ctx: Any, *, settings: Any, **kwargs: Any) -> dict[str, Any]:
     from crucible.serving import publish_predictions_feed  # noqa: PLC0415 - avoids a cycle
 
     result = _produce_arms(ctx, settings=settings, **kwargs)
+    _refuse_a_warming_champion(ctx.store, result["warming"], trading_day=result["trading_day"])
     # `None` when the slot has no champion, which is a true statement and
     # deliberately a different one from a key that was written.
     result["champion_feed"] = publish_predictions_feed(
