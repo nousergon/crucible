@@ -4,7 +4,7 @@ The zip cannot carry their owners, so they are repeated here once, and
 `tests/test_dispatcher_contract.py` fails when a copy differs from its owner.
 """
 
-#: `crucible.config.DEFAULT_STACK_NAME`: the `system` tag, and the start of every name and page.
+#: `crucible.tags.TAG_VALUE`: the `system` tag, and the start of every name and page.
 SYSTEM = "crucible-v2"
 
 #: The crucible store's folder in its bucket.
