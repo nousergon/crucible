@@ -229,7 +229,20 @@ class BasePredictionsUnavailableError(ArmPredictionsContractError):
     message carries the count and the command, because a stacked arm on a
     504-session window needs 504 base-arm artifacts and "KeyError" repeated
     once per missing day is not an operator instruction.
+
+    It carries the base arm and the missing sessions as values
+    (`alpha-engine-config-I16157`), because the weekly fills a short recent
+    gap itself (`crucible.slots.model._fill_recent_base_gap`) and must read
+    which sessions from the refusal rather than parse them back out of its
+    message.
     """
+
+    def __init__(
+        self, message: str, *, base_arm_id: str | None = None, missing: Sequence[str] = ()
+    ) -> None:
+        super().__init__(message)
+        self.base_arm_id = base_arm_id
+        self.missing: tuple[str, ...] = tuple(missing)
 
 
 class BaseCoverageBelowFloorError(ArmPredictionsContractError):
@@ -1286,7 +1299,9 @@ def _assert_base_predictions_present(
         "A per-session loop over `experiment.run` is NOT the instruction any "
         "more: the weekly arc adds one base session per week, so a stacked "
         "arm's training window is unreachable from the schedule alone and "
-        "reachable from one dispatch of the range."
+        "reachable from one dispatch of the range.",
+        base_arm_id=arm_id,
+        missing=missing,
     )
 
 
