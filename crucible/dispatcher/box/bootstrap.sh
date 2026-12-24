@@ -164,17 +164,13 @@ python3.12 -m venv /opt/crucible
 /opt/crucible/bin/pip install --quiet --no-index --find-links /tmp/crucible-wheelhouse --require-hashes -r /tmp/crucible-wheelhouse/requirements.lock.txt -r /tmp/crucible-wheelhouse.requirements.txt
 /opt/crucible/bin/pip check
 @@{trader_wheel}
-# LLM calls refuse to run without the secret scan: its binary, checked by hash, and its rule files,
-# copied unchanged because one extends the other by relative path.
+# LLM calls refuse to run without the secret scan: its binary, checked by hash. krepis ships its rules.
 GLURL=https://github.com/gitleaks/gitleaks/releases/download/v@@{gitleaks_version}/gitleaks_@@{gitleaks_version}_linux_x64.tar.gz
 curl -fsSL "$GLURL" -o /tmp/gitleaks.tar.gz
 echo "@@{gitleaks_sha256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
 tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
 install -o root -g root -m 755 /tmp/gitleaks /usr/local/bin/gitleaks
 mkdir -p /opt/llm-routing
-aws s3 cp s3://@@{store_bucket}/crucible/llm-routing/gitleaks-egress.toml /opt/llm-routing/gitleaks-egress.toml
-aws s3 cp s3://@@{store_bucket}/crucible/llm-routing/gitleaks-custom.toml /opt/llm-routing/gitleaks-custom.toml
-export KREPIS_GITLEAKS_DIR=/opt/llm-routing
 aws s3 cp @@{model_registry_uri} /opt/llm-routing/LLM_MODEL_REGISTRY.yaml
 export LLM_MODEL_REGISTRY_PATH=/opt/llm-routing/LLM_MODEL_REGISTRY.yaml
 # Both or neither: the cost sink refuses half a configuration.
