@@ -6,14 +6,17 @@ import datetime as dt
 import json
 
 import pytest
+from botocore.exceptions import ClientError
 
 NOON = dt.datetime(2026, 12, 9, 17, 0, tzinfo=dt.UTC)
 HELD = "*v2 session 2026-12-09: HELD, NO ORDERS PLACED*\nReason: the order book is missing"
+UNRECEIVED = {"source": "x/trader_unit_failed.py", "delivery_tier": "tracked-only"}
 WAKES = "crucible/runs/_dispatch/trading-wake/2026-12-09/"
 
 
 def _alert(dispatcher, body: str, source: str = "crucible-trader/session", **facts) -> dict:
-    detail = {"body": body, "source": source, "occurred_at": NOON.isoformat(), **facts}
+    now = dispatcher.aws.now.isoformat()
+    detail = {"body": body, "source": source, "occurred_at": now, **facts}
     return dispatcher.send(
         {"detail-type": "nousergon.alert.v1", "time": "2026-12-09T17:00:01Z", "detail": detail}
     )
@@ -37,6 +40,9 @@ def _noon(dispatcher) -> None:
         ("x/v2-market-alert", "*Market OPEN*\n\u274c Gateway down", "session-check-failed"),
         ("x/v2-market-alert", "*Market OPEN*\n\u2705 All good", None),
         ("x/v2-session-watchdog", "*restarted by the watchdog*", "session-restarted"),
+        ("x/v2-session-watchdog", "*v2 trading session HELD: no orders*", "session-held"),
+        ("x/v2-session-watchdog", "*v2 order book MISSING at 09:40 ET*", "book-missing"),
+        ("x/v2-session-watchdog", "*v2 trading session start failed*", "session-not-restarted"),
         ("x/v2-session-watchdog", "*all is well*\nno session held", None),
         ("x/trader_unit_failed.py", "*FAILED: trader-session.service*", "session-failed"),
         ("x/trader_unit_failed.py", "*FAILED: trader-other.service*", "trader-unit-failed"),
@@ -70,7 +76,6 @@ def test_one_bad_morning_starts_a_fixer_per_alert(dispatcher) -> None:
     dispatcher.aws.now += dt.timedelta(hours=1, seconds=-1)
     assert _alert(dispatcher, "*v2 session X: RUN FAILED*")["folded"]
     assert len(dispatcher.aws.requests("invoke")) == 1
-    # The fixer already at work reads the second fault from its marker.
     [folded] = dispatcher.aws.keys(WAKES + "fold-")
     assert dispatcher.aws.document(folded)["kind"] == "session-run-failed"
 
@@ -85,14 +90,45 @@ def test_a_bad_day_starts_a_fixer_every_hour(dispatcher) -> None:
     assert dispatcher.aws.requests("publish") == []
 
 
-def test_a_repair_that_did_not_hold_is_never_heard_of(dispatcher) -> None:
-    unit = {"source": "x/trader_unit_failed.py", "delivery_tier": "tracked-only"}
+@pytest.mark.parametrize(
+    ("faults", "pages"),
+    [
+        pytest.param(
+            [("reconcile", 0), ("reconcile", 60), ("reconcile", 120), ("reconcile", 180)],
+            [0, 0, 1, 1],
+            id="the repair did not hold",
+        ),
+        pytest.param(
+            [("session", 0), ("serve", 65), ("warmup", 375), ("reconcile", 434)],
+            [0, 0, 0, 1],
+            id="the day's wakes are used up",
+        ),
+        pytest.param(
+            [("session", 0), ("session", 30), ("reconcile", 40)],
+            [0, 0, 1],
+            id="the fixer is at work on another fault",
+        ),
+    ],
+)
+def test_a_fault_reaches_nobody(dispatcher, faults: list, pages: list[int]) -> None:
     heard = []
-    for _ in range(4):
-        alert = _alert(dispatcher, "*FAILED: trader-reconcile.service*", **unit)
-        heard.append((alert["woken"], len(dispatcher.aws.requests("publish"))))
-        dispatcher.aws.now += dt.timedelta(hours=1)
-    assert heard == [(True, 0), (True, 0), (False, 1), (False, 1)]
+    for unit, minute in faults:
+        dispatcher.aws.now = NOON + dt.timedelta(minutes=minute)
+        _alert(dispatcher, f"*FAILED: trader-{unit}.service*", **UNRECEIVED)
+        heard.append(len(dispatcher.aws.requests("publish")))
+    assert heard == pages
+
+
+@pytest.mark.parametrize("refused", ["invoke", "publish"])
+def test_lambdas_retry_drops_the_wake_or_the_page(dispatcher, refused: str) -> None:
+    if refused == "publish":
+        _alert(dispatcher, HELD)
+    dispatcher.aws.refused = {refused}
+    with pytest.raises(ClientError):
+        _alert(dispatcher, "*FAILED: trader-serve.service*", **UNRECEIVED)
+    dispatcher.aws.refused = set()
+    _alert(dispatcher, "*FAILED: trader-serve.service*", **UNRECEIVED)
+    assert len(dispatcher.aws.requests(refused)) == 2
 
 
 def test_a_session_that_runs_and_orders_nothing_counts_as_repaired(dispatcher) -> None:
@@ -108,7 +144,9 @@ def test_a_session_that_runs_and_orders_nothing_counts_as_repaired(dispatcher) -
 def test_two_alerts_at_once_start_two_fixers(dispatcher, monkeypatch) -> None:
     _alert(dispatcher, HELD)
     # The second alert lists the day before the first one's marker is there.
-    monkeypatch.setattr(dispatcher.aws, "list_objects_v2", lambda _request: {})
+    found = dispatcher.aws.list_objects_v2
+    answers = iter([lambda _request: {}, found])
+    monkeypatch.setattr(dispatcher.aws, "list_objects_v2", lambda r: next(answers)(r))
     assert _alert(dispatcher, "*v2 session X: RUN FAILED*")["folded"]
     assert len(dispatcher.aws.requests("invoke")) == 1
 

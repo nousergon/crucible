@@ -23,6 +23,10 @@ SESSION_FAULTS = {
 WATCHDOG_FAULTS = {
     "restarted by the watchdog": "session-restarted",
     "session held": "session-held",
+    "session HELD": "session-held",
+    "order book MISSING": "book-missing",
+    # A start or a restart that systemd refused.
+    "start failed": "session-not-restarted",
     "out of restarts": "session-down",
     "not restarted": "session-not-restarted",
 }
@@ -67,8 +71,7 @@ def wake_for_trading_fault(context: Context, alert: Alert, sent_at: str) -> dict
     """Wake the fixer for a fault, or add the fault to the wake already at work.
 
     A fault that is back after the wait, with no word that it was over, wakes the fixer once more.
-    After that, or when the day's wakes are used up, a person is told. Each fault leaves a marker,
-    woken or not: the fixer reads there what the day brought.
+    A fault that the fixer is not at work on pages a person, unless its alert already reached one.
     """
     fault, ended = trading_fault(alert), _ended_faults(alert)
     if (fault is None and ended is None) or not context.settings.sf_watch_router_function:
@@ -99,19 +102,35 @@ def wake_for_trading_fault(context: Context, alert: Alert, sent_at: str) -> dict
         "head": body[:600],
     }
     earlier = context.listed(folder)
-    wakes = [item for item in earlier if item["Key"].startswith(folder + WAKE)]
-    waited = all(now - item["LastModified"] >= FOLD_WINDOW for item in wakes)
-    spent = len(wakes) >= WAKE_LIMIT or _wakes_for(context, fault, folder, earlier) >= FAULT_LIMIT
-    claim = f"{folder}{WAKE}{len(wakes) + 1}.json"
-    # The claim takes the turn: of alerts that arrive together, one wakes the fixer.
-    if spent or not waited or not context.created_document(claim, marker):
-        name = fault.replace(":", "-")
-        context.write_document(f"{folder}fold-{now:%H%M%S}-{name}.json", marker)
-        print(f"trading fault {fault} on {day}: folded ({len(wakes)} wake(s) today)")
-        unheard = spent and waited and not _reached_a_person(alert)
-        if unheard and context.created_document(f"{folder}page-{name}.json", marker):
-            _page(context, fault, day, body)
-        return {"woken": False, "kind": fault, "folded": True}
+    claims = [item for item in earlier if item["Key"].startswith(folder + WAKE)]
+    claim = f"{folder}{WAKE}{len(claims) + 1}.json"
+    for item in claims:
+        taken = context.read_document(item["Key"])
+        if taken["dispatch_id"] == dispatch_id:
+            if taken["woke"]:
+                print(f"trading fault {fault} on {day}: this alert woke sf-watch before")
+                return {"woken": False, "kind": fault, "folded": True}
+            # Lambda's retry of a wake that failed after its claim: finish it.
+            claim = item["Key"]
+            break
+    else:
+        own = _wakes_for(context, fault, folder, earlier)
+        spent = len(claims) >= WAKE_LIMIT or len(own) >= FAULT_LIMIT
+        if spent or any(now - item["LastModified"] < FOLD_WINDOW for item in claims):
+            name = fault.replace(":", "-")
+            # A record of the day for a person. No program reads it.
+            context.write_document(f"{folder}fold-{now:%H%M%S}-{name}.json", marker)
+            print(f"trading fault {fault} on {day}: folded ({len(claims)} wake(s) today)")
+            at_work = not spent and any(now - woken < FOLD_WINDOW for woken in own)
+            page = f"{folder}page-{name}.json"
+            if not (at_work or _reached_a_person(alert) or page in (i["Key"] for i in earlier)):
+                _page(context, fault, day, body)
+                # After the page: Lambda's retry of one that failed must send it.
+                context.write_document(page, marker)
+            return {"woken": False, "kind": fault, "folded": True}
+        if not context.created_document(claim, marker):
+            # Of alerts that arrive together one takes the turn. The others look again.
+            return wake_for_trading_fault(context, alert, sent_at)
     wake_fixer(
         context,
         "trading",
@@ -121,23 +140,23 @@ def wake_for_trading_fault(context: Context, alert: Alert, sent_at: str) -> dict
         cause=f"{fault}: {_first_line(body)[:300]}",
         detail=body[:MAX_DETAIL],
     )
-    # After the wake: one that failed must not count as a repair that did not hold.
     context.write_document(claim, marker | {"woke": True})
     print(f"trading fault {fault} on {day}: sf-watch woken ({dispatch_id})")
     return {"woken": True, "kind": fault, "day": day, "dispatch_id": dispatch_id}
 
 
-def _wakes_for(context: Context, fault: str, folder: str, earlier: list[ListedObject]) -> int:
-    """How often the fixer was woken for this fault today since the fault was last over."""
-    wakes = 0
+def _wakes_for(
+    context: Context, fault: str, folder: str, earlier: list[ListedObject]
+) -> list[dt.datetime]:
+    """When the fixer was woken for this fault today since the fault was last over."""
+    wakes: list[dt.datetime] = []
     for item in sorted(earlier, key=lambda item: item["LastModified"]):
         name = item["Key"].removeprefix(folder)
-        if name.startswith(WAKE):
-            marker = context.read_document(item["Key"])
-            wakes += marker["kind"] == fault and marker["woke"] is True
+        if name.startswith(WAKE) and context.read_document(item["Key"])["kind"] == fault:
+            wakes.append(item["LastModified"])
         elif name.startswith(CLEAR):
             ended = str(context.read_document(item["Key"])["ended"])
-            wakes = 0 if re.match(ended, fault) else wakes
+            wakes = [] if re.match(ended, fault) else wakes
     return wakes
 
 
@@ -151,7 +170,7 @@ def _page(context: Context, fault: str, day: str, body: str) -> None:
     context.topics.publish(
         TopicArn=context.settings.pages_topic_arn,
         Subject=f"{SYSTEM} trading fault {fault} needs a person",
-        Message=f"{fault} on {day}: the fixer is not woken for it again today.\n\n{body}",
+        Message=f"{fault} on {day}: the fixer was not woken for this alert.\n\n{body}",
     )
     print(f"trading fault {fault} on {day}: paged")
 
