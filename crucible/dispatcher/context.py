@@ -90,10 +90,14 @@ def _client(service: str) -> object:
 
 
 class Context:
-    """The settings, and each AWS client made on first use."""
+    """The settings, the invocation's id, and each AWS client made on first use.
 
-    def __init__(self, settings: Settings) -> None:
+    Lambda gives the retries of a failed invocation the same `request_id`.
+    """
+
+    def __init__(self, settings: Settings, request_id: str) -> None:
         self.settings = settings
+        self.request_id = request_id
 
     @cached_property
     def ec2(self) -> Ec2Client:
@@ -145,5 +149,5 @@ class Context:
         return found.get("Contents", [])
 
 
-def current_context() -> Context:
-    return Context(Settings.from_environment(os.environ))
+def current_context(request_id: str) -> Context:
+    return Context(Settings.from_environment(os.environ), request_id)
