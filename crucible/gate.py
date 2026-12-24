@@ -285,7 +285,6 @@ __all__ = [
     "closing_reading_refusals",
     "closing_reading_schema",
     "gate_state_for",
-    "parse_closing_comment",
     "phase_for_gate",
     "render_closing_comment",
     "validate_closing_reading_document",
@@ -11960,11 +11959,6 @@ CLOSING_READING_SCHEMA_VERSION = "phase_closing_reading.v1"
 #: and editing, and it is one token a `re` can find without parsing Markdown.
 CLOSING_READING_FENCE = "crucible-gate-reading"
 
-_CLOSING_READING_BLOCK = re.compile(
-    r"```" + CLOSING_READING_FENCE + r"\s*\n(?P<body>.*?)\n?```",
-    re.DOTALL,
-)
-
 #: Minimum length of the `commit` field, in lowercase hex characters. Twelve,
 #: matching `crucible.release`'s `+g<sha12>` local version segment, so a block
 #: rendered on a box that only knows its wheel's version can still carry real
@@ -12155,36 +12149,6 @@ def render_closing_comment(document: dict[str, Any]) -> str:
         "```",
     ]
     return "\n".join(lines)
-
-
-def parse_closing_comment(text: str) -> dict[str, Any] | None:
-    """The closing reading inside ``text``, or ``None`` when there is none.
-
-    ``None`` means "this comment carries no block" — a real answer, and the
-    one the sweep turns into a refusal. A block that IS present and cannot be
-    parsed raises: a malformed reading is not an absent one, and swallowing
-    the difference would let a corrupted paste read as "no reading here yet".
-
-    The LAST block wins when a comment carries several. A comment edited to
-    correct a reading appends; the correction is the later block.
-    """
-    matches = list(_CLOSING_READING_BLOCK.finditer(text or ""))
-    if not matches:
-        return None
-    body = matches[-1].group("body")
-    try:
-        document = json.loads(body)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"a `{CLOSING_READING_FENCE}` block is present but is not valid JSON: {exc}. "
-            "A malformed reading is not an absent one."
-        ) from exc
-    if not isinstance(document, dict):
-        raise ValueError(
-            f"a `{CLOSING_READING_FENCE}` block is present but is not a JSON object "
-            f"(got {type(document).__name__})."
-        )
-    return document
 
 
 def closing_reading_refusals(document: dict[str, Any] | None, *, phase_id: str) -> list[str]:

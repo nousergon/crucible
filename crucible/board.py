@@ -1595,10 +1595,10 @@ def _closing_rows(
     `alpha-engine-config-I9757` exactly, and it renders `UNMET` here on every
     daily board until somebody either files the record or reopens the issue.
 
-    An unreadable tracker is `UNMEASURABLE`, never green and never quietly
-    `PLANNED`: until the credential is granted this row's detail carries the
-    operator command that grants it, which is the detector standing behind
-    that grant (`pull-request-policy` §4.2 form 3).
+    A record that justifies the exit is the proof on its own, so it reads
+    `MET` even when the tracker cannot be read. Without one, an unreadable
+    tracker is `UNMEASURABLE`, never green and never quietly `PLANNED`, and
+    this row's detail says why it could not be read.
     """
     from crucible.gate import (  # noqa: PLC0415 - avoids a module import cycle
         PHASES,
@@ -1638,8 +1638,8 @@ def _closing_row(
     means_when_red = (
         f"{phase.tracker} and `{key}` disagree about whether phase {phase.number} has "
         f"exited. The gate is the instrument; the issue state is a human's claim about "
-        f"it. Reconcile by filing the record (`crucible gate --gate {phase.id} "
-        f"--run-mode live --store <uri>`, which posts the reading to the issue) or by "
+        f"it. Reconcile by filing the record (`crucible gate.close --run-mode live "
+        f"--store <uri>`, which files it only on a MET reading) or by "
         f"reopening {phase.tracker}. Never by editing this row. Tracker: "
         f"{phase.tracker_url}."
     )
@@ -1659,11 +1659,10 @@ def _closing_row(
 
     if record.problem is not None:
         return row("UNMEASURABLE", f"the closing record could not be read: {record.problem}")
-    if issue.problem is not None:
-        # The tracker half is unreadable, so this row CANNOT be graded — even
-        # when the record is present, because "filed and the issue is closed"
-        # and "filed and the issue is still open" are different rows and this
-        # render cannot tell them apart. UNMEASURABLE, with the remedy.
+    document = record.document or {}
+    problems = [] if record.absent else refusals(document, phase_id=phase.id)
+    if issue.problem is not None and (record.absent or problems):
+        # Nothing in the store proves the exit and the issue cannot be asked.
         return row("UNMEASURABLE", f"the tracker could not be read: {issue.problem}")
     if record.absent:
         if issue.closed:
@@ -1679,25 +1678,26 @@ def _closing_row(
             "expected state of a phase that has not exited; the record is written by the "
             "first live `crucible gate` reading that reads MET.",
         )
-    document = record.document or {}
-    problems = refusals(document, phase_id=phase.id)
     if problems:
         return row(
             "UNMET",
             f"the closing record at {key} does not justify an exit: {'; '.join(problems)}",
         )
-    if issue.closed:
-        return row(
-            "MET",
-            f"{phase.tracker} is closed and {key} records the reading that justified it: "
-            f"{document.get('clauses_met')}/{document.get('clauses_total')} clauses met on "
-            f"trading day {document.get('trading_day')}, at commit {document.get('commit')}.",
+    if issue.problem is not None:
+        tracker = f"The tracker could not be read, which does not change this: {issue.problem}"
+    elif issue.closed:
+        tracker = f"{phase.tracker} is closed."
+    else:
+        tracker = (
+            f"{phase.tracker} is still open. Closing a phase issue is Brian's authority "
+            "and no machine does it."
         )
     return row(
         "MET",
-        f"{key} records a MET reading on trading day {document.get('trading_day')} and it "
-        f"has been posted to {phase.tracker}, which is still open. Closing a phase issue "
-        "is Brian's authority and no machine does it.",
+        f"{key} records the reading that justifies the exit: "
+        f"{document.get('clauses_met')}/{document.get('clauses_total')} clauses met on "
+        f"trading day {document.get('trading_day')}, at commit {document.get('commit')}. "
+        f"{tracker}",
     )
 
 

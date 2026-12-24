@@ -8,8 +8,8 @@ twice, so what is tested here is the machinery that replaces it:
 
 * `crucible.keys.closing_record_key` — one key per phase, never day-keyed;
 * `crucible.track_f.file_closing_record` — written once, from a MET reading on
-  a LIVE run, by compare-and-swap against an absent key, and only after the
-  same reading has been posted to the tracker;
+  a LIVE run, by compare-and-swap against an absent key, whatever state the
+  tracker is in;
 * `crucible.gate.tracker_adapter` — the one adapter (`nousergon_lib.gates.tracker`
   configured with crucible's credential, `alpha-engine-config-I10953`), which may
   comment, create, and rewrite a body, and may never close;
@@ -51,7 +51,7 @@ from crucible.gate import (
 from crucible.keys import closing_record_key, gate_key
 from crucible.runner import RunContext, run_job
 from crucible.store import ETAG_ABSENT, LocalStore, PointerConflictError
-from crucible.track_f import closing_record_line, file_closing_record, post_closing_comment
+from crucible.track_f import closing_record_line, file_closing_record
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 DAY = dt.date(2026, 8, 28)
@@ -96,10 +96,6 @@ class _Opener:
 
 def _issue(state: str) -> bytes:
     return json.dumps({"state": state}).encode()
-
-
-def _comment(body: str) -> dict[str, str]:
-    return {"body": body}
 
 
 def _granted(monkeypatch) -> None:
@@ -300,46 +296,6 @@ class TestTheTrackerReadNeverRaises:
         )
 
 
-class TestTheCommentListingIsStrict:
-    def test_it_pages_until_a_short_page(self, monkeypatch) -> None:
-        _granted(monkeypatch)
-        full = json.dumps([_comment(f"c{i}") for i in range(100)]).encode()
-        opener = _Opener((200, full), (200, json.dumps([_comment("last")]).encode()))
-        bodies = tracker_adapter(TRACKER_REPO, opener=opener).comment_bodies(9757)
-        assert len(bodies) == 101
-        assert bodies[-1] == "last"
-        assert "page=2" in opener.seen[1].full_url
-
-    def test_it_refuses_rather_than_truncating_a_listing_it_cannot_finish(
-        self, monkeypatch
-    ) -> None:
-        _granted(monkeypatch)
-        full = json.dumps([_comment("c") for _ in range(100)]).encode()
-        opener = _Opener(*[(200, full)] * 10)
-        with pytest.raises(TrackerError, match="more than 1000 comments"):
-            tracker_adapter(TRACKER_REPO, opener=opener).comment_bodies(9757)
-
-    @pytest.mark.parametrize(
-        "response,fragment",
-        [
-            ((403, b"denied"), "GitHub answered 403"),
-            ((200, b"{"), "did not answer with JSON"),
-            ((200, b'{"not": "a list"}'), "not a list"),
-        ],
-    )
-    def test_every_fault_raises_because_a_short_listing_would_post_a_duplicate(
-        self, monkeypatch, response, fragment
-    ) -> None:
-        _granted(monkeypatch)
-        with pytest.raises(TrackerError, match=fragment):
-            tracker_adapter(TRACKER_REPO, opener=_Opener(response)).comment_bodies(9757)
-
-    def test_a_missing_credential_raises_on_the_write_path(self, monkeypatch) -> None:
-        _revoked(monkeypatch)
-        with pytest.raises(TrackerError, match="CRUCIBLE_TRACKER_APP_SSM_PREFIX"):
-            tracker_adapter(TRACKER_REPO).comment_bodies(9757)
-
-
 class TestThePostRefusesRatherThanRecordingNothing:
     @pytest.mark.parametrize(
         "responses,fragment",
@@ -376,47 +332,12 @@ class TestThePostRefusesRatherThanRecordingNothing:
             tracker_adapter(TRACKER_REPO, opener=boom).post_comment(1, "b")
 
 
-class TestPostingIsIdempotentAtTheTracker:
-    def test_a_reading_already_on_the_issue_is_not_posted_twice(self, monkeypatch) -> None:
-        """The half that makes the pair of writes safe in either order: the
-        store record can be lost, a race can be lost, the job can be re-run by
-        hand, and the issue still ends up with exactly one closing reading."""
-        _granted(monkeypatch)
-        phase = next(p for p in PHASES if p.id == "phase1")
-        document = closing_reading(_reading(met=True), store_uri=STORE_URI, commit=COMMIT)
-        from crucible.gate import render_closing_comment
-
-        body = render_closing_comment(document)
-        opener = _Opener((200, json.dumps([_comment(body)]).encode()))
-        monkeypatch.setattr(tracker_module, "_default_opener", opener)
-        assert post_closing_comment(phase, body) == phase.tracker_url
-        # ONE request: the listing. No POST was constructed at all.
-        assert [r.get_method() for r in opener.seen] == ["GET"]
-
-    def test_a_block_for_a_DIFFERENT_phase_does_not_count_as_this_phase_posted(
-        self, monkeypatch
-    ) -> None:
-        _granted(monkeypatch)
-        phase = next(p for p in PHASES if p.id == "phase1")
-        other = closing_reading(
-            _reading(met=True, gate="phase0"), store_uri=STORE_URI, commit=COMMIT
-        )
-        from crucible.gate import render_closing_comment
-
-        opener = _Opener(
-            (200, json.dumps([_comment(render_closing_comment(other))]).encode()),
-            (201, json.dumps({"html_url": "https://x/2"}).encode()),
-        )
-        monkeypatch.setattr(tracker_module, "_default_opener", opener)
-        assert post_closing_comment(phase, "body") == "https://x/2"
-        assert len(opener.seen) == 2
-
-
 # ── Filing the record ─────────────────────────────────────────────────────
 
 
-def _file(store, reading, monkeypatch, *, responses=((200, b"[]"), (201, b'{"html_url": "u"}'))):
-    opener = _Opener(*responses)
+def _file(store, reading, monkeypatch):
+    # No tracker response is queued, so any request to the tracker raises.
+    opener = _Opener()
     monkeypatch.setattr(tracker_module, "_default_opener", opener)
     filed: dict[str, object] = {}
 
@@ -425,15 +346,14 @@ def _file(store, reading, monkeypatch, *, responses=((200, b"[]"), (201, b'{"htm
         filed["outputs"] = list(ctx.outputs)
 
     run_job("gate", body, store=store, trading_day=DAY, run_mode="live")
-    filed["requests"] = opener.seen
     return filed
 
 
 class TestTheRecordIsWrittenOnceFromAMetLiveReading:
-    def test_a_met_live_reading_posts_then_files_and_the_record_is_the_transcript(
-        self, tmp_path, monkeypatch
-    ) -> None:
-        _granted(monkeypatch)
+    def test_a_met_live_reading_is_filed_without_the_tracker(self, tmp_path, monkeypatch) -> None:
+        """The tracker goes read-only and may be deleted. A phase that turns
+        MET after that must still get its record."""
+        _revoked(monkeypatch)
         store = LocalStore(tmp_path)
         filed = _file(store, _reading(met=True), monkeypatch)
         key = closing_record_key("phase1")
@@ -445,21 +365,18 @@ class TestTheRecordIsWrittenOnceFromAMetLiveReading:
         # The record entered the job's lineage, so `crucible explain` can name
         # the run that filed it.
         assert any(out["key"] == key for out in filed["outputs"])
-        # Listed the comments, then posted one. In that order.
-        assert [r.get_method() for r in filed["requests"]] == ["GET", "POST"]
 
-    def test_a_second_reading_neither_reposts_nor_rewrites(self, tmp_path, monkeypatch) -> None:
-        """A phase exits once. The second run must make NO tracker request at
-        all and must leave the bytes byte-identical — the property a
-        last-writer-wins `record_output` would quietly break."""
+    def test_a_second_reading_does_not_rewrite(self, tmp_path, monkeypatch) -> None:
+        """A phase exits once. The second run must leave the bytes
+        byte-identical — the property a last-writer-wins `record_output` would
+        quietly break."""
         _granted(monkeypatch)
         store = LocalStore(tmp_path)
         _file(store, _reading(met=True), monkeypatch)
         key = closing_record_key("phase1")
         first = store.get_bytes(key)
-        again = _file(store, _reading(met=True), monkeypatch, responses=())
+        again = _file(store, _reading(met=True), monkeypatch)
         assert again["key"] == key
-        assert again["requests"] == []
         assert store.get_bytes(key) == first
 
     def test_the_write_is_a_compare_and_swap_against_an_absent_key(
@@ -480,12 +397,10 @@ class TestTheRecordIsWrittenOnceFromAMetLiveReading:
         with pytest.raises(PointerConflictError):
             _file(store, _reading(met=True), monkeypatch)
 
-    def test_an_unmet_reading_files_nothing_and_tells_the_tracker_nothing(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    def test_an_unmet_reading_files_nothing(self, tmp_path, monkeypatch) -> None:
         _granted(monkeypatch)
         store = LocalStore(tmp_path)
-        filed = _file(store, _reading(met=False), monkeypatch, responses=())
+        filed = _file(store, _reading(met=False), monkeypatch)
         assert filed["key"] is None
         assert not store.exists(closing_record_key("phase1"))
 
@@ -495,7 +410,7 @@ class TestTheRecordIsWrittenOnceFromAMetLiveReading:
         nobody measured."""
         _granted(monkeypatch)
         store = LocalStore(tmp_path)
-        filed = _file(store, _reading(met=False, unmeasurable=True), monkeypatch, responses=())
+        filed = _file(store, _reading(met=False, unmeasurable=True), monkeypatch)
         assert filed["key"] is None
 
     def test_a_replay_files_nothing_however_met_it_reads(self, tmp_path, monkeypatch) -> None:
@@ -521,20 +436,8 @@ class TestTheRecordIsWrittenOnceFromAMetLiveReading:
         store = LocalStore(tmp_path)
         store.put_bytes(closing_record_key("phase1"), b"{ truncated")
         with pytest.raises(UnreadableDocumentError, match="will not overwrite it"):
-            _file(store, _reading(met=True), monkeypatch, responses=())
+            _file(store, _reading(met=True), monkeypatch)
         assert store.get_bytes(closing_record_key("phase1")) == b"{ truncated"
-
-    def test_a_failed_post_leaves_no_record_so_a_re_run_files_both(
-        self, tmp_path, monkeypatch
-    ) -> None:
-        """The ordering argument, tested: comment first, record second. The
-        state this prevents — recorded but never announced — is the one
-        nothing would ever correct."""
-        _revoked(monkeypatch)
-        store = LocalStore(tmp_path)
-        with pytest.raises(TrackerError, match="CRUCIBLE_TRACKER_APP_SSM_PREFIX"):
-            _file(store, _reading(met=True), monkeypatch, responses=())
-        assert not store.exists(closing_record_key("phase1"))
 
 
 class TestTheGateRendersTheRecordItFound:
@@ -611,6 +514,25 @@ class TestTheBoardRendersAPhaseClosedWithNoRecord:
         _file(store, _reading(met=True), monkeypatch)
         rows = _closing_rows(store, lambda _repo, _issue: IssueRead("closed", None))
         assert rows["phase:phase1:closing"].state == "MET"
+
+    def test_a_valid_record_is_met_when_the_tracker_cannot_be_read(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A deleted tracker must not turn a proven exit red, and must not
+        turn an unproven one green."""
+        store = LocalStore(tmp_path)
+        _file(store, _reading(met=True), monkeypatch)
+        invalid = closing_reading(
+            _reading(met=False, gate="phase2"), store_uri=STORE_URI, commit=COMMIT
+        )
+        store.put_bytes(closing_record_key("phase2"), json.dumps(invalid).encode())
+        _granted(monkeypatch)
+        monkeypatch.setattr(tracker_module, "_default_opener", lambda _request: (404, b"{}"))
+        rows = _closing_rows(store, None)
+        assert rows["phase:phase1:closing"].state == "MET"
+        assert "GitHub answered 404" in rows["phase:phase1:closing"].detail
+        assert rows["phase:phase2:closing"].state == "UNMEASURABLE"
+        assert rows["phase:phase3:closing"].state == "UNMEASURABLE"
 
     def test_a_filed_record_on_an_open_issue_is_met_and_says_who_may_close_it(
         self, tmp_path, monkeypatch
