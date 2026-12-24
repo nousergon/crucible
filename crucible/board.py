@@ -1597,10 +1597,8 @@ def _closing_rows(
 
     A record that justifies the exit is the proof on its own, so it reads
     `MET` even when the tracker cannot be read. Without one, an unreadable
-    tracker is `UNMEASURABLE`, never green and never quietly `PLANNED`: this
-    row's detail then carries the operator command that grants the credential,
-    which is the detector standing behind that grant (`pull-request-policy`
-    §4.2 form 3).
+    tracker is `UNMEASURABLE`, never green and never quietly `PLANNED`, and
+    this row's detail says why it could not be read.
     """
     from crucible.gate import (  # noqa: PLC0415 - avoids a module import cycle
         PHASES,
