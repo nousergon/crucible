@@ -4,8 +4,7 @@ name: Gate close
 # `alpha-engine-config-I10095`.
 #
 # `crucible-PR121` made a phase's exit a durable record: the first LIVE
-# `crucible gate` reading that reads MET posts the reading to the phase's
-# tracker issue and files `gates/{phase}/closing.json`, once, by
+# `crucible gate` reading that reads MET files `gates/{phase}/closing.json`, once, by
 # compare-and-swap. Nothing ran `crucible gate` on a schedule, so the record
 # was written only when a human or an agent happened to run one. The daily
 # board already DETECTS the gap — a phase issue closed with no record beside it
@@ -72,11 +71,7 @@ permissions: {}
 
 # Serialised, and a superseded run is NOT cancelled. This job's whole purpose
 # is to create a durable record other things read, and the record is written by
-# compare-and-swap against an absent key — a run cancelled between posting the
-# tracker comment and winning the CAS leaves the comment posted and the record
-# absent, which the next run repairs (`post_closing_comment` will not repeat a
-# comment already on the issue) but which nothing should be arranging on
-# purpose.
+# compare-and-swap against an absent key.
 concurrency:
   group: gate-close
   cancel-in-progress: false
@@ -162,17 +157,6 @@ env:
   # step, as is the read grant on `data_collection/gates/` the
   # issue's part (a) adds to this job's role.
   CRUCIBLE_DATA_COLLECTION_STORE: ${{ vars.CRUCIBLE_DATA_COLLECTION_STORE }}
-  # alpha-engine-config-I9967. The closing reading is POSTED to the phase's
-  # tracker issue before it is filed, and the tracker is
-  # `nousergon/alpha-engine-config` — a different, private repository an
-  # Actions `GITHUB_TOKEN` cannot reach at all. The tracker adapter
-  # (`crucible.gate.tracker_adapter`) mints a
-  # short-lived installation token narrowed to `issues: write` from the fleet's
-  # existing `ne-groomer` GitHub App, whose three SSM parameters this role
-  # reads by exact name. The secret is the laptop override and wins when both
-  # are set.
-  CRUCIBLE_TRACKER_TOKEN: ${{ secrets.CRUCIBLE_TRACKER_TOKEN }}
-  CRUCIBLE_TRACKER_APP_SSM_PREFIX: ${{ vars.CRUCIBLE_TRACKER_APP_SSM_PREFIX }}
 
 jobs:
   gate-publish:
@@ -342,8 +326,7 @@ jobs:
     # phase that has turned MET.
     needs: [gate-publish]
     if: ${{ always() }}
-    # 30, from board.yml's MEASURED 25 plus headroom for the tracker
-    # round-trips this job makes and the board does not. Both evaluate every
+    # 30, from board.yml's MEASURED 25 plus headroom. Both evaluate every
     # registered gate — `crucible board` through `crucible.gate.build_ladder`,
     # this job one gate at a time — so phase 2's CloudTrail archive read
     # dominates both, and board.yml's comment carries that measurement
@@ -378,17 +361,6 @@ jobs:
           # variable only one of them needs.
           if [ -z "$CRUCIBLE_CLOUDTRAIL_ARCHIVE" ]; then
             echo "::warning::repository variable CRUCIBLE_CLOUDTRAIL_ARCHIVE is not set, so phase 2's gate reads UNMEASURABLE and no phase-2 closing record can be filed — set it with: gh variable set CRUCIBLE_CLOUDTRAIL_ARCHIVE --repo nousergon/crucible --body \"\$(AWS_PROFILE=ne-admin aws cloudformation list-exports --query \"Exports[?Name=='fleet-cloudtrail-archive-uri'].Value\" --output text)\""
-          fi
-          # A WARNING for a different reason than the archive above, and the
-          # distinction is the point: without the tracker credential this job
-          # still runs correctly on every day that no phase has turned MET,
-          # which is almost every day. It fails LOUDLY on the day one has —
-          # the tracker adapter raises TrackerError, run_job writes a `failed`
-          # manifest naming it, and the process exits non-zero — so the
-          # credential is enforced exactly when it is load-bearing rather than
-          # by a daily red run nobody can act on.
-          if [ -z "$CRUCIBLE_TRACKER_APP_SSM_PREFIX" ] && [ -z "$CRUCIBLE_TRACKER_TOKEN" ]; then
-            echo "::warning::neither repository variable CRUCIBLE_TRACKER_APP_SSM_PREFIX nor secret CRUCIBLE_TRACKER_TOKEN is set, so this job will FAIL on the first day a phase gate reads MET rather than filing its closing record — set the variable to the fleet GitHub App's SSM credential prefix (gh variable set CRUCIBLE_TRACKER_APP_SSM_PREFIX --repo nousergon/crucible --body '<prefix>') and apply the crucible-v2 stack so the gate-close role may read {prefix}github_app_id, _installation_id and _private_key"
           fi
           exit "$missing"
 

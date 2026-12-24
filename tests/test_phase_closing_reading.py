@@ -19,7 +19,6 @@ change.
 
 from __future__ import annotations
 
-import copy
 import datetime as dt
 import json
 
@@ -34,7 +33,6 @@ from crucible.gate import (
     closing_reading,
     closing_reading_refusals,
     gate_state_for,
-    parse_closing_comment,
     phase_for_gate,
     render_closing_comment,
     validate_closing_reading_document,
@@ -173,15 +171,15 @@ def test_validation_refuses_an_unknown_field() -> None:
 
 
 # --------------------------------------------------------------------------
-# render / parse round trip
+# render
 # --------------------------------------------------------------------------
 
 
-def test_render_then_parse_round_trips_the_document() -> None:
+def test_render_carries_the_whole_document_in_the_block() -> None:
     document = _met_document()
     comment = render_closing_comment(document)
-    assert f"```{CLOSING_READING_FENCE}" in comment
-    assert parse_closing_comment(comment) == document
+    block = comment.split(f"```{CLOSING_READING_FENCE}\n")[1].split("\n```")[0]
+    assert json.loads(block) == document
 
 
 def test_render_puts_the_verdict_in_prose_as_well_as_json() -> None:
@@ -190,41 +188,6 @@ def test_render_puts_the_verdict_in_prose_as_well_as_json() -> None:
     assert "2/2 clauses met" in comment
     assert STORE in comment
     assert COMMIT in comment
-
-
-def test_parse_returns_none_when_there_is_no_block() -> None:
-    assert parse_closing_comment("closing — the build PRs all merged") is None
-    assert parse_closing_comment("") is None
-
-
-def test_parse_ignores_a_plain_json_fence_that_is_not_a_reading() -> None:
-    # A closing comment may legitimately quote JSON. Only the declared fence
-    # counts, or "there is a reading here" becomes "someone pasted a dict".
-    assert parse_closing_comment('```json\n{"gate_state": "MET"}\n```') is None
-
-
-def test_parse_raises_on_a_present_but_malformed_block() -> None:
-    # A corrupted paste is not an absent reading. Returning None here would
-    # let a mangled block read as "not measured yet" and, once the sweep is
-    # green again, as nothing at all.
-    with pytest.raises(ValueError, match="not valid JSON"):
-        parse_closing_comment(f"```{CLOSING_READING_FENCE}\n{{not json}}\n```")
-
-
-def test_parse_raises_when_the_block_is_json_but_not_an_object() -> None:
-    with pytest.raises(ValueError, match="not a JSON object"):
-        parse_closing_comment(f"```{CLOSING_READING_FENCE}\n[1, 2, 3]\n```")
-
-
-def test_parse_takes_the_last_block_when_a_comment_carries_several() -> None:
-    first = _met_document()
-    second = copy.deepcopy(first)
-    second["trading_day"] = "2026-08-27"
-    text = (
-        f"```{CLOSING_READING_FENCE}\n{json.dumps(first)}\n```\n"
-        f"corrected:\n```{CLOSING_READING_FENCE}\n{json.dumps(second)}\n```"
-    )
-    assert parse_closing_comment(text)["trading_day"] == "2026-08-27"
 
 
 # --------------------------------------------------------------------------

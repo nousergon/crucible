@@ -77,22 +77,15 @@ def _reading(gate: str, *, met: bool, unmeasurable: bool = False) -> GateResult:
 
 
 class _Opener:
-    """A GitHub API stand-in that records every request it was handed.
+    """A GitHub API stand-in that refuses and records every request: this job
+    must never contact the tracker."""
 
-    The requests are asserted against rather than merely counted: this job's
-    central claim is about which tracker writes it can make at all, and a stub
-    that only returned canned bodies would leave exactly that untested.
-    """
-
-    def __init__(self, *responses: tuple[int, bytes]) -> None:
-        self.responses = list(responses)
+    def __init__(self) -> None:
         self.seen: list[urllib.request.Request] = []
 
     def __call__(self, request: urllib.request.Request) -> tuple[int, bytes]:
         self.seen.append(request)
-        if not self.responses:
-            raise AssertionError(f"unexpected extra request to {request.full_url}")
-        return self.responses.pop(0)
+        raise AssertionError(f"unexpected request to {request.full_url}")
 
 
 def _run(
@@ -103,19 +96,18 @@ def _run(
     run_mode: str = "live",
     dry_run: bool = False,
     store: LocalStore | None = None,
-    opener: _Opener | None = None,
-    granted: bool = True,
 ) -> dict[str, object]:
     """Drive the real handler over a real `LocalStore`.
 
     `crucible.track_f.evaluate` is the ONE thing replaced: building six live
     gate readings out of real artifacts would test `crucible.gate`, which has
     its own suite, and would say nothing about what this job does with them.
-    Everything else here — the store, the manifest, the compare-and-swap, the
-    tracker adapter's request construction — is the real object.
+    Everything else here — the store, the manifest, the compare-and-swap — is
+    the real object. A tracker credential is granted so that a request, if one
+    were ever made, would reach `_Opener` and be seen.
     """
     store = store if store is not None else LocalStore(tmp_path / "store")
-    opener = opener if opener is not None else _Opener()
+    opener = _Opener()
     monkeypatch.setattr(tracker_module, "_default_opener", opener)
     # `reading_commit` prefers $GITHUB_SHA, which Actions sets on every run --
     # so a test that only sets CRUCIBLE_COMMIT reads green on a laptop and
@@ -123,10 +115,7 @@ def _run(
     # The override is removed, not worked around.
     monkeypatch.delenv("GITHUB_SHA", raising=False)
     monkeypatch.setenv("CRUCIBLE_COMMIT", COMMIT)
-    if granted:
-        monkeypatch.setenv(TRACKER_TOKEN_VAR, "a-token")
-    else:
-        monkeypatch.delenv(TRACKER_TOKEN_VAR, raising=False)
+    monkeypatch.setenv(TRACKER_TOKEN_VAR, "a-token")
 
     def _evaluate(_store, *, gate: str, trading_day, weeks=None) -> GateResult:
         assert trading_day == DAY
@@ -174,9 +163,10 @@ def _outcomes(store: LocalStore) -> dict[str, str]:
 
 
 class TestAPhaseThatHasJustTurnedMetGetsExactlyOneRecord:
-    def test_it_files_the_record_and_posts_the_reading(self, tmp_path, monkeypatch) -> None:
-        opener = _Opener((200, b"[]"), (201, json.dumps({"html_url": "https://x/1"}).encode()))
-        result = _run(tmp_path, monkeypatch, _all("phase2"), opener=opener)
+    def test_it_files_the_record_and_never_contacts_the_tracker(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        result = _run(tmp_path, monkeypatch, _all("phase2"))
         store = result["store"]
         assert result["code"] == 0
         document = read_store_document(store, closing_record_key("phase2")).document
@@ -184,12 +174,10 @@ class TestAPhaseThatHasJustTurnedMetGetsExactlyOneRecord:
         assert document["phase"] == "phase2"
         assert document["gate_state"] == "MET"
         assert document["commit"] == COMMIT
-        # Posted BEFORE it was filed, and posted exactly once.
-        assert [r.get_method() for r in opener.seen] == ["GET", "POST"]
+        assert result["opener"].seen == []
 
     def test_it_files_nothing_for_the_other_five_phases(self, tmp_path, monkeypatch) -> None:
-        opener = _Opener((200, b"[]"), (201, b'{"html_url": "u"}'))
-        result = _run(tmp_path, monkeypatch, _all("phase2"), opener=opener)
+        result = _run(tmp_path, monkeypatch, _all("phase2"))
         store = result["store"]
         for phase in PHASES:
             present = not read_store_document(store, closing_record_key(phase.id)).absent
@@ -203,8 +191,7 @@ class TestAPhaseThatHasJustTurnedMetGetsExactlyOneRecord:
         the artifact its own clause is graded from — and the IAM grant
         (`GateCloseRole`) is scoped to `gates/*/closing.json` for that reason,
         so this assertion is the code half of a property the role enforces."""
-        opener = _Opener((200, b"[]"), (201, b'{"html_url": "u"}'))
-        result = _run(tmp_path, monkeypatch, _all("phase2"), opener=opener)
+        result = _run(tmp_path, monkeypatch, _all("phase2"))
         store = result["store"]
         written = sorted(store.list_keys(""))
         assert written == sorted(
@@ -222,19 +209,12 @@ class TestAPhaseThatHasJustTurnedMetGetsExactlyOneRecord:
             monkeypatch,
             _all("phase2"),
             store=store,
-            opener=_Opener((200, b"[]"), (201, b'{"html_url": "u"}')),
         )
         assert _outcomes(first["store"])["phase2"] == "filed"
         before = store.get_bytes(closing_record_key("phase2"))
-        # No tracker responses queued at all: a second POST would raise inside
-        # `_Opener`, so "posts nothing" is proven rather than asserted about a
-        # counter. The GET of the issue's existing comments is not made either
-        # — the record is already present, so `file_closing_record` returns
-        # before `post_closing_comment` is reached.
-        second = _run(tmp_path, monkeypatch, _all("phase2"), store=store, opener=_Opener())
+        second = _run(tmp_path, monkeypatch, _all("phase2"), store=store)
         assert _outcomes(second["store"])["phase2"] == "already_filed"
         assert store.get_bytes(closing_record_key("phase2")) == before
-        assert second["opener"].seen == []
 
     def test_the_filed_record_enters_the_manifest_lineage(self, tmp_path, monkeypatch) -> None:
         """`crucible explain` must be able to name the run that filed it."""
@@ -242,7 +222,6 @@ class TestAPhaseThatHasJustTurnedMetGetsExactlyOneRecord:
             tmp_path,
             monkeypatch,
             _all("phase2"),
-            opener=_Opener((200, b"[]"), (201, b'{"html_url": "u"}')),
         )
         outputs = [o["key"] for o in _manifest(result["store"])["outputs"]]
         assert closing_record_key("phase2") in outputs
@@ -319,10 +298,6 @@ class TestItFilesNothingOnAGateThatIsNotMet:
 
 class TestDryRunReachesNeitherTheStoreNorTheTracker:
     def test_it_neither_writes_nor_comments_on_a_met_reading(self, tmp_path, monkeypatch) -> None:
-        """The store's read-only guard would refuse the write, but the tracker
-        comment is posted FIRST and travels over a different wire — so the
-        guard alone would have let a run asked to change nothing leave a real
-        comment on a real issue."""
         store = LocalStore(tmp_path / "store")
         result = _run(tmp_path, monkeypatch, _all("phase2"), dry_run=True, store=store)
         assert result["code"] == 0
@@ -609,8 +584,7 @@ class TestTheDatedReadingsHaveAScheduledPublisher:
     def test_the_publish_job_never_runs_gate_close(self) -> None:
         """The two authorities stay in the two jobs. A `gate.close` invocation
         under the publishing identity would die AccessDenied on the closing
-        record - after posting the tracker comment, if it could reach the
-        tracker at all."""
+        record."""
         assert GATE_CLOSE_JOB not in _publish_run_step()
 
 
@@ -752,14 +726,6 @@ class TestCrucibleGateNoLongerFilesTheClosingRecord:
             "evaluate",
             lambda store, *, gate, trading_day, weeks=None: _reading(gate, met=True),
         )
-
-        def _refuse(*args, **kwargs):
-            raise AssertionError(
-                "crucible gate reached the tracker. It no longer files the closing "
-                "record, and the publishing identity holds no credential to post one."
-            )
-
-        monkeypatch.setattr(track_f_module, "post_closing_comment", _refuse)
         track_f_module.gate_handler(
             argparse.Namespace(
                 gate=gate,

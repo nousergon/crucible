@@ -14,17 +14,16 @@ that closed phase 1 on 2026-09-01 with zero replays performed.
 
 `gate.close` is the third, and it exists because the FILING half of that loop
 had no cadence (`alpha-engine-config-I10095`). `crucible-PR121` made a phase's
-exit a durable record — the first live gate reading that reads MET posts the
-reading to the phase's tracker issue and files `gates/{phase}/closing.json`,
-once, by compare-and-swap — but nothing ran `crucible gate` on a schedule, so
-the record was written only when a human or an agent happened to run it. The
-daily board DETECTS the gap (a phase issue closed with no record renders red)
-and deliberately cannot close it: the board identity is read-only over
-everything it grades, because a grading surface that could satisfy the clauses
-it grades is not a measurement. So the filing runs as its own daily job under
-its own writer identity, the gate-close role, which may write
-exactly the closing records and its own manifest and may write no gate reading
-at all.
+exit a durable record — the first live gate reading that reads MET files
+`gates/{phase}/closing.json`, once, by compare-and-swap — but nothing ran
+`crucible gate` on a schedule, so the record was written only when a human or
+an agent happened to run it. The daily board DETECTS the gap (a phase issue
+closed with no record renders red) and deliberately cannot close it: the board
+identity is read-only over everything it grades, because a grading surface
+that could satisfy the clauses it grades is not a measurement. So the filing
+runs as its own daily job under its own writer identity, the gate-close role,
+which may write exactly the closing records and its own manifest and may write
+no gate reading at all.
 """
 
 from __future__ import annotations
@@ -59,7 +58,6 @@ from crucible.gate import (
     LADDER_KEY,
     LADDER_SCHEMA_VERSION,
     PHASES,
-    TRACKER_REPO,
     GateResult,
     Phase,
     build_ladder,
@@ -68,10 +66,8 @@ from crucible.gate import (
     gate_key,
     gate_state_for,
     ladder_payload,
-    parse_closing_comment,
     phase_for_gate,
     render_closing_comment,
-    tracker_adapter,
 )
 from crucible.keys import (
     WEEKLY_ARC_LOCK_KEY,
@@ -106,7 +102,6 @@ __all__ = [
     "file_closing_record",
     "gate_close_handler",
     "gate_handler",
-    "post_closing_comment",
     "reading_commit",
     "weekly_handler",
 ]
@@ -155,37 +150,6 @@ def reading_commit() -> str:
     )
 
 
-def post_closing_comment(phase: Phase, body: str) -> str:
-    """Post ``body`` to ``phase``'s tracker issue, at most once, ever.
-
-    Idempotent AT THE TRACKER, not only in this process: the comments already
-    on the issue are read first, and a comment already carrying a
-    `crucible-gate-reading` block rendered for THIS phase means the record has
-    been posted and its URL is returned unchanged. That check is what makes
-    the pair of writes safe in either order — the store record can be lost, a
-    race can be lost, this job can be re-run by hand, and the issue still ends
-    up with exactly one closing reading on it.
-
-    It comments and it stops. Closing the issue is Brian's authority
-    (`alpha-engine-config-I9967` deliverable 1 says so in as many words), and
-    the tracker adapter (`nousergon_lib.gates.tracker`) cannot construct any
-    other mutating request.
-
-    Raises `nousergon_lib.gates.tracker.TrackerError` when the tracker cannot be reached
-    or the credential is not granted. Deliberately loud: this function is
-    reached only when a phase gate reads MET for the first time on a live run,
-    which happens six times in the life of the rebuild, and a record filed to
-    the store while the tracker was never told is the same two-instruments
-    defect one instrument along.
-    """
-    adapter = tracker_adapter(TRACKER_REPO)
-    for existing in adapter.comment_bodies(phase.issue):
-        block = parse_closing_comment(existing)
-        if block is not None and block.get("phase") == phase.id:
-            return phase.tracker_url
-    return adapter.post_comment(phase.issue, body)
-
-
 def file_closing_record(
     ctx: RunContext,
     store: Store,
@@ -215,11 +179,8 @@ def file_closing_record(
     opposite actions, and quietly replacing the first with a fresh reading
     would destroy the only evidence of what was actually filed.
 
-    The tracker comment is posted BEFORE the store write, on purpose. If the
-    post fails the record is not written, the job fails loud, and re-running
-    files both; if the write fails the comment is already on the issue and
-    :func:`post_closing_comment` will not repeat it. The reverse order has a
-    state — recorded but never announced — that nothing would ever correct.
+    The record is the whole proof and nothing is posted to the tracker: a
+    tracker that is read-only or gone must not stop a phase from exiting.
     """
     if gate_state_for(reading) != "MET":
         return None
@@ -237,7 +198,6 @@ def file_closing_record(
     if not filed.absent:
         return key
     document = closing_reading(reading, store_uri=store_uri, commit=reading_commit())
-    post_closing_comment(phase, render_closing_comment(document))
     ctx.record_output_cas(
         key,
         ETAG_ABSENT,
@@ -276,8 +236,7 @@ def closing_record_line(store: Store, reading: Any) -> str:
         # AccessDenied and read as a broken job.
         return (
             f"no closing record at {key}, and this gate reads MET. `crucible "
-            f"{GATE_CLOSE_JOB} --run-mode {RUN_MODE_LIVE}` files it and posts the "
-            f"reading to {phase.tracker}; gate-close.yml runs it daily."
+            f"{GATE_CLOSE_JOB} --run-mode {RUN_MODE_LIVE}` files it; gate-close.yml runs it daily."
         )
     return f"no closing record at {key} — {phase.tracker} has not exited"
 
@@ -1051,19 +1010,13 @@ def _close_one_phase(
             "replay",
             f"gate {phase.gate} reads MET on a {ctx.run_mode} of trading day "
             f"{ctx.trading_day.isoformat()}. A replay of a historical day does not exit "
-            "a phase, so nothing is filed and nothing is posted to the tracker.",
+            "a phase, so nothing is filed.",
         )
     if dry_run:
-        # Returned BEFORE the record is read, and before `file_closing_record`
-        # is reached at all. The store's read-only guard would refuse the
-        # write, but the tracker comment is posted FIRST and travels over a
-        # different wire — a run asked to change nothing would have left a real
-        # comment on a real issue before the guard ever fired.
         return (
             "would_file",
-            f"gate {phase.gate} reads MET. Re-run without --dry-run to post the reading "
-            f"to {phase.tracker} and file its closing record at {key}; --dry-run neither "
-            "writes nor comments, so this run says only that one is due.",
+            f"gate {phase.gate} reads MET. Re-run without --dry-run to file its "
+            f"closing record at {key}; this run says only that one is due.",
         )
     already = read_store_document(store, key)
     # `already.problem` is deliberately NOT branched on here: a present but
@@ -1073,7 +1026,7 @@ def _close_one_phase(
     # the two copies drift.
     file_closing_record(ctx, store, reading, store_uri=store_uri)
     if already.absent:
-        return ("filed", f"closing record filed at {key} and the reading posted to {phase.tracker}")
+        return ("filed", f"closing record filed at {key}")
     return (
         "already_filed",
         f"closing record already at {key}; a phase exits once and this run left it "
@@ -1101,8 +1054,8 @@ def gate_close_handler(args: argparse.Namespace) -> int:
     and for the same reason one layer along: a phase that has not exited is not
     a failed run, and a non-zero exit here would page daily on a working
     producer until the channel was muted. What went wrong reaches a reader
-    through `status: failed` on the manifest — a store outage, a denied
-    tracker, an unreadable record all raise.
+    through `status: failed` on the manifest — a store outage or an
+    unreadable record raises.
     """
     dry_run = bool(getattr(args, "dry_run", False))
     store = open_store(getattr(args, "store", None), dry_run=dry_run)
@@ -1185,9 +1138,8 @@ def gate_close_handler(args: argparse.Namespace) -> int:
         ctx.record_rows(rows_in=len(PHASES), rows_out=len(filed))
 
     # `transient_retry` left at its default. A re-run of this job is safe by
-    # construction — the compare-and-swap and `post_closing_comment`'s read of
-    # the issue's existing comments make a second attempt file nothing and post
-    # nothing — which is the property that lets it run daily at all.
+    # construction — the compare-and-swap makes a second attempt file nothing —
+    # which is the property that lets it run daily at all.
     run_job(
         GATE_CLOSE_JOB,
         body,
