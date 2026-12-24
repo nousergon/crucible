@@ -1119,7 +1119,8 @@ class TestTheWorkflowItself:
         """alpha-engine-config-I12518: `release-staging` runs the SAME steps as
         `release` (publish, offline-install proof, capture, smoke, flip, record)
         and differs only in which account, role and store it targets, all from
-        STAGING_* repository variables. It never gates prod: it needs only
+        STAGING_* repository variables, and in `fit`, whose lists staging does
+        not publish. It never gates prod: it needs only
         `build`, and the failure notifier does not wait on it."""
         jobs = workflow["jobs"]
         prod, stg = jobs["release"], jobs["release-staging"]
@@ -1130,7 +1131,12 @@ class TestTheWorkflowItself:
                 for x in steps
             ]
 
-        assert dump(stg["steps"]) == dump(prod["steps"])
+        steps = list(prod["steps"])
+        [fit] = [i for i, x in enumerate(steps) if "crucible.deploy fit" in x.get("run", "")]
+        [flip] = [i for i, x in enumerate(steps) if "crucible.deploy flip" in x.get("run", "")]
+        assert fit < flip, "a release that does not fit must not go live first"
+        del steps[fit]
+        assert dump(stg["steps"]) == dump(steps)
         assert stg["needs"] == ["build"]
         assert set(stg["env"]) == {"AWS_ACCOUNT_ID", "DEPLOY_ROLE_ARN", "STORE_URI"}
         assert all("vars.STAGING_" in v for v in stg["env"].values())

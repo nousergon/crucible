@@ -105,10 +105,8 @@ LIFECYCLES: tuple[str, ...] = ("ACTIVE", "DISABLED", "RETIRED")
 #: it — a value that named the wrong starter, which is the same blindness one
 #: layer up. It is a real value and not a hole: every `github-actions` row
 #: must have a matching cron in `.github/workflows/`, and every scheduled
-#: workflow must map to such a row, asserted in BOTH directions by
-#: `nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`. A
-#: value verified in only one direction would be a suppression wearing a
-#: field name.
+#: workflow must map to such a row. A value verified in only one direction
+#: would be a suppression wearing a field name.
 #:
 #: `box-timer` was added 2026-10-17 (alpha-engine-config-I12353): the
 #: trader's jobs are started by systemd timers on the executor box
@@ -118,18 +116,16 @@ LIFECYCLES: tuple[str, ...] = ("ACTIVE", "DISABLED", "RETIRED")
 #: writing its manifest paged nobody. A `box-timer` row names its timer in
 #: `dispatch_unit`, so the cross-repo pairing has a declared name to check.
 #:
-#: Each value is declared together with the tests that verify its wiring. The
-#: cross-repository identifiers are resolved by nous-ergon-ops; Crucible's
-#: guard resolves the tests that live here and checks every identifier's shape.
+#: Each value is declared together with the tests that verify its wiring.
 DISPATCH_VERIFIERS: dict[str, tuple[str, ...]] = {
     "arc": ("tests/test_weekly.py::TestDerivation::test_the_arc_is_every_row_that_declares_it",),
     "scheduler": (
-        "nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py::"
-        "test_every_declared_schedulable_job_is_actually_scheduled",
+        "tests/test_infrastructure.py::"
+        "test_a_release_that_its_schedules_or_permissions_do_not_fit_is_refused",
     ),
     "github-actions": (
-        "nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py::"
-        "test_every_scheduled_workflow_is_named_by_a_registry_row",
+        "tests/test_workflow_triggers.py::"
+        "test_every_cron_has_a_row_and_every_row_that_names_a_workflow_a_cron",
     ),
     "box-timer": (
         "tests/test_trader_session_deadline.py::TestTheRowIsScheduled::"

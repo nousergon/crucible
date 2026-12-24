@@ -60,9 +60,7 @@ name: Integration nightly
 #    comment further down says as much: the role "is infrastructure this
 #    session does not create". So the first firing, 06:00 UTC on 2026-09-11,
 #    would have failed at `configure-aws-credentials`, and every one after it.
-# 2. **It was unobserved.** `nous-ergon-ops`' cross-repo guard
-#    `test_crucible_dispatch_lockstep.py::
-#    test_every_scheduled_workflow_is_named_by_a_registry_row` went red on
+# 2. **It was unobserved.** The guard that every scheduled workflow has a row went red on
 #    `main` the moment this merged: no row in `crucible/components.yaml`
 #    names it as a `dispatch_workflow`, and the guard's own words are "a
 #    scheduled run with no row has no deadline, no absence watcher and no

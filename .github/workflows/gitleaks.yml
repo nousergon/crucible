@@ -10,8 +10,8 @@
 #
 # No `on.schedule` cron, unlike the sibling repos' copies of this caller.
 # In this repo every cron workflow must be named by a `components.yaml` row
-# (`dispatch: github-actions`), checked by nous-ergon-ops
-# `tests/crossrepo/test_crucible_dispatch_lockstep.py`. A row is one CLI or
+# (`dispatch: github-actions`), checked by
+# `tests/test_workflow_triggers.py`. A row is one CLI or
 # workflow job that writes a run manifest, and this scan writes none, so a
 # row would declare signals that do not exist. The cron also adds nothing
 # here: every push already rescans the whole history, and between pushes the

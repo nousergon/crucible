@@ -450,6 +450,10 @@ jobs:
           CRUCIBLE_CODE_SHA: ${{ needs.build.outputs.sha }}
           CRUCIBLE_RELEASE_SHA: ${{ needs.build.outputs.sha }}
 
+      # Not in staging, which publishes no list of its schedules and permissions.
+      - name: Refuse code that its schedules or permissions do not fit
+        run: uv run python -m crucible.deploy fit --sha '${{ needs.build.outputs.sha }}' --store "$STORE_URI"
+
       # Reads the smoke MANIFEST, not this workflow's exit codes. A
       # caller-supplied "it passed" is the shape that promotes a build whose
       # smoke quietly did nothing. Swaps against the token captured before the

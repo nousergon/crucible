@@ -9,6 +9,8 @@ the store, and every reader here takes it from them:
   graded by.
 * ``jobs`` names what starts and watches the jobs.
 
+A release whose code does not fit them does not go live (:func:`misfits`).
+
 **A document that is missing or unreadable is UNMEASURABLE, never an empty
 list.** With no roles every automatic call would count as a person's, and with
 no resources every difference would be empty.
@@ -17,13 +19,20 @@ no resources every difference would be empty.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from crucible.components import Component
 from crucible.documents import read_store_document
-from crucible.keys import INFRASTRUCTURE_ACCESS_KEY, INFRASTRUCTURE_JOBS_KEY
+from crucible.keys import (
+    INFRASTRUCTURE_ACCESS_KEY,
+    INFRASTRUCTURE_JOBS_KEY,
+    OTHER_WRITERS,
+    store_prefixes,
+)
 from crucible.store import S3Store, Store
 
 __all__ = [
@@ -31,6 +40,7 @@ __all__ = [
     "Infrastructure",
     "InfrastructureUnreadableError",
     "Jobs",
+    "misfits",
     "read_access",
     "read_infrastructure",
 ]
@@ -133,3 +143,34 @@ def read_access(store: Store) -> Access:
 def read_infrastructure(store: Store) -> Infrastructure:
     """Both documents, or :class:`InfrastructureUnreadableError`."""
     return Infrastructure(read_access(store), _read(store, INFRASTRUCTURE_JOBS_KEY, Jobs))
+
+
+def misfits(infrastructure: Infrastructure, registry: Mapping[str, Component]) -> list[str]:
+    """Where this code and the infrastructure disagree about who starts a job
+    and who writes where. A list that is not published fits nothing."""
+    scheduled = set(infrastructure.jobs.scheduled)
+    started = scheduled | set(infrastructure.jobs.on_event)
+    writes = infrastructure.access.runtime_writes
+    writable = {path.split("/")[0] for path in writes}
+    own = store_prefixes() - OTHER_WRITERS.keys()
+    return [
+        *(
+            f"{name}: components.yaml says a schedule starts it, and none does"
+            for name, row in registry.items()
+            if row.dispatch == "scheduler" and name not in scheduled
+        ),
+        *(
+            f"{name}: a stage of the weekly arc, and also started on its own"
+            for name, row in registry.items()
+            if row.dispatch == "arc" and name in started
+        ),
+        *(
+            f"{prefix}/: keys.py names it, and the jobs may not write there"
+            for prefix in sorted(own)
+            if f"{prefix}/*" not in writes
+        ),
+        *(
+            f"{prefix}/: the jobs may write there, and it belongs to {OTHER_WRITERS[prefix]}"
+            for prefix in sorted(writable & OTHER_WRITERS.keys())
+        ),
+    ]

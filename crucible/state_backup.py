@@ -25,9 +25,8 @@ is a JUDGMENT rather than a side effect:
 * the retention rule (:func:`is_weekly_copy`).
 
 **The S3 layout is NOT here, deliberately.** A key helper in :mod:`crucible.keys`
-declares a store prefix, and nous-ergon-ops's lockstep guard
-(``tests/crossrepo/test_crucible_store_prefix_grants.py``) requires every declared
-prefix to be granted to the runtime role or owned by another named identity. Which
+declares a store prefix, and a release goes live only when every declared prefix is
+granted to the runtime role or named in :data:`crucible.keys.OTHER_WRITERS`. Which
 identity writes ``state_backups/`` is the job's IAM decision (red line 1 in the
 design), so the layout lands with the job and that grant, not before them.
 :func:`latest_pointer` therefore takes the object keys as arguments.

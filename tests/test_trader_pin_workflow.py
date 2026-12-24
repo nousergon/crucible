@@ -158,9 +158,8 @@ def test_a_failure_notifies() -> None:
 
 
 def test_the_scheduled_apply_is_the_registry_row_that_names_this_workflow() -> None:
-    """The dispatch lockstep (nous-ergon-ops) requires a cron workflow to be
-    named by a row; the row is `release.pin_apply`, and it carries a deadline
-    so a dropped cron pages as an absence."""
+    """The row is `release.pin_apply`, and it carries a deadline, so a dropped
+    cron pages as an absence."""
     rows = yaml.safe_load(COMPONENTS.read_text(encoding="utf-8"))["components"]
     naming = {name for name, row in rows.items() if row.get("dispatch_workflow") == WORKFLOW.name}
     assert naming == {"release.pin_apply"}

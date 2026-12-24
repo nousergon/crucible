@@ -22,12 +22,11 @@
 # because `schedule` is prose and this is wiring: six rows read
 # "weekly, Saturday" while exactly one of them was dispatched by anything.
 #
-# Each value is verified against the thing it names, in BOTH directions, by
-# nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py:
-# `scheduler` against the AWS::Scheduler::Schedule set in crucible-v2.yaml,
-# `github-actions` against the `on.schedule.cron` workflows in this repo. A
-# value checked in one direction only would let a row name a starter that
-# does not exist — which is exactly what `board` did between
+# Each value is verified against the thing it names: `scheduler` against the
+# schedules that the infrastructure publishes, before a release goes live
+# (`crucible.infrastructure.misfits`), `github-actions` against the
+# `on.schedule.cron` workflows in this repo, in both directions. Without that
+# a row could name a starter that does not exist — which is exactly what `board` did between
 # 2026-09-02T21:47Z and alpha-engine-config-I9878.
 #
 # A `github-actions` row also carries `dispatch_workflow`: the basename of
@@ -1118,8 +1117,8 @@ components:
     #
     # `github-actions`, like `board`: the starter is the `on.schedule` cron in
     # .github/workflows/gate-close.yml, and no AWS::Scheduler::Schedule
-    # dispatches it. `nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`
-    # checks that naming in BOTH directions - this row may not name a workflow
+    # dispatches it. `tests/test_workflow_triggers.py` checks that naming in BOTH
+    # directions - this row may not name a workflow
     # that carries no cron, and a cron workflow may not go unnamed here.
     # GitHub drops scheduled events under load, which is what makes
     # `absence_watched_by: alerts.sweep` load-bearing: the page fires on the
@@ -1638,8 +1637,7 @@ components:
     #
     # `dispatch: null` is the honest value and `dispatch: github-actions` is
     # the wrong reach: a deploy is triggered by a MERGE to main, which is
-    # neither a cron nor the arc, and
-    # `nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`
+    # neither a cron nor the arc, and `tests/test_workflow_triggers.py`
     # requires every `github-actions` row to name a `dispatch_workflow` that
     # declares an `on.schedule` cron. `deploy.yml` has none.
     description: >-

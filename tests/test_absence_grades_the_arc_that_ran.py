@@ -177,10 +177,8 @@ class TestEveryAbsenceGradedRowHasAStarter:
     """The class check alpha-engine-config-I10711 asked for: a row the
     absence condition grades must be started by something this tree can
     show. `ComponentRow` already refuses a scheduled row with `dispatch:
-    null`; this proves the `arc` value is backed by `arc_stages` itself, and
-    `nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`
-    proves `scheduler` and `github-actions` against the template and the
-    workflows."""
+    null`; this proves the `arc` value is backed by `arc_stages` itself.
+    `crucible.components.DISPATCH_VERIFIERS` names what proves the others."""
 
     def test_every_graded_row_names_a_dispatcher(self) -> None:
         for name, component in load_registry().items():

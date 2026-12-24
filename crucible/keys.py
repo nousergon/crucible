@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from dataclasses import dataclass
+from types import FunctionType
 from typing import cast
 
 from crucible.calendar import ISO_DATE_RE, assert_trading_day
@@ -51,6 +52,7 @@ __all__ = [
     "MANIFEST_BASENAME",
     "MIGRATIONS_ROOT",
     "MONEY_PATH_CLAIMS_PREFIX",
+    "OTHER_WRITERS",
     "POINTER_KEY",
     "PREDICTIONS_PREFIX",
     "PUBLIC_JSON_KEY",
@@ -155,6 +157,7 @@ __all__ = [
     "shadow_key",
     "signals_key",
     "slot_bench_key",
+    "store_prefixes",
     "strategy_arm_key",
     "strategy_arms_prefix",
     "strategy_holdout_key",
@@ -1306,8 +1309,7 @@ def weekly_summary_key(trading_day: str) -> str:
     weekly-run page reads this, not the ~3,400 artifacts it summarises.
 
     `weekly/{trading_day}/summary.json`, for a successful and a failed arc
-    alike. The box's write grant must cover the `weekly/` prefix
-    (nous-ergon-ops `test_crucible_store_prefix_grants.py`)."""
+    alike. The box's write grant must cover the `weekly/` prefix."""
     assert_trading_day(trading_day, context="weekly summary key")
     return f"weekly/{trading_day}/summary.json"
 
@@ -1531,8 +1533,7 @@ def backfill_key(trading_day: str, run_id: str) -> str:
 #: Where a money-path manifest writer claims its chain index before writing.
 #: Under `runs/`, beside :data:`DISPATCH_ROOT`, because `runs/*` is what every
 #: identity that writes a money-path manifest is already granted — a new
-#: top-level prefix would be an IAM change in nous-ergon-ops
-#: (`tests/crossrepo/test_crucible_store_prefix_grants.py`). A claim is not a
+#: top-level prefix would be a change of permissions. A claim is not a
 #: manifest, and `money_path_manifests` admits only keys
 #: :func:`is_manifest_key` accepts, so the chain listing skips it.
 MONEY_PATH_CLAIMS_PREFIX = "runs/_money_path/claims/"
@@ -1703,11 +1704,7 @@ TRADER_PIN_REQUEST_KEY = "trader/pin_request.json"
 #: in the store.
 #:
 #: Under `trader/` beside :data:`TRADER_PIN_KEY`, and a module-level CONSTANT
-#: rather than a `def trader_evidence_key()` for the same reason that one is:
-#: the key is fixed, and a helper returning `f"trader/..."` would enter the
-#: population `nous-ergon-ops`'s store-prefix lockstep guard derives
-#: the spot-box runtime role's PutObject grants from — granting the box a
-#: write on the one prefix it must not have.
+#: for the same reason that one is: the key is fixed.
 TRADER_EVIDENCE_KEY = "trader/evidence.json"
 
 #: The trader's per-session execution-shortfall artifact (`execution_shortfall.v1`,
@@ -2223,10 +2220,7 @@ def parse_acceptance_reading(document: object) -> AcceptanceReading | None:
 #: Key helpers that name objects in the DATA bucket (`CRUCIBLE_ARCTIC_BUCKET`),
 #: not the crucible store. v1's dated point-in-time snapshots are READ as
 #: feature inputs (alpha-engine-config-I10721); nothing in crucible writes
-#: them, so they are no store prefix for the runtime role to be granted. The
-#: ops store-prefix grant guard (`tests/crossrepo/test_crucible_store_prefix_grants.py`)
-#: reads this literal and skips these helpers; a name here that is not a
-#: module-level function fails that guard.
+#: them, so :func:`store_prefixes` skips these helpers.
 DATA_BUCKET_KEY_HELPERS: tuple[str, ...] = (
     "fundamental_snapshot_key",
     "constituents_key",
@@ -2260,3 +2254,37 @@ def edgar_fundamentals_session_key(label: dt.date) -> str:
     reads this new tree instead.
     """
     return f"fundamentals_pit/edgar/v1/sessions/{label.isoformat()}.parquet"
+
+
+# -- who writes which part of the store --------------------------------------
+
+#: The top-level prefixes that the jobs' machines must not be able to write, and
+#: who does. Every other prefix is theirs. A machine that could write one of
+#: these could forge what it is graded by, what it runs, or what a person decided.
+OTHER_WRITERS: dict[str, str] = {
+    "board": "the board workflow",
+    "faults": "an operator, after a fault exercise",
+    "gates": "the gate workflows",
+    "holdout": "an operator, when a ruling unseals the holdout",
+    "infrastructure": "the code that declares the infrastructure",
+    "integration": "the integration workflow; this is its own store",
+    "legacy": "the producer of the old system's weekly counts",
+    "releases": "the deploy workflow",
+    "reviews": "the review workflow",
+    "slots": "an operator, when a ruling benches a slot",
+    "strategy": "the strategy sync workflow",
+    "trader": "the trader, and the workflow that pins its release",
+}
+
+
+def store_prefixes() -> frozenset[str]:
+    """The top-level prefix of every store key above, read off the texts that
+    the constants hold and the functions are compiled with."""
+    texts: list[object] = []
+    for name, value in globals().items():
+        if not isinstance(value, FunctionType):
+            texts.append(value)
+        elif value.__module__ == __name__ and name not in DATA_BUCKET_KEY_HELPERS:
+            texts.extend(value.__code__.co_consts)
+    found = (re.match(r"([a-z][a-z0-9_-]*)/", text) for text in texts if isinstance(text, str))
+    return frozenset(match[1] for match in found if match)

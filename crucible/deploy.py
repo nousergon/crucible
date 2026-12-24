@@ -1,9 +1,10 @@
-"""`python -m crucible.deploy` — the three steps `deploy.yml` drives.
+"""`python -m crucible.deploy` — the steps `deploy.yml` drives.
 
 Normative source: plan §4.11.
 
     publish   upload the wheelhouse, the wheel and release.json under releases/{sha}/
     capture   write the pointer's version token to a file, BEFORE the smoke
+    fit       refuse code that its schedules or permissions do not fit
     flip      read the smoke MANIFEST and, only on `ok`, repoint current
     record    write the deploy's own run manifest, on BOTH paths
 
@@ -46,7 +47,9 @@ from pathlib import Path
 from typing import Any
 
 from crucible.calendar import resolve_trading_day
+from crucible.components import load_registry
 from crucible.documents import read_manifests_under, read_store_document
+from crucible.infrastructure import InfrastructureUnreadableError, misfits, read_infrastructure
 from crucible.manifest import (
     RUN_MANIFEST_SCHEMA_VERSION,
     ManifestValidationError,
@@ -361,6 +364,34 @@ def _capture(args: argparse.Namespace, store: Store) -> int:
     return 0
 
 
+def _fit(args: argparse.Namespace, store: Store) -> int:
+    """Refuse the release while the old one is still live.
+
+    To add a schedule or a prefix, change the infrastructure first. To remove
+    one, change this repository first.
+
+    A list that cannot be read refuses too, with no way around it: it lies in
+    the store that the release itself is written to, so a deploy that cannot
+    read it could not go live either. An OLD list is not noticed here. The lists
+    are applied together with the schedules and permissions they describe, and
+    the infrastructure's nightly comparison with AWS shows any that differ, also
+    after an edit by hand. The trader's schedules, writes and machine are out of
+    scope.
+    """
+    registry = load_registry()
+    try:
+        infrastructure = read_infrastructure(store)
+    except InfrastructureUnreadableError as exc:
+        raise SystemExit(f"cannot tell whether {args.sha} fits its infrastructure: {exc}") from exc
+    problems = misfits(infrastructure, registry)
+    if problems:
+        raise SystemExit(f"{args.sha} does not fit its infrastructure:\n" + "\n".join(problems))
+    expected = {name for name, row in registry.items() if row.dispatch == "scheduler"}
+    for name in sorted({*infrastructure.jobs.scheduled, *infrastructure.jobs.on_event} - expected):
+        print(f"::warning::{name} is still started, and no row of components.yaml expects it")
+    return 0
+
+
 def _flip(args: argparse.Namespace, store: Store) -> int:
     """Read the smoke manifest and flip only on `ok`.
 
@@ -660,13 +691,14 @@ def _run_id_from(sha: str, now: dt.datetime) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m crucible.deploy",
-        description="The four steps deploy.yml drives: publish, capture, flip, record.",
+        description="The steps deploy.yml drives: publish, capture, fit, flip, record.",
     )
     sub = parser.add_subparsers(dest="step", required=True)
 
     for name, help_text in (
         ("publish", "Upload the wheelhouse, wheel and release.json. Promotes nothing."),
         ("capture", "Write the releases/current version token, BEFORE the smoke."),
+        ("fit", "Refuse code that its schedules or permissions do not fit."),
         ("flip", "Read the smoke manifest and repoint releases/current on `ok`."),
         ("record", "Write the deploy's own run manifest, on both paths."),
     ):
@@ -712,9 +744,14 @@ def main(argv: list[str] | None = None) -> int:
             "letting this substitute a placeholder that answers nothing."
         )
     store = open_store(args.store)
-    return {"publish": _publish, "capture": _capture, "flip": _flip, "record": _record}[args.step](
-        args, store
-    )
+    steps = {
+        "publish": _publish,
+        "capture": _capture,
+        "fit": _fit,
+        "flip": _flip,
+        "record": _record,
+    }
+    return steps[args.step](args, store)
 
 
 if __name__ == "__main__":

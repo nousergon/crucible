@@ -18,10 +18,8 @@ wrote and nothing performed, in the one file whose entire purpose is
 declaring what is observed.
 
 The *schema* test is `I9847` deliverable 3. `crucible/schemas/` is the
-cross-repo contract surface — `nous-ergon-ops/tests/crossrepo/
-test_crucible_dispatch_lockstep.py` reads `components.yaml` across the repo
-boundary, which is what makes it a versioned artifact under the M0 contract
-discipline rather than a private config file. Pydantic is the in-process
+cross-repo contract surface, versioned under the M0 contract discipline.
+Pydantic is the in-process
 reader and does NOT replace the published schema; the schema is GENERATED
 from the model so there is one source of truth instead of two that must
 agree. Two files that must agree is the shape that has already drifted

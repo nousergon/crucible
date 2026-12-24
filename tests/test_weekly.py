@@ -81,17 +81,11 @@ def _assert_crucible_test_resolves(identifier: str) -> None:
 
 class TestDispatchVerifierCoverage:
     def test_every_dispatch_has_a_named_verifier(self) -> None:
-        """Keep the vocabulary and its verification evidence inseparable.
-
-        Crucible-side node ids are resolved below. Resolution of the
-        `nous-ergon-ops` ids is deferred until alpha-engine-config-I9878's
-        deliverable B makes that repository available in Crucible CI.
-        """
+        """Keep the vocabulary and its verification evidence inseparable."""
         _assert_dispatch_verifiers(DISPATCHES, DISPATCH_VERIFIERS)
         for identifiers in DISPATCH_VERIFIERS.values():
             for identifier in identifiers:
-                if not identifier.startswith("nous-ergon-ops/"):
-                    _assert_crucible_test_resolves(identifier)
+                _assert_crucible_test_resolves(identifier)
 
     def test_an_unverified_dispatch_fails_the_guard(self) -> None:
         """A vocabulary extension without evidence must make this guard red."""

@@ -243,8 +243,8 @@ def test_the_weekly_copy_is_the_sunday_dump():
 
 def test_the_layout_is_not_declared_before_its_write_grant():
     """``state_backups/`` stays out of crucible.keys until the job and its grant
-    land together: nous-ergon-ops's store-prefix lockstep guard fails on any
-    declared prefix that no identity is granted to write."""
+    land together: a release does not go live with a declared prefix that no
+    identity is granted to write."""
     from crucible import keys
 
     assert not [n for n in keys.__all__ if n.startswith("state_backup")]

@@ -1311,15 +1311,8 @@ class TestTheProducerRunsWithoutTheWeeklyArc:
             _dc.replace(arc_row, dispatch_workflow="board.yml")
 
     def test_the_workflow_named_by_the_row_is_the_one_that_actually_crons_it(self) -> None:
-        """The half of the claim this repository can check on its own.
-
-        The cross-repo lockstep guard
-        (`nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`)
-        asserts the `github-actions` vocabulary in both directions over every
-        row and every workflow. This asserts the one instance here too,
-        because a guard living only in the repository that cannot break it is
-        the exact defect I9878 was filed for.
-        """
+        """The board's cron keeps its time; `tests/test_workflow_triggers.py`
+        proves only that there is one."""
         import yaml
 
         named = load_registry()["board"].dispatch_workflow

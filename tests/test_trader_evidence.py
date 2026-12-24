@@ -68,10 +68,7 @@ class TestTheKeyIsOneStringBothSidesName:
 
     def test_it_sits_under_the_trader_prefix_beside_the_release_pin(self) -> None:
         """One top-level prefix for everything about the trader, and a fixed
-        key rather than a `def trader_evidence_key()` helper. The helper form
-        would enter the population `nous-ergon-ops`'s store-prefix lockstep
-        guard derives the spot-box runtime role's PutObject grants from,
-        granting that box a write on the one prefix it must not have."""
+        key rather than a `def trader_evidence_key()` helper."""
         assert TRADER_EVIDENCE_KEY.startswith("trader/")
         assert TRADER_PIN_KEY.startswith("trader/")
         assert TRADER_EVIDENCE_KEY != TRADER_PIN_KEY

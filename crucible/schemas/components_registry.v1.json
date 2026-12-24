@@ -288,7 +288,7 @@
   },
   "$id": "components_registry.v1",
   "additionalProperties": false,
-  "description": "`crucible/components.yaml`, whole.\n\nRead by this package AND, across the repo boundary, by\n`nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`, which\nis why it is a versioned artifact with a published schema rather than a\nprivate config file: the M0 contract discipline applies to every\ncross-repo artifact, and this is one.",
+  "description": "`crucible/components.yaml`, whole.\n\nA versioned artifact with a published schema, because other repositories\nmay read it.",
   "properties": {
     "components": {
       "additionalProperties": {

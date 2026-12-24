@@ -376,11 +376,10 @@ def derived_log_location(
         return f"cloudwatch:/crucible/{name}"
     if dispatch == "github-actions":
         if not dispatch_workflow:
-            # Unreachable through `ComponentsDocument` (the cross-repo lockstep
-            # guard requires a `dispatch_workflow` on every `github-actions`
-            # row), and it RAISES rather than returning None: a silent None
-            # here would make the caller skip the check for exactly the row
-            # whose declaration is already incomplete.
+            # Every `github-actions` row must have one. It RAISES rather than
+            # returning None: a silent None here would make the caller skip
+            # the check for exactly the row whose declaration is already
+            # incomplete.
             raise ValueError(
                 f"{name} declares dispatch 'github-actions' with no dispatch_workflow; "
                 "its log location cannot be derived and must not be guessed."
@@ -397,11 +396,8 @@ def derived_log_location(
 class ComponentsDocument(_Strict):
     """`crucible/components.yaml`, whole.
 
-    Read by this package AND, across the repo boundary, by
-    `nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`, which
-    is why it is a versioned artifact with a published schema rather than a
-    private config file: the M0 contract discipline applies to every
-    cross-repo artifact, and this is one.
+    A versioned artifact with a published schema, because other repositories
+    may read it.
     """
 
     model_config = ConfigDict(extra="forbid", json_schema_extra={"$id": "components_registry.v1"})
