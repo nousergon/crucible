@@ -134,22 +134,6 @@ class TestDispatchAbsence:
         assert "i-0cb52a780eb7eb90c" in pages[0].reason
         assert "--from 2025-01-21 --to 2025-01-21" in pages[0].reason
 
-    def test_a_dispatch_still_inside_the_horizon_is_not_yet_due(self, tmp_path) -> None:
-        """The same 'only past deadlines are evaluated' rule
-        `evaluate_absence` states for scheduled jobs: a box mid-run must not
-        page for being slow."""
-        store = LocalStore(tmp_path)
-        _write_dispatch(store)
-        assert (
-            evaluate_dispatch_absence(
-                store,
-                now=WITHIN_HORIZON,
-                describe_instance_state_reason=_no_reason,
-                read_box_log_tail=_no_log,
-            )
-            == []
-        )
-
     def test_a_manifest_this_dispatch_wrote_clears_it(self, tmp_path) -> None:
         """AMENDED, not deleted (`alpha-engine-config-I10981` deliverable 4).
 

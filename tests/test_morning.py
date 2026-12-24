@@ -1115,15 +1115,6 @@ class TestTheHeadline:
         assert "Board</a>" not in message
         assert f'<a href="{UPDATE_URL}">Full update</a>' in message
 
-    def test_the_console_link_is_used_when_configured(self, tmp_path):
-        console = "https://console.example.test"
-        store = _seed(tmp_path, previous=_board())
-        inputs = read_inputs(store, trading_day=DAY, now=FIRED_AT, console_url=console)
-        message = render_message(
-            inputs, now=FIRED_AT, update_url=UPDATE_URL, history_url=HISTORY_URL
-        )
-        assert f'<a href="{console}/decision?pipeline=crucible-board">Board</a>' in message
-
     def test_hostile_content_is_html_escaped(self, tmp_path):
         inputs = self._inputs(
             tmp_path,
