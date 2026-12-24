@@ -157,6 +157,9 @@ class FakeAws:
     def invoke(self, _request: dict) -> dict:
         return {"StatusCode": 202}
 
+    def publish(self, _request: dict) -> dict:
+        return {"MessageId": "page"}
+
     def put_object(self, request: dict) -> dict:
         if request.get("IfNoneMatch") == "*" and request["Key"] in self.objects:
             raise _refused("PreconditionFailed", "PutObject")

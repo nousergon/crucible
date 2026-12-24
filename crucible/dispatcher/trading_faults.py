@@ -2,12 +2,13 @@
 
 import datetime as dt
 import hashlib
+import re
 from collections.abc import Mapping
 from typing import TypedDict
 
 from crucible.dispatcher.aws import ListedObject
 from crucible.dispatcher.context import NEW_YORK_OFFSET, Context
-from crucible.dispatcher.contract import TRADING_JOBS, TRADING_WAKE_ROOT
+from crucible.dispatcher.contract import SYSTEM, TRADING_JOBS, TRADING_WAKE_ROOT
 from crucible.dispatcher.fixer import MAX_DETAIL, wake_fixer
 
 #: The words of an alert that make it a fault, and the fault's short name. First match wins.
@@ -30,15 +31,22 @@ UNIT_FAULTS = {
     "trader-reconcile": "reconcile-failed",
     "trader-serve": "serve-failed",
 }
-#: The watchdog's words that a fault is over, and how the names of the faults they end begin.
-RECOVERIES = {"session running again": "session-", "order book available": "book-missing"}
+#: The watchdog unit's words that a fault is over, and a pattern of the faults they end. A session
+#: that runs may still place nothing: only an order ends a day without orders.
+RECOVERIES = {
+    "session running again": "session-(?!no-orders)",
+    "order book available": "book-missing",
+    "order sent": "session-no-orders",
+}
 #: How the fixer's own reports begin.
 FIXER_REPORTS = ("Handled:", "Needs you:")
 FAILED_CHECK_MARK = "\u274c"
 
-#: Wakes per New York day, and how long a further fault joins the wake already at work.
+#: Wakes per New York day, those for one fault, and how long a further alert joins the wake already
+#: at work.
 WAKE_LIMIT = 3
-FOLD_WINDOW = dt.timedelta(hours=2)
+FAULT_LIMIT = 2
+FOLD_WINDOW = dt.timedelta(hours=1)
 #: How the names of a day's markers begin: a wake, numbered, and the end of a fault.
 WAKE = "wake-"
 CLEAR = "clear-"
@@ -51,13 +59,16 @@ class Alert(TypedDict, total=False):
     source: str | None
     alert_class: str | None
     body: str | None
+    delivery_tier: str | None
+    channels: dict[str, bool | None] | None
 
 
 def wake_for_trading_fault(context: Context, alert: Alert, sent_at: str) -> dict[str, object]:
-    """Wake the fixer once for each fault that stands, or add the fault to a wake already at work.
+    """Wake the fixer for a fault, or add the fault to the wake already at work.
 
-    A fault stands until the watchdog reports it over, or to the end of its day. Each fault leaves
-    a marker, woken or not: the fixer reads there what the day brought.
+    A fault that is back after the wait, with no word that it was over, wakes the fixer once more.
+    After that, or when the day's wakes are used up, a person is told. Each fault leaves a marker,
+    woken or not: the fixer reads there what the day brought.
     """
     fault, ended = trading_fault(alert), _ended_faults(alert)
     if (fault is None and ended is None) or not context.settings.sf_watch_router_function:
@@ -70,8 +81,8 @@ def wake_for_trading_fault(context: Context, alert: Alert, sent_at: str) -> dict
     now = context.now()
     folder = f"{TRADING_WAKE_ROOT}{day}/"
     if fault is None:
-        context.write_document(f"{folder}{CLEAR}{now:%H%M%S}.json", {"day": day, "ended": ended})
-        print(f"trading faults {ended}* on {day}: over")
+        context.write_document(f"{folder}{CLEAR}{now:%H%M%S%f}.json", {"day": day, "ended": ended})
+        print(f"trading faults {ended} on {day}: over")
         return {"woken": False, "kind": None, "ended": ended}
     identity = f"{day}|{fault}|{occurred.isoformat()}"
     dispatch_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
@@ -89,16 +100,17 @@ def wake_for_trading_fault(context: Context, alert: Alert, sent_at: str) -> dict
     }
     earlier = context.listed(folder)
     wakes = [item for item in earlier if item["Key"].startswith(folder + WAKE)]
+    waited = all(now - item["LastModified"] >= FOLD_WINDOW for item in wakes)
+    spent = len(wakes) >= WAKE_LIMIT or _wakes_for(context, fault, folder, earlier) >= FAULT_LIMIT
     claim = f"{folder}{WAKE}{len(wakes) + 1}.json"
-    if (
-        len(wakes) >= WAKE_LIMIT
-        or any(now - item["LastModified"] < FOLD_WINDOW for item in wakes)
-        or _stands(context, fault, folder, earlier)
-        # Last, because it takes the turn: of alerts that arrive together, one wakes the fixer.
-        or not context.created_document(claim, marker)
-    ):
-        context.write_document(f"{folder}fold-{now:%H%M%S}-{fault.replace(':', '-')}.json", marker)
+    # The claim takes the turn: of alerts that arrive together, one wakes the fixer.
+    if spent or not waited or not context.created_document(claim, marker):
+        name = fault.replace(":", "-")
+        context.write_document(f"{folder}fold-{now:%H%M%S}-{name}.json", marker)
         print(f"trading fault {fault} on {day}: folded ({len(wakes)} wake(s) today)")
+        unheard = spent and waited and not _reached_a_person(alert)
+        if unheard and context.created_document(f"{folder}page-{name}.json", marker):
+            _page(context, fault, day, body)
         return {"woken": False, "kind": fault, "folded": True}
     wake_fixer(
         context,
@@ -109,28 +121,43 @@ def wake_for_trading_fault(context: Context, alert: Alert, sent_at: str) -> dict
         cause=f"{fault}: {_first_line(body)[:300]}",
         detail=body[:MAX_DETAIL],
     )
-    # After the wake: a wake that failed must not keep the fault quiet for the rest of the day.
+    # After the wake: one that failed must not count as a repair that did not hold.
     context.write_document(claim, marker | {"woke": True})
     print(f"trading fault {fault} on {day}: sf-watch woken ({dispatch_id})")
     return {"woken": True, "kind": fault, "day": day, "dispatch_id": dispatch_id}
 
 
-def _stands(context: Context, fault: str, folder: str, earlier: list[ListedObject]) -> bool:
-    """Whether the fixer was woken for this fault today and nothing has ended the fault since."""
-    stands = False
+def _wakes_for(context: Context, fault: str, folder: str, earlier: list[ListedObject]) -> int:
+    """How often the fixer was woken for this fault today since the fault was last over."""
+    wakes = 0
     for item in sorted(earlier, key=lambda item: item["LastModified"]):
         name = item["Key"].removeprefix(folder)
         if name.startswith(WAKE):
             marker = context.read_document(item["Key"])
-            stands |= marker["kind"] == fault and marker["woke"] is True
+            wakes += marker["kind"] == fault and marker["woke"] is True
         elif name.startswith(CLEAR):
-            ended = context.read_document(item["Key"])["ended"]
-            stands &= not fault.startswith(str(ended))
-    return stands
+            ended = str(context.read_document(item["Key"])["ended"])
+            wakes = 0 if re.match(ended, fault) else wakes
+    return wakes
+
+
+def _reached_a_person(alert: Alert) -> bool:
+    """Whether the alert itself went to the chat or the pages topic, not only to a record."""
+    channels = alert.get("channels") or {}
+    return alert.get("delivery_tier") != "tracked-only" and any(channels.values())
+
+
+def _page(context: Context, fault: str, day: str, body: str) -> None:
+    context.topics.publish(
+        TopicArn=context.settings.pages_topic_arn,
+        Subject=f"{SYSTEM} trading fault {fault} needs a person",
+        Message=f"{fault} on {day}: the fixer is not woken for it again today.\n\n{body}",
+    )
+    print(f"trading fault {fault} on {day}: paged")
 
 
 def _ended_faults(alert: Alert) -> str | None:
-    """How the names of the faults begin that a watchdog's alert reports as over, or nothing."""
+    """The pattern of the faults the watchdog's unit reports as over, or nothing."""
     if not (alert.get("source") or "").endswith("v2-session-watchdog"):
         return None
     return _named_fault(_first_line(alert.get("body") or ""), RECOVERIES)

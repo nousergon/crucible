@@ -67,7 +67,7 @@ def test_the_fixer_wakes_without_the_facts(dispatcher) -> None:
 
 def test_one_bad_morning_starts_a_fixer_per_alert(dispatcher) -> None:
     _alert(dispatcher, HELD)
-    dispatcher.aws.now += dt.timedelta(hours=2, seconds=-1)
+    dispatcher.aws.now += dt.timedelta(hours=1, seconds=-1)
     assert _alert(dispatcher, "*v2 session X: RUN FAILED*")["folded"]
     assert len(dispatcher.aws.requests("invoke")) == 1
     # The fixer already at work reads the second fault from its marker.
@@ -75,21 +75,34 @@ def test_one_bad_morning_starts_a_fixer_per_alert(dispatcher) -> None:
     assert dispatcher.aws.document(folded)["kind"] == "session-run-failed"
 
 
-def test_a_bad_day_starts_a_fixer_every_two_hours(dispatcher) -> None:
+def test_a_bad_day_starts_a_fixer_every_hour(dispatcher) -> None:
     for words in ("HELD", "NO RUN RECORD", "RUN FAILED", "NO ORDERS PLACED"):
-        _alert(dispatcher, f"*v2 session X: {words}*")
-        dispatcher.aws.now += dt.timedelta(hours=2)
+        _alert(dispatcher, f"*v2 session X: {words}*", channels={"sns": None, "telegram": True})
+        dispatcher.aws.now += dt.timedelta(hours=1)
     assert len(dispatcher.aws.requests("invoke")) == 3
     assert len(dispatcher.aws.keys(WAKES)) == 4
+    # The chat had each of these alerts already.
+    assert dispatcher.aws.requests("publish") == []
 
 
-def test_a_standing_fault_wakes_again_or_a_new_one_never(dispatcher) -> None:
+def test_a_repair_that_did_not_hold_is_never_heard_of(dispatcher) -> None:
+    unit = {"source": "x/trader_unit_failed.py", "delivery_tier": "tracked-only"}
+    heard = []
+    for _ in range(4):
+        alert = _alert(dispatcher, "*FAILED: trader-reconcile.service*", **unit)
+        heard.append((alert["woken"], len(dispatcher.aws.requests("publish"))))
+        dispatcher.aws.now += dt.timedelta(hours=1)
+    assert heard == [(True, 0), (True, 0), (False, 1), (False, 1)]
+
+
+def test_a_session_that_runs_and_orders_nothing_counts_as_repaired(dispatcher) -> None:
+    running, order = "*v2 trading session running again*", "*BUY X: order sent* (not yet a fill)"
     woken = []
-    held, over = "*v2 trading session held; retried*", "*v2 trading session running again*"
-    for body in (held, held, over, held, held):
-        woken.append(_alert(dispatcher, body, "x/v2-session-watchdog")["woken"])
-        dispatcher.aws.now += dt.timedelta(hours=2)
-    assert woken == [True, False, False, True, False]
+    for over in ("", "", running, order):
+        _alert(dispatcher, over, "crucible-executor/v2-session-watchdog")
+        dispatcher.aws.now += dt.timedelta(hours=1)
+        woken.append(_alert(dispatcher, "*v2 session X: NO ORDERS PLACED*")["woken"])
+    assert woken == [True, True, False, True]
 
 
 def test_two_alerts_at_once_start_two_fixers(dispatcher, monkeypatch) -> None:

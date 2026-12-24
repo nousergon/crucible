@@ -19,6 +19,7 @@ from crucible.dispatcher.aws import (
     LambdaClient,
     ListedObject,
     S3Client,
+    SnsClient,
 )
 
 PRODUCTION = "prod"
@@ -117,6 +118,10 @@ class Context:
     @cached_property
     def functions(self) -> LambdaClient:
         return cast("LambdaClient", _client("lambda"))
+
+    @cached_property
+    def topics(self) -> SnsClient:
+        return cast("SnsClient", _client("sns"))
 
     def now(self) -> dt.datetime:
         return dt.datetime.now(dt.UTC)

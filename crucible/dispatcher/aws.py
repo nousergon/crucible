@@ -129,6 +129,10 @@ class CloudWatchClient(Protocol):
     def put_metric_data(self, **request: object) -> object: ...
 
 
+class SnsClient(Protocol):
+    def publish(self, **request: object) -> object: ...
+
+
 class LambdaContext(Protocol):
     aws_request_id: str
 
