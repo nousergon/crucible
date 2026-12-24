@@ -202,8 +202,16 @@ class TestTheRulingIsRequired:
         assert "RESERVED" in message
         assert "no proceed-anyway form" in message
 
-    def test_a_valid_reference_is_returned_unchanged(self) -> None:
-        assert assert_ruling_reference(RULING, action="test") == RULING
+    @pytest.mark.parametrize("ruling", [RULING, f"system-ops-I{290}"])
+    def test_a_valid_reference_is_returned_unchanged(self, ruling: str) -> None:
+        assert assert_ruling_reference(ruling, action="test") == ruling
+
+    def test_every_schema_accepts_the_rulings_that_the_code_accepts(self) -> None:
+        """Else the code would take a ruling and the record of it could not be written."""
+        schemas = Path(crucible.__file__).parent / "schemas"
+        for name in ("holdout_unseal", "sealed_holdout", "slot_bench"):
+            text = (schemas / f"{name}.v1.json").read_text()
+            assert json.dumps(RULING_REFERENCE_PATTERN) in text, name
 
     def test_the_pattern_is_anchored_at_both_ends(self) -> None:
         assert RULING_REFERENCE_PATTERN.startswith("^")

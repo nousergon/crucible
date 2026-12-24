@@ -25,7 +25,7 @@
     },
     "ruling": {
       "type": "string",
-      "pattern": "^alpha-engine-config-I[1-9][0-9]*$",
+      "pattern": "^(alpha-engine-config|system-ops)-I[1-9][0-9]*$",
       "description": "The human ruling that authorised this unseal, in the fleet reference format. Required by the schema AND refused before this document is built: an unseal with no named ruling is the thing the mechanism exists to prevent, not a field to leave blank."
     },
     "operator": {

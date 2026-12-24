@@ -100,6 +100,7 @@ from typing import Any
 import yaml
 
 from crucible.documents import read_store_document
+from crucible.holdout import RULING_REFERENCE_PATTERN
 from crucible.keys import v1_carryover_key
 from crucible.store import Store
 
@@ -177,7 +178,7 @@ V1_SLOT_TO_V2_SLOT: dict[str, str] = {
 }
 
 #: A ruling or issue reference, the tracker's own spelling.
-REFERENCE_PATTERN = re.compile(r"^alpha-engine-config-I[1-9][0-9]*$")
+REFERENCE_PATTERN = re.compile(RULING_REFERENCE_PATTERN)
 
 #: Evidence keys for v1 artifacts carry this prefix. The gate records a
 #: clause's evidence keys as lineage by reading them from the V2 store; a bare
