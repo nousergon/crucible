@@ -317,7 +317,7 @@ jobs:
       # pyproject.toml automatically once `--cov` is passed, so the ratchet
       # lives in one place. A drop below the measured floor fails this job.
       - name: Foundation tests
-        run: uv run --frozen pytest -c pyproject.toml -q --ignore=tests/acceptance --cov=crucible --cov-config=pyproject.toml --cov-report=term-missing
+        run: uv run --frozen pytest -c pyproject.toml -q -n auto --ignore=tests/acceptance --cov=crucible --cov-config=pyproject.toml --cov-report=term-missing
 
       # The percentage the step above just measured, handed to
       # coverage-badge.yml instead of measured a second time
