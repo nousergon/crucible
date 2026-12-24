@@ -434,8 +434,6 @@ class Box:
     def _publish_release(self) -> None:
         publish_v4(self.root / "s3" / STORE / "crucible", SHA)
         self.upload(f"s3://{STORE}/crucible/releases/current", json.dumps({"sha": SHA}))
-        for name in ("gitleaks-egress.toml", "gitleaks-custom.toml"):
-            self.upload(f"s3://{STORE}/crucible/llm-routing/{name}", "")
         self.upload("s3://registry/models.yaml", "")
 
     def publish_manifest(self, env: str, **facts: object) -> str:
