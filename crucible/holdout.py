@@ -113,14 +113,14 @@ UNSEAL_RECORD_SCHEMA_VERSION = "holdout_unseal.v1"
 #: payload, no write) and `--unseal` (the ruled read, which writes the record).
 HOLDOUT_JOB = "holdout"
 
-#: A fleet ruling reference, `<repo>-I<N>` with the repo fixed: the
-#: alpha-engine tracker is `alpha-engine-config` and no other repo's issue
-#: number means anything to it (see `~/.claude/CLAUDE.md`, "Reference
-#: format"). Anchored and digit-led so `alpha-engine-config-I0` and
+#: A fleet ruling reference, `<repo>-I<N>`, in one of the two repositories
+#: that hold rulings: `system-ops` takes new ones, `alpha-engine-config` keeps
+#: the old ones. No other repo's issue number is a ruling. Anchored and
+#: digit-led so `alpha-engine-config-I0` and
 #: `see alpha-engine-config-I123 maybe` are both refused — a reference a
 #: reader has to interpret is a reference that will be interpreted wrongly
 #: once.
-RULING_REFERENCE_PATTERN = r"^alpha-engine-config-I[1-9][0-9]*$"
+RULING_REFERENCE_PATTERN = r"^(alpha-engine-config|system-ops)-I[1-9][0-9]*$"
 _RULING_RE = re.compile(RULING_REFERENCE_PATTERN)
 
 _SCHEMA_DIR = Path(__file__).parent / "schemas"
@@ -171,7 +171,7 @@ def assert_ruling_reference(ruling: str | None, *, action: str) -> str:
     """
     if not ruling:
         raise UnsealRulingRequiredError(
-            f"{action} requires --ruling <alpha-engine-config-I<N>>, and none was given. "
+            f"{action} requires --ruling <system-ops-I<N>>, and none was given. "
             "Unsealing the holdout is a RESERVED matter (principles.md §3.2): it waits "
             "for a human ruling, and the ruling's reference is what the audit record at "
             f"{holdout_unseal_prefix()} is built around. There is no proceed-anyway form "
@@ -180,9 +180,9 @@ def assert_ruling_reference(ruling: str | None, *, action: str) -> str:
     if not _RULING_RE.match(ruling):
         raise UnsealRulingRequiredError(
             f"{ruling!r} is not a ruling reference. Expected {RULING_REFERENCE_PATTERN} — "
-            "the alpha-engine tracker is `alpha-engine-config`, so a bare number, another "
-            "repository's issue or a sentence naming one does not identify a ruling anyone "
-            "can look up later."
+            "rulings are issues of `system-ops`, or older ones of `alpha-engine-config`, so a "
+            "bare number, another repository's issue or a sentence naming one does not "
+            "identify a ruling anyone can look up later."
         )
     return ruling
 
