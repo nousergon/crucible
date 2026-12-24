@@ -158,6 +158,8 @@ class FakeAws:
         return {"StatusCode": 202}
 
     def put_object(self, request: dict) -> dict:
+        if request.get("IfNoneMatch") == "*" and request["Key"] in self.objects:
+            raise _refused("PreconditionFailed", "PutObject")
         self.objects[request["Key"]] = request["Body"]
         self.written_at[request["Key"]] = self.now
         return {}

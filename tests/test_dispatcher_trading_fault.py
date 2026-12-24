@@ -76,11 +76,28 @@ def test_one_bad_morning_starts_a_fixer_per_alert(dispatcher) -> None:
 
 
 def test_a_bad_day_starts_a_fixer_every_two_hours(dispatcher) -> None:
-    for _ in range(5):
-        _alert(dispatcher, HELD)
+    for words in ("HELD", "NO RUN RECORD", "RUN FAILED", "NO ORDERS PLACED"):
+        _alert(dispatcher, f"*v2 session X: {words}*")
         dispatcher.aws.now += dt.timedelta(hours=2)
     assert len(dispatcher.aws.requests("invoke")) == 3
-    assert len(dispatcher.aws.keys(WAKES)) == 5
+    assert len(dispatcher.aws.keys(WAKES)) == 4
+
+
+def test_a_standing_fault_wakes_again_or_a_new_one_never(dispatcher) -> None:
+    woken = []
+    held, over = "*v2 trading session held; retried*", "*v2 trading session running again*"
+    for body in (held, held, over, held, held):
+        woken.append(_alert(dispatcher, body, "x/v2-session-watchdog")["woken"])
+        dispatcher.aws.now += dt.timedelta(hours=2)
+    assert woken == [True, False, False, True, False]
+
+
+def test_two_alerts_at_once_start_two_fixers(dispatcher, monkeypatch) -> None:
+    _alert(dispatcher, HELD)
+    # The second alert lists the day before the first one's marker is there.
+    monkeypatch.setattr(dispatcher.aws, "list_objects_v2", lambda _request: {})
+    assert _alert(dispatcher, "*v2 session X: RUN FAILED*")["folded"]
+    assert len(dispatcher.aws.requests("invoke")) == 1
 
 
 def test_an_alert_without_its_own_time_is_lost(dispatcher) -> None:
