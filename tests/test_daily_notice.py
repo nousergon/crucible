@@ -23,9 +23,11 @@ from crucible.daily_chain import DAILY_CHAIN_SERVE_ORDER
 from crucible.daily_notice import (
     NOTICE_SOURCE,
     ORDER_BOOK_METRIC,
+    PNL_METRIC,
     RunReading,
     daily_runs,
     order_book_line,
+    pnl_line,
     read_runs,
     render_notice,
     send_notice,
@@ -78,7 +80,10 @@ def _clean_day(store: LocalStore, *, skip: tuple[str, ...] = ()) -> None:
     for job, slot in daily_runs():
         if job in skip:
             continue
-        metrics = [_metric(ORDER_BOOK_METRIC)] if job == "trader.session" else []
+        metrics = {
+            "trader.session": [_metric(ORDER_BOOK_METRIC)],
+            "trader.reconcile": [_metric(PNL_METRIC, value=-1234.5)],
+        }.get(job, [])
         _write(store, job, slot, metrics=metrics)
 
 
@@ -143,6 +148,7 @@ class TestRender:
         assert message.splitlines() == [
             f"<b>v2 pipelines {DAY}: 6 of 6 succeeded</b>",
             "Order book: written.",
+            "P&amp;L: -$1,234.50 (ledger).",
             "No action needed.",
         ]
 
@@ -153,6 +159,7 @@ class TestRender:
         assert message.splitlines() == [
             f"<b>v2 pipelines {DAY}: 5 of 6 succeeded — missing: trader.session</b>",
             "Order book: missing (trader.session missing).",
+            "P&amp;L: -$1,234.50 (ledger).",
             f"Look at runs/trader.session/{DAY}/ first; failures and absences also page.",
         ]
 
@@ -167,7 +174,7 @@ class TestRender:
         lines = render_notice(DAY, read_runs(store, DAY)).splitlines()
         assert lines[0] == f"<b>v2 pipelines {DAY}: 6 of 6 succeeded</b>"
         assert lines[1] == "Order book: FAILED (AccessDenied)."
-        assert lines[2].startswith(f"Look at runs/trader.session/{DAY}/")
+        assert lines[3].startswith(f"Look at runs/trader.session/{DAY}/")
 
     def test_failed_and_missing_are_grouped(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -187,6 +194,30 @@ class TestRender:
             {"metrics": [_metric(ORDER_BOOK_METRIC, "FAIL", status_reason="x: <b>")]},
         )
         assert "&lt;b&gt;" in render_notice(DAY, [reading])
+
+
+class TestPnlLine:
+    def _reconcile(self, *metrics: dict[str, object], state: str = "ok") -> RunReading:
+        return RunReading("trader.reconcile", None, state, {"metrics": list(metrics)})
+
+    def test_a_gain_is_signed(self) -> None:
+        line = pnl_line(self._reconcile(_metric(PNL_METRIC, value=10239.0)))
+        assert line == "P&L: +$10,239.00 (ledger)."
+
+    def test_an_unknown_day_is_never_zero(self) -> None:
+        row = _metric(PNL_METRIC, "UNREPORTED", value=None, status_reason="no settled close")
+        assert pnl_line(self._reconcile(row)) == "P&L: unknown (no settled close)."
+
+    def test_a_non_finite_value_is_never_money(self) -> None:
+        line = pnl_line(self._reconcile(_metric(PNL_METRIC, value=float("nan"))))
+        assert line is not None and line.startswith("P&L: unknown")
+
+    def test_no_row_says_so(self) -> None:
+        assert pnl_line(self._reconcile()) == f"P&L: not recorded (no {PNL_METRIC} row)."
+
+    def test_a_reconcile_that_did_not_succeed_adds_no_line(self) -> None:
+        assert pnl_line(self._reconcile(state="failed")) is None
+        assert pnl_line(RunReading("trader.reconcile", None, "missing")) is None
 
 
 class TestSend:

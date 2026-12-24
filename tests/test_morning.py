@@ -91,7 +91,7 @@ from crucible.morning import (
 )
 from crucible.store import LocalStore
 
-TRACKER_REPO = "nousergon/alpha-engine-config"
+TRACKER_REPO = "nousergon/system-ops"
 
 
 def _message_output(manifest: dict) -> dict:

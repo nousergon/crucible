@@ -41,7 +41,7 @@ renders everything the old message rendered — the ladder, the §6.1 schedule,
 moved-since, acceptance, silence, the board link, store key and stamps — as
 GitHub-flavored Markdown, with no character budget: it is posted as a
 comment on the rolling `[v2 board] daily update` issue in the private
-`alpha-engine-config` tracker (`nousergon_lib.gates.tracker`, App-minted token — an
+`system-ops` tracker (`nousergon_lib.gates.tracker`, App-minted token — an
 Actions token cannot reach a different, private repository), one comment per
 delivery, and its own filed copy sits at `update.md` beside the manifest.
 :func:`render_history_body` regenerates that SAME issue's own BODY into a
@@ -98,7 +98,7 @@ from nousergon_lib.gates.report import UndeliveredError, wire_length
 from crucible.calendar import previous_trading_day
 from crucible.console.classify import not_yet_due
 from crucible.documents import load_store_document, read_document, read_listed_document
-from crucible.gate import LADDER_KEY, PHASES, TRACKER_REPO, tracker_adapter
+from crucible.gate import LADDER_KEY, PHASES, tracker_adapter
 from crucible.keys import (
     BOARD_CURRENT_KEY,
     BOARD_HTML_KEY,
@@ -190,8 +190,11 @@ DELIVERY_SOURCE = f"crucible-v2/{MORNING_JOB}"
 #: them at a dedicated `nousergon/crucible` tracker issue and a non-
 #: notifying Telegram destination so `report.morning` can run for real,
 #: nightly, without reaching Brian's real operator chat or the real
-#: `alpha-engine-config` tracker.
+#: `system-ops` tracker.
 TRACKER_REPO_OVERRIDE_VAR = "CRUCIBLE_MORNING_TRACKER_REPO"
+#: Where the report and its incidents go. `crucible.gate.TRACKER_REPO` is the
+#: older tracker, kept only for the phase issues that already live there.
+REPORT_REPO = "nousergon/system-ops"
 TELEGRAM_DESTINATION_OVERRIDE_VAR = "CRUCIBLE_MORNING_TELEGRAM_DESTINATION"
 
 #: The board states that mean "nobody can read this", as opposed to "this
@@ -319,7 +322,7 @@ FORBIDDEN_PROGRESS_TOKENS: tuple[str, ...] = (
 WITHHELD_NOTE = "plan §12 rule 3"
 
 #: The title of the rolling issue `render_full_update`'s markdown is posted
-#: to, once per delivery, in the private `alpha-engine-config` tracker
+#: to, once per delivery, in the private `system-ops` tracker
 #: (`alpha-engine-config-I10123`). A literal, not derived from anything —
 #: `Tracker.find_issue_by_title` searches for it verbatim, and the
 #: same string is the CREATE payload's title the one time a day ever needs
@@ -1348,15 +1351,14 @@ def _tracker_repo() -> str:
 
     **Overridable** (`alpha-engine-config-I10458`, `TRACKER_REPO_OVERRIDE_
     VAR`) — unset in production, so every existing caller sees
-    `crucible.gate.TRACKER_REPO` (`nousergon/alpha-engine-config`)
-    unchanged. The integration tier points this at a dedicated rolling
+    `REPORT_REPO` unchanged. The integration tier points this at a dedicated rolling
     issue on the PUBLIC `nousergon/crucible` repo instead: the fleet App
     already holds `Issues: write` org-wide (`nousergon_lib.gates.tracker`),
     so the same credential reaches either repo unchanged — the override
     exists to keep nightly synthetic content out of the PRIVATE production
     tracker, not to route around a credential this adapter never had.
     """
-    return optional_env(TRACKER_REPO_OVERRIDE_VAR, default=TRACKER_REPO)
+    return optional_env(TRACKER_REPO_OVERRIDE_VAR, default=REPORT_REPO)
 
 
 def deliver(

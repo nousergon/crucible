@@ -77,7 +77,6 @@ def _ask_for_incident(context: Context, folder: str, day: str, tries: int, reaso
             "attempts": tries,
             "failed_stage": _failed_stage(reason),
             "reason": reason[-MAX_REASON:],
-            "file_as": {"repo": "alpha-engine-config", "label": "incident"},
             "written_at": context.now_text(),
         },
     )

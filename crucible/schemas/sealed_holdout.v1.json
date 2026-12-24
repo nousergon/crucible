@@ -43,7 +43,7 @@
         },
         "ruling": {
           "type": "string",
-          "pattern": "^alpha-engine-config-I[1-9][0-9]*$",
+          "pattern": "^(alpha-engine-config|system-ops)-I[1-9][0-9]*$",
           "description": "The ruling that authorised SEALING this holdout, where one exists. Optional: sealing reserves data and needs no ruling; UNSEALING releases it and always does."
         }
       }

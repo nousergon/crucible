@@ -154,6 +154,7 @@ __all__ = [
     "evaluate_absence",
     "evaluate_dispatch_absence",
     "evaluate_failure",
+    "failure_page",
     "evaluate_held_session",
     "evaluate_order_book",
     "evaluate_back_office_breaks",
@@ -168,6 +169,7 @@ __all__ = [
     "pages_in_range",
     "pages_in_window",
     "pages_topic_subscribers",
+    "page_failed_run",
     "parse_now_override",
     "send",
     "sweep",
@@ -1976,18 +1978,73 @@ def evaluate_failure(
                     )
                 )
             for _key, manifest in listed.documents:
-                if manifest.get("status") == "failed":
-                    pages.append(
-                        Page(
-                            condition="failure",
-                            job=name,
-                            trading_day=trading_day,
-                            reason=manifest.get("reason") or "(the manifest recorded no reason)",
-                            run_id=manifest.get("run_id") or _UNPARSEABLE_RUN_ID,
-                            synthetic=manifest_synthetic_marker(manifest),
-                        )
-                    )
+                page = failure_page(name, trading_day, manifest)
+                if page is not None:
+                    pages.append(page)
     return pages
+
+
+def failure_page(job: str, trading_day: dt.date, manifest: Mapping[str, object]) -> Page | None:
+    """The failure page for one manifest, or None when it did not fail.
+
+    The ONE construction of a failure page, shared by the sweep
+    (:func:`evaluate_failure`) and the at-once page a money-path job files
+    on its own failure (:func:`page_failed_run`), so both derive the same
+    incident identity and :func:`emit` sends it once.
+    """
+    if manifest.get("status") != "failed":
+        return None
+    return Page(
+        condition="failure",
+        job=job,
+        trading_day=trading_day,
+        reason=str(manifest.get("reason") or "(the manifest recorded no reason)"),
+        run_id=str(manifest.get("run_id") or _UNPARSEABLE_RUN_ID),
+        synthetic=manifest_synthetic_marker(manifest),
+    )
+
+
+def page_failed_run(
+    store: Store,
+    *,
+    job: str,
+    trading_day: dt.date,
+    discriminator: str | None,
+    transport: Callable[..., object] | None = None,
+    now: dt.datetime | None = None,
+) -> list[str]:
+    """Page one failed run AT ONCE, through the sweep's own page, grouping and bus.
+
+    `alpha-engine-config-I16157`. The sweep runs at 21:00 ET, so a
+    `serve.daily` that fails at 22:15 ET -- no feed for the next session --
+    used to page about 23 hours later, after that session had traded without
+    it. The serving job calls this on its own failure. It is not a third page
+    condition: it is the FAILURE condition, evaluated for one manifest when
+    that manifest is written instead of at the next sweep, and the sweep's
+    later observation of the same incident advances the same bus row rather
+    than sending again (:func:`emit`).
+
+    Returns the bus keys written or advanced; ``[]`` when the manifest is
+    absent or did not fail.
+    """
+    key = manifest_key(job, trading_day.isoformat(), discriminator=discriminator)
+    if not store.exists(key):
+        return []
+    read = read_listed_document(store, key)
+    if read.document is None:
+        page: Page | None = Page(
+            condition="failure",
+            job=job,
+            trading_day=trading_day,
+            reason=f"manifest at {key} is unreadable: {read.problem}",
+            run_id=_UNPARSEABLE_RUN_ID,
+            synthetic=None,
+        )
+    else:
+        page = failure_page(job, trading_day, read.document)
+    if page is None:
+        return []
+    return emit(store, group_pages([page]), sweep_run_id=None, transport=transport, now=now)
 
 
 #: A failure page needs a run_id (Page.__post_init__), and a manifest that
