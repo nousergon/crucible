@@ -16,10 +16,11 @@ is published, so a file the reconcile would refuse never reaches the store.
 - ``early_dividend_credits``: a dividend the broker credited BEFORE its pay
   date, so the pay date must not expect the cash a second time.
 
-Every reader raises :class:`LedgerDeclarationError` on a malformed document.
-An absent document declares nothing: every declaration only ever stops the
-reconcile from expecting cash, so without it the reconcile expects the cash and
-pages, which is loud, never silent.
+Every reader raises :class:`LedgerDeclarationError` on a malformed document
+and on an absent one. Absent is unknown, never "none": a lost entitlements
+file would drop a dividend the broker still owes from the owed list, and the
+reconcile would then report clean cash while that dividend went unpaid. A
+tree with nothing to declare publishes the document with an empty list.
 """
 
 from __future__ import annotations
@@ -246,16 +247,25 @@ def parse_early_credits(raw: bytes, *, source: str) -> tuple[DeclaredEarlyCredit
     return _unique(items, "early credit")
 
 
+def _required(store: Store, key: str) -> bytes:
+    if not store.exists(key):
+        raise LedgerDeclarationError(
+            f"{key}: absent. A declaration with nothing to declare is published "
+            "with an empty list; a missing one is unknown, never none"
+        )
+    return store.get_bytes(key)
+
+
 def read_entitlements(store: Store) -> tuple[DeclaredEntitlement, ...]:
     key = strategy_ledger_key(DIVIDEND_ENTITLEMENTS)
-    return parse_entitlements(store.get_bytes(key), source=key) if store.exists(key) else ()
+    return parse_entitlements(_required(store, key), source=key)
 
 
 def read_waivers(store: Store) -> tuple[DeclaredWaiver, ...]:
     key = strategy_ledger_key(DIVIDEND_WAIVERS)
-    return parse_waivers(store.get_bytes(key), source=key) if store.exists(key) else ()
+    return parse_waivers(_required(store, key), source=key)
 
 
 def read_early_credits(store: Store) -> tuple[DeclaredEarlyCredit, ...]:
     key = strategy_ledger_key(EARLY_DIVIDEND_CREDITS)
-    return parse_early_credits(store.get_bytes(key), source=key) if store.exists(key) else ()
+    return parse_early_credits(_required(store, key), source=key)

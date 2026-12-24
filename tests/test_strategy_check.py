@@ -13,6 +13,7 @@ from crucible.registration import RecipeLoad
 from crucible.slots.arms import load_arm_specs
 from crucible.slots.inputs import InputRefusal
 
+LEDGER = ("dividend_entitlements", "dividend_waivers", "early_dividend_credits")
 BANDS = "regime:\n  normal_at: -1\n  stressed_at: 0\n  crisis_at: 1\n"
 
 
@@ -31,7 +32,9 @@ def test_every_unreadable_missing_or_unread_file_is_named(
     assert [line.split(": ")[0] for line in capsys.readouterr().err.splitlines()] == [
         "arms/u",  # the copy names an arm that is not its file's name
         *("arms/r", "arms/m", "arms/s"),  # no recipes at all
-        *("holdout.json", "slots/attribution.yaml", "slots/s.yaml", "v1_carryover.yaml"),
+        "holdout.json",
+        *(f"ledger/{name}.json" for name in LEDGER),  # absent is unknown, never "none"
+        *("slots/attribution.yaml", "slots/s.yaml", "v1_carryover.yaml"),
         "arms/u/typo.yml",  # not a file the tree holds
     ]
 

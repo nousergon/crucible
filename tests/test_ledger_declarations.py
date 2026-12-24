@@ -131,9 +131,9 @@ def test_a_second_declaration_for_one_dividend_is_refused(
 
 def test_the_readers_take_the_store_keys(tmp_path: Path) -> None:
     store = LocalStore(root=tmp_path)
-    assert (
-        ld.read_entitlements(store) == ld.read_waivers(store) == ld.read_early_credits(store) == ()
-    )
+    for read in (ld.read_entitlements, ld.read_waivers, ld.read_early_credits):
+        with pytest.raises(ld.LedgerDeclarationError, match="absent"):
+            read(store)
     for name, list_key, entry in (
         (ld.DIVIDEND_ENTITLEMENTS, "entitlements", ENTITLEMENT),
         (ld.DIVIDEND_WAIVERS, "waivers", WAIVER),
