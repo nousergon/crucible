@@ -385,7 +385,10 @@ def _fit(args: argparse.Namespace, store: Store) -> int:
         raise SystemExit(f"cannot tell whether {args.sha} fits its infrastructure: {exc}") from exc
     problems = misfits(infrastructure, registry)
     if problems:
-        raise SystemExit(f"{args.sha} does not fit its infrastructure:\n" + "\n".join(problems))
+        raise SystemExit(
+            f"{args.sha} does not fit its infrastructure. Nothing went live. Change the"
+            " infrastructure first, then run this deploy again:\n" + "\n".join(problems)
+        )
     expected = {name for name, row in registry.items() if row.dispatch == "scheduler"}
     for name in sorted({*infrastructure.jobs.scheduled, *infrastructure.jobs.on_event} - expected):
         print(f"::warning::{name} is still started, and no row of components.yaml expects it")
