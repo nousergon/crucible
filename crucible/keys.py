@@ -156,6 +156,7 @@ __all__ = [
     "strategy_arm_key",
     "strategy_arms_prefix",
     "strategy_holdout_key",
+    "strategy_ledger_key",
     "strategy_slot_key",
     "strategy_slots_prefix",
     "trader_broker_statement_key",
@@ -1069,6 +1070,16 @@ def v1_carryover_key() -> str:
     `v1_arms_carried_or_excluded`.
     """
     return "strategy/current/v1_carryover.yaml"
+
+
+def strategy_ledger_key(name: str) -> str:
+    """A trader ledger declaration, inside the synced strategy tree.
+
+    Each names broker events by ticker, amount and ruling, so it is private and
+    is authored with the rest of the tree. `crucible.ledger_declarations` reads
+    it, for the trader's reconcile and for `crucible.strategy_check`.
+    """
+    return f"strategy/current/ledger/{name}.json"
 
 
 def strategy_holdout_key() -> str:

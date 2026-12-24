@@ -28,6 +28,7 @@ from crucible.carryover import parse_ledger
 from crucible.config import STRATEGY_PREFIX
 from crucible.holdout import read_sealed_holdout
 from crucible.keys import strategy_slot_key, v1_carryover_key
+from crucible.ledger_declarations import read_early_credits, read_entitlements, read_waivers
 from crucible.portfolio import load_portfolio_params_from_store
 from crucible.regime import RegimeParams
 from crucible.registration import load_registrable_recipes
@@ -52,6 +53,9 @@ def _regime(store: Store) -> object:
 #: Every document outside `arms/`, and the function that reads it.
 _DOCUMENTS: dict[str, Callable[[Store], object]] = {
     "holdout.json": read_sealed_holdout,
+    "ledger/dividend_entitlements.json": read_entitlements,
+    "ledger/dividend_waivers.json": read_waivers,
+    "ledger/early_dividend_credits.json": read_early_credits,
     "slots/attribution.yaml": lambda store: load_attribution_params_from_store(store=store),
     "slots/regime.yaml": _regime,
     "slots/s.yaml": lambda store: load_portfolio_params_from_store("s", store=store),
