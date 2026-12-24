@@ -54,6 +54,8 @@ class Access(BaseModel):
     resources: tuple[str, ...] = Field(min_length=1)
     #: Tagged, not declared, and known: what is waiting to be deleted.
     leaving: tuple[str, ...] = ()
+    #: Where the jobs may write in the store, as in their role's policy: `runs/*`.
+    runtime_writes: tuple[str, ...] = ()
     #: When the store last wrote the document. `None` on a local store.
     written_at: dt.datetime | None = None
 
@@ -76,6 +78,9 @@ class Jobs(BaseModel):
     resources: tuple[str, ...] = Field(min_length=1)
     #: EC2 types that each started machine brings along with the tag.
     launches: tuple[str, ...] = ()
+    #: The jobs that start at a fixed time, and those that an event starts.
+    scheduled: tuple[str, ...] = ()
+    on_event: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
