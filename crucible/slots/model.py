@@ -4998,6 +4998,38 @@ _RECONSTRUCTION_RTOL = 1e-9
 _RECONSTRUCTION_ATOL = 1e-12
 
 
+def _reconstruction_worst(
+    names: Sequence[str], rederived: dict[str, float], published: dict[str, float]
+) -> str:
+    """The element that fails the reconstruction proof by the most, described.
+
+    Ranked by EXCESS OVER ITS OWN TOLERANCE, ``|a - b| - (atol + rtol * |b|)``
+    — the exact quantity :func:`numpy.allclose` compares against zero — never
+    by absolute difference (`alpha-engine-config-I16381`). The tolerance is
+    per element, so the name with the largest absolute difference can be
+    comfortably inside its own band while a near-zero name, whose band
+    collapses to ``atol``, is the one that failed: a name near 0.5 with a
+    1.8e-10 difference sits inside its ~5e-10 band and must not be named. A
+    non-finite comparison (NaN on either side) ranks first, since
+    :func:`numpy.allclose` fails it for any tolerance. Diagnostic only: the
+    pass/fail decision stays the ``np.allclose`` call in
+    :func:`_carried_forward_fit`.
+    """
+    a = np.asarray([rederived[n] for n in names], dtype="float64")
+    b = np.asarray([published[n] for n in names], dtype="float64")
+    tolerance = _RECONSTRUCTION_ATOL + _RECONSTRUCTION_RTOL * np.abs(b)
+    with np.errstate(invalid="ignore"):
+        excess = np.abs(a - b) - tolerance
+    excess = np.where(np.isnan(excess), np.inf, excess)
+    i = int(np.argmax(excess))
+    got, want, band = float(a[i]), float(b[i]), float(tolerance[i])
+    return (
+        f"worst over tolerance {names[i]}: {got!r} vs {want!r}, "
+        f"|diff| {abs(got - want)!r} > tolerance {band!r} "
+        f"(atol {_RECONSTRUCTION_ATOL!r} + rtol {_RECONSTRUCTION_RTOL!r} x |published|)"
+    )
+
+
 def _sessions_after(anchor: str, trading_day: str) -> int:
     """Trading sessions in ``(anchor, trading_day]`` — the age of a fit."""
     from crucible.calendar import is_trading_day  # noqa: PLC0415 - avoids a cycle
@@ -5115,12 +5147,11 @@ def _carried_forward_fit(
         rtol=_RECONSTRUCTION_RTOL,
         atol=_RECONSTRUCTION_ATOL,
     ):
-        worst = max(names, key=lambda n: abs(rederived[n] - published[n]))
         raise FitReconstructionError(
             f"arm {recipe.arm_id!r}: the fit re-derived as of {anchor} does not reproduce "
-            f"the cross-section its fitting run published for {anchor} (worst {worst}: "
-            f"{rederived[worst]!r} vs {published[worst]!r}). The inputs or the code under "
-            "the fit changed, so these are not the weights that were graded."
+            f"the cross-section its fitting run published for {anchor} "
+            f"({_reconstruction_worst(names, rederived, published)}). The inputs or the "
+            "code under the fit changed, so these are not the weights that were graded."
         )
     return fit, version
 
