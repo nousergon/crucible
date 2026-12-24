@@ -21,82 +21,15 @@ import pytest
 from crucible import autonomy
 from crucible.autonomy import (
     ArchiveMissingError,
-    StackUnmeasurableError,
     count_operator_actions,
-    machine_principals,
 )
-from crucible.tags import StackNotAppliedError
 
 START = dt.date(2026, 8, 3)
 END = dt.date(2026, 8, 4)
 
-#: The default machine roles a fake stack carries in this suite — synthetic
-#: names, matching the shape (not the value) of the five-literal tuple this
-#: allowlist used to be before `alpha-engine-config-I10156`. Not
-#: `crucible-v2-*`: `tests/test_no_infra_literals.py`'s `IDENTITY_NAME_PATTERN`
-#: forbids that prefix anywhere in this public tree, fixtures included.
-DEFAULT_MACHINE_ROLES = (
-    "test-runtime",
-    "test-dispatcher",
-    "test-scheduler",
-    "test-deploy",
-    "test-stack-check",
-)
-
-
-class _FakeCfn:
-    """A CloudFormation stand-in over an in-memory list of IAM::Role names.
-
-    Mirrors `crucible.tags._stack_resources`'s own reading of
-    `list_stack_resources`: one paginator, one page, `StackResourceSummaries`
-    entries carrying `LogicalResourceId`/`ResourceType`/`PhysicalResourceId`.
-    `extra` lets a test add non-role resources to prove the filter excludes
-    them, and `missing=True` models a stack that does not exist at all.
-    """
-
-    def __init__(
-        self,
-        roles: tuple[str, ...] = DEFAULT_MACHINE_ROLES,
-        *,
-        extra: tuple[tuple[str, str, str], ...] = (),
-        missing: bool = False,
-    ) -> None:
-        self._roles = roles
-        self._extra = extra
-        self._missing = missing
-
-    def get_paginator(self, name: str):
-        assert name == "list_stack_resources"
-        roles, extra, missing = self._roles, self._extra, self._missing
-
-        class _Paginator:
-            def paginate(self, *, StackName: str):  # noqa: N803 - boto3's shape
-                if missing:
-                    raise _validation_error(StackName)
-                summaries = [
-                    {
-                        "LogicalResourceId": f"Role{i}",
-                        "ResourceType": "AWS::IAM::Role",
-                        "PhysicalResourceId": role,
-                    }
-                    for i, role in enumerate(roles)
-                ]
-                summaries.extend(
-                    {"LogicalResourceId": lid, "ResourceType": kind, "PhysicalResourceId": pid}
-                    for lid, kind, pid in extra
-                )
-                yield {"StackResourceSummaries": summaries}
-
-        return _Paginator()
-
-
-def _validation_error(stack: str) -> Exception:
-    class _ClientError(Exception):
-        response = {
-            "Error": {"Code": "ValidationError", "Message": f"Stack [{stack}] does not exist"}
-        }
-
-    return _ClientError(f"Stack [{stack}] does not exist")
+#: Synthetic names: `tests/test_no_infra_literals.py` forbids the real ones
+#: anywhere in this public tree, fixtures included.
+MACHINES = frozenset({"test-runtime", "test-dispatcher"})
 
 
 class _FakeS3:
@@ -184,8 +117,7 @@ def _record(**over) -> dict:
         "readOnly": False,
         "requestID": "req-1",
         # "crucible-v2" is the marker `count_operator_actions` matches on by
-        # default (the stack name, which legitimately stays a literal —
-        # `crucible/config.py`'s own `DEFAULT_STACK_NAME`); the suffix here
+        # default; the suffix here
         # is a synthetic fixture function, never a real Lambda name.
         "requestParameters": {"functionName": "crucible-v2-fixture-function"},
         "userIdentity": {
@@ -241,12 +173,7 @@ def _count(client, **over):
         "prefix": f"{ARCHIVE_PREFIX}/us-east-1",
         "start": START,
         "end": END,
-        # A default fake stack, standing in for `machine_principals`'s own
-        # CloudFormation read. Every test below that reaches the classify-a-
-        # record path exercises the derivation through this, never through a
-        # real boto3 client — a test proving the archive-only refusals
-        # (empty bucket, uncovered window) never reaches it at all.
-        "cfn": _FakeCfn(),
+        "machines": MACHINES,
     }
     kwargs.update(over)
     return count_operator_actions(client, **kwargs)
@@ -351,7 +278,6 @@ class TestCounting:
                 "sessionContext": {"sessionIssuer": {"userName": "some-new-role"}},
             }
         )
-        assert "some-new-role" not in machine_principals(_FakeCfn())
         assert _count(_archive({START: [stranger]})).count == 1
 
     def test_a_read_only_call_does_not_count(self) -> None:
@@ -546,108 +472,6 @@ class TestTheReadIsStreamedNotAccumulated:
         assert {r["requestID"] for r in read.records} == {f"req-{i}" for i in range(16)}
 
 
-class TestMachinePrincipalsIsDerivedFromTheStack:
-    """`alpha-engine-config-I10307`: the allowlist is no longer a hand-kept
-    environment variable — it is read from the `crucible-v2` stack's own
-    `AWS::IAM::Role` resources, so it cannot drift the way
-    `CRUCIBLE_MACHINE_PRINCIPALS` did (nine of fourteen real roles silently
-    absent, discovered only by hand on 2026-09-09). `_FakeCfn` mirrors
-    `crucible.tags._stack_resources`'s own `list_stack_resources` reading."""
-
-    def test_derives_role_names_from_the_stack(self) -> None:
-        assert machine_principals(_FakeCfn(("role-a", "role-b"))) == ("role-a", "role-b")
-
-    def test_the_result_is_sorted_and_deduplicated(self) -> None:
-        assert machine_principals(_FakeCfn(("role-b", "role-a", "role-a"))) == (
-            "role-a",
-            "role-b",
-        )
-
-    def test_non_role_resources_are_excluded(self) -> None:
-        """A stack lists Lambdas, buckets, schedules — only `AWS::IAM::Role`
-        resources are principals a CloudTrail record can name as an actor."""
-        cfn = _FakeCfn(
-            ("role-a",),
-            extra=(
-                ("Bucket", "AWS::S3::Bucket", "some-bucket"),
-                ("Fn", "AWS::Lambda::Function", "fn"),
-            ),
-        )
-        assert machine_principals(cfn) == ("role-a",)
-
-    def test_adding_a_role_to_the_stack_grows_the_derived_set_with_no_other_edit(self) -> None:
-        """Policy §7.4 — the closes-when proof for `alpha-engine-config-
-        I10307`, and the exact shape the mechanism it replaces would have
-        FAILED: the prior `CRUCIBLE_MACHINE_PRINCIPALS` was a hand-kept
-        environment tuple, so adding a role to the stack (this fixture) would
-        not have changed it at all — that silent non-growth is precisely how
-        nine of fourteen real machine identities went missing. Against the
-        derivation this fixture feeds, growing the fixture growing the
-        answer is the whole point; against the old code, this call would not
-        even type-check (`machine_principals()` took no arguments) — verified
-        by inspection of `crucible/autonomy.py` on `main` prior to this
-        change (`git show main:crucible/autonomy.py`).
-        """
-        before = machine_principals(_FakeCfn(DEFAULT_MACHINE_ROLES))
-        grown = (*DEFAULT_MACHINE_ROLES, "a-newly-added-role")
-        after = machine_principals(_FakeCfn(grown))
-        assert "a-newly-added-role" not in before
-        assert "a-newly-added-role" in after
-        assert len(after) == len(before) + 1
-
-    def test_an_undescribable_stack_is_unmeasurable_never_zero(self) -> None:
-        """An empty derived allowlist would score every machine action as a
-        human touch, rendering a fully autonomous month as a fully manual
-        one — the same UNMEASURABLE-never-zero shape the archive read
-        enforces. A stack that cannot be described RAISES rather than
-        returning an empty tuple."""
-        with pytest.raises(StackUnmeasurableError, match="does not exist"):
-            machine_principals(_FakeCfn(missing=True))
-
-    def test_a_stack_with_no_iam_roles_raises_rather_than_returning_empty(self) -> None:
-        """A non-empty stack that happens to carry no `AWS::IAM::Role` at all
-        — distinct from `test_an_undescribable_stack_is_unmeasurable_never_
-        zero` (which is `_stack_resources`'s own "empty stack" refusal): this
-        one has resources, none of them roles, and must still refuse rather
-        than return `()`."""
-        cfn = _FakeCfn((), extra=(("Bucket", "AWS::S3::Bucket", "some-bucket"),))
-        with pytest.raises(StackUnmeasurableError, match="no AWS::IAM::Role"):
-            machine_principals(cfn)
-
-    def test_the_prior_stack_not_applied_error_is_translated(self) -> None:
-        """`crucible.tags._stack_resources` raises its own
-        `StackNotAppliedError` for both "does not exist" and "lists no
-        resources at all"; both are re-raised here as
-        `StackUnmeasurableError` so a caller grading this allowlist does not
-        also need to know about a tags-module exception type."""
-        with pytest.raises(StackUnmeasurableError):
-            machine_principals(_FakeCfn(missing=True))
-        assert not issubclass(StackUnmeasurableError, StackNotAppliedError)
-
-    def test_count_operator_actions_derives_principals_only_once_per_call(self) -> None:
-        """The derivation must not run per-record: `read.records` can be a
-        handful of already-filtered candidates, but the stack read itself is
-        one call regardless of how many of them there are."""
-        calls = {"n": 0}
-
-        class _CountingCfn(_FakeCfn):
-            def get_paginator(self, name: str):
-                calls["n"] += 1
-                return super().get_paginator(name)
-
-        two_humans = _archive(
-            {
-                START: [
-                    _record(requestID="req-a"),
-                    _record(requestID="req-b", eventTime="2026-08-03T19:00:00Z"),
-                ]
-            }
-        )
-        result = _count(two_humans, cfn=_CountingCfn())
-        assert result.count == 2
-        assert calls["n"] == 1
-
-
 class TestReservedActions:
     """`alpha-engine-config-I10416` §11 row 9: config-declared exceptions.
 
@@ -722,9 +546,7 @@ class TestTrailingCalendarMonth:
 STORE_BUCKET = "a-test-store"
 POINTER_OBJECT_KEY = "crucible/releases/current"
 
-#: One of `_FakeCfn`'s default roles, so a write issued by it classifies as
-#: MACHINE through the same stack derivation production uses.
-A_MACHINE_ROLE = DEFAULT_MACHINE_ROLES[0]
+A_MACHINE_ROLE = "test-runtime"
 
 
 def _pointer_record(at: dt.datetime, principal: str, **over) -> dict:
@@ -753,7 +575,7 @@ def _attribute(client, **over):
         "object_key": POINTER_OBJECT_KEY,
         "since": dt.datetime(2026, 8, 3, 0, 0, tzinfo=dt.UTC),
         "until": dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC),
-        "cfn": _FakeCfn(),
+        "machines": MACHINES,
     }
     kwargs.update(over)
     return attribute_pointer_writes(client, **kwargs)
@@ -770,7 +592,7 @@ class TestAttributingAPointerWrite:
     MACHINE_FLIP = dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC)
     HUMAN_PIN = dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC)
 
-    def test_a_write_by_a_stack_role_is_machine(self) -> None:
+    def test_a_write_by_a_declared_role_is_machine(self) -> None:
         archive = _archive({END: [_pointer_record(self.MACHINE_FLIP, A_MACHINE_ROLE)]})
         result = _attribute(archive)
         assert result.unattributable is None
@@ -784,8 +606,7 @@ class TestAttributingAPointerWrite:
         assert result.latest_human == self.HUMAN_PIN
 
     def test_a_write_at_or_before_the_floor_cannot_be_the_answer(self) -> None:
-        """``since`` is the floor the answer has to beat — the stack apply,
-        which already starts the window."""
+        """``since`` is the floor the answer has to beat."""
         early = dt.datetime(2026, 8, 3, 6, 0, tzinfo=dt.UTC)
         archive = _archive(
             {
@@ -855,197 +676,20 @@ class TestAttributingAPointerWrite:
         assert result.latest_human is None
         assert "will not parse" in (result.unattributable or "")
 
-
-# ---------------------------------------------------------------------------
-# alpha-engine-config-I10609 — attributing a CloudFormation stack apply
-# ---------------------------------------------------------------------------
-
-#: The stack these fixtures attribute applies against. Synthetic: the real
-#: stack name is `crucible.config.DEFAULT_STACK_NAME` and the reader takes it
-#: as an argument, so nothing here has to name it.
-APPLY_STACK = "a-test-stack"
-
-#: The same stack addressed by ARN, which is how `ExecuteChangeSet` names it.
-APPLY_STACK_ARN = f"arn:aws:cloudformation:a-region:123456789012:stack/{APPLY_STACK}/abc-123"
-
-
-def _apply_record(at: dt.datetime, principal: str, **over) -> dict:
-    document = _record(
-        eventTime=at.isoformat().replace("+00:00", "Z"),
-        eventName="ExecuteChangeSet",
-        eventSource="cloudformation.amazonaws.com",
-        requestParameters={"stackName": APPLY_STACK, "changeSetName": "a-change-set"},
-        userIdentity={
-            "type": "AssumedRole",
-            "arn": f"arn:aws:sts::123456789012:assumed-role/{principal}/a-session",
-            "sessionContext": {"sessionIssuer": {"userName": principal}},
-        },
-    )
-    document.update(over)
-    return document
-
-
-def _attribute_applies(client, **over):
-    from crucible.autonomy import attribute_stack_applies
-
-    kwargs = {
-        "bucket": "trail",
-        "prefix": f"{ARCHIVE_PREFIX}/us-east-1",
-        "stack_name": APPLY_STACK,
-        "since": dt.datetime(2026, 8, 3, 0, 0, tzinfo=dt.UTC),
-        "until": dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC),
-        "cfn": _FakeCfn(),
-    }
-    kwargs.update(over)
-    return attribute_stack_applies(client, **kwargs)
-
-
-class TestAttributingAStackApply:
-    """`alpha-engine-config-I10609` option (a): the stack apply is automated
-    on merge under a machine role, so "who applied the stack" becomes the
-    same question `attribute_pointer_writes` answers for the release pointer
-    — and it is answered the same way, from the archive, because
-    `DescribeStacks` reports WHEN the stack changed and never WHO changed it.
-    """
-
-    MACHINE_APPLY = dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC)
-    HUMAN_APPLY = dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC)
-
-    def test_an_apply_by_a_stack_role_is_machine(self) -> None:
-        archive = _archive({END: [_apply_record(self.MACHINE_APPLY, A_MACHINE_ROLE)]})
-        result = _attribute_applies(archive)
-        assert result.unattributable is None
-        assert result.latest_human is None
-        assert [a.machine for a in result.applies] == [True]
-
-    def test_an_apply_by_anyone_else_is_human(self) -> None:
-        archive = _archive({END: [_apply_record(self.HUMAN_APPLY, "a-laptop-operator")]})
-        result = _attribute_applies(archive)
-        assert result.unattributable is None
-        assert result.latest_human == self.HUMAN_APPLY
-
-    def test_an_sso_principal_is_human(self) -> None:
-        """The default `_record` identity is an SSO role, which is exactly the
-        shape an operator apply carries and is no stack resource."""
-        record = _apply_record(self.HUMAN_APPLY, "a-laptop-operator")
-        record["userIdentity"] = _record()["userIdentity"]
-        record["eventTime"] = self.HUMAN_APPLY.isoformat().replace("+00:00", "Z")
-        result = _attribute_applies(_archive({END: [record]}))
-        assert result.latest_human == self.HUMAN_APPLY
-
-    def test_the_stack_named_by_arn_is_the_same_stack(self) -> None:
-        """`ExecuteChangeSet` names the stack by ARN, not by name — a matcher
-        that compared only the bare name would attribute nothing on the one
-        call that actually applies a template."""
-        record = _apply_record(self.MACHINE_APPLY, A_MACHINE_ROLE)
-        record["requestParameters"] = {"stackName": APPLY_STACK_ARN}
-        result = _attribute_applies(_archive({END: [record]}))
-        assert [a.machine for a in result.applies] == [True]
-
-    def test_an_apply_against_another_stack_is_not_this_stacks_apply(self) -> None:
-        record = _apply_record(self.MACHINE_APPLY, "a-laptop-operator")
-        record["requestParameters"] = {"stackName": "another-stack"}
-        result = _attribute_applies(_archive({END: [record]}))
-        assert result.applies == ()
-        assert result.latest_human is None
-        assert result.unattributable is not None
-
-    def test_a_call_with_no_request_parameters_names_no_stack(self) -> None:
-        """CloudTrail omits `requestParameters` on some records. Reading the
-        absence as a match would attribute an unrelated call to this stack;
-        reading it as "not this stack" leaves the real apply unexplained,
-        which the caller treats as HUMAN."""
-        record = _apply_record(self.MACHINE_APPLY, A_MACHINE_ROLE)
-        record["requestParameters"] = None
-        result = _attribute_applies(_archive({END: [record]}))
-        assert result.applies == ()
-        assert result.unattributable is not None
-
-    def test_a_read_only_cloudformation_call_is_not_an_apply(self) -> None:
-        record = _apply_record(self.MACHINE_APPLY, "a-laptop-operator")
-        record["eventName"] = "DescribeStacks"
-        result = _attribute_applies(_archive({END: [record]}))
-        assert result.applies == ()
-        assert result.unattributable is not None
-
-    def test_an_apply_at_or_before_the_floor_cannot_be_the_answer(self) -> None:
-        early = dt.datetime(2026, 8, 3, 6, 0, tzinfo=dt.UTC)
+    def test_the_backward_scan_reads_the_whole_archive_or_hides_where_it_stopped(self) -> None:
+        """The floor is the system's creation, which recedes for ever: without
+        a bound every read would walk the whole archive."""
+        days = autonomy._POINTER_ATTRIBUTION_MAX_DAYS
+        covered = tuple(END - dt.timedelta(days=n) for n in range(days + 5))
         archive = _archive(
-            {
-                START: [_apply_record(early, "a-laptop-operator")],
-                END: [_apply_record(self.MACHINE_APPLY, A_MACHINE_ROLE)],
-            }
+            {END: [_pointer_record(self.MACHINE_FLIP, A_MACHINE_ROLE)]}, cover=covered
         )
-        result = _attribute_applies(archive, since=dt.datetime(2026, 8, 3, 9, 0, tzinfo=dt.UTC))
-        assert result.latest_human is None
-        assert result.unattributable is None
-
-    def test_an_apply_no_archived_call_explains_is_unattributable(self) -> None:
-        result = _attribute_applies(_archive({}))
-        assert result.latest_human is None
-        assert "matches no archived" in (result.unattributable or "")
-
-    def test_an_uncovered_day_is_a_gap_not_silence(self) -> None:
-        result = _attribute_applies(_archive({}, cover=(END,)))
-        assert result.latest_human is None
-        assert "delivered no objects" in (result.unattributable or "")
-
-    def test_an_unparseable_event_time_is_unattributable(self) -> None:
-        bad = _apply_record(self.MACHINE_APPLY, A_MACHINE_ROLE, eventTime="not-a-timestamp")
-        result = _attribute_applies(_archive({END: [bad]}))
-        assert result.latest_human is None
-        assert "will not parse" in (result.unattributable or "")
-
-    def test_no_bucket_is_refused_rather_than_answered(self) -> None:
-        with pytest.raises(ArchiveMissingError):
-            _attribute_applies(_archive({}), bucket="")
-
-    def test_the_scan_stops_at_the_newest_day_carrying_a_human_apply(self) -> None:
-        archive = _archive(
-            {
-                START: [_apply_record(dt.datetime(2026, 8, 3, 6, 0, tzinfo=dt.UTC), "older")],
-                END: [_apply_record(self.HUMAN_APPLY, "a-laptop-operator")],
-            }
-        )
-        result = _attribute_applies(archive)
-        assert result.latest_human == self.HUMAN_APPLY
-        assert [a.principal for a in result.applies] == ["a-laptop-operator"]
-
-    def test_the_backward_scan_is_bounded_and_says_so(self) -> None:
-        """The floor here is the stack's CREATION, which recedes without limit
-        as machine applies accumulate — unlike the pointer read, whose floor
-        is the stack apply and is therefore always recent. An unbounded walk
-        would read months of archive inside the board job's timeout, so the
-        bound exists; reaching it resolves to UNATTRIBUTABLE, which the caller
-        reads as HUMAN, never as "no human applied it"."""
-        from crucible.autonomy import _STACK_ATTRIBUTION_MAX_DAYS
-
-        until = dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC)
-        floor = until - dt.timedelta(days=_STACK_ATTRIBUTION_MAX_DAYS + 10)
-        days = tuple(
-            floor.date() + dt.timedelta(days=offset)
-            for offset in range((until.date() - floor.date()).days + 1)
-        )
-        archive = _archive({until.date(): [_apply_record(until, A_MACHINE_ROLE)]}, cover=days)
-        result = _attribute_applies(archive, since=floor, until=until)
-        assert result.latest_human is None
-        assert "scanned" in (result.unattributable or "")
-
-    def test_every_apply_being_machine_within_the_floor_is_not_unattributable(self) -> None:
-        """The case the whole change exists for: the apply pipeline ran, no
-        human touched the stack, and the reader says so cleanly."""
-        archive = _archive(
-            {
-                START: [
-                    _apply_record(dt.datetime(2026, 8, 3, 6, 0, tzinfo=dt.UTC), A_MACHINE_ROLE)
-                ],
-                END: [_apply_record(self.MACHINE_APPLY, A_MACHINE_ROLE)],
-            }
-        )
-        result = _attribute_applies(archive)
+        result = _attribute(archive, since=self.MACHINE_FLIP - dt.timedelta(days=days + 2))
+        assert result.objects_read == days
         assert result.unattributable is None
         assert result.latest_human is None
-        assert [a.machine for a in result.applies] == [True, True]
+        oldest = END - dt.timedelta(days=days - 1)
+        assert result.since == dt.datetime.combine(oldest, dt.time(), dt.UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -1191,49 +835,6 @@ class TestThePointerWalkIsNeedleFiltered:
         archive = _RawBytesS3({_day_key(END, "a"): _noise(2)}, {_day_key(END, "b"): raw})
         result = _attribute(archive)
         assert result.latest_human == self.FLIP
-
-
-class TestTheStackWalkIsNeedleFiltered:
-    APPLY = dt.datetime(2026, 8, 4, 12, 0, tzinfo=dt.UTC)
-
-    def _archive(self, apply: dict) -> _FakeS3:
-        return _FakeS3(
-            {
-                _day_key(END, "a"): _noise(4),
-                _day_key(END, "b"): [*_noise(2), apply],
-                _day_key(END, "c"): _noise(5),
-            }
-        )
-
-    def test_only_objects_carrying_the_cloudformation_source_are_decoded(self) -> None:
-        result = _attribute_applies(self._archive(_apply_record(self.APPLY, "a-laptop-operator")))
-        assert result.latest_human == self.APPLY
-        assert result.records_scanned == 3
-        assert result.objects_read == 3
-
-    def test_the_answer_is_identical_with_and_without_the_needle(self, monkeypatch) -> None:
-        for principal in ("a-laptop-operator", A_MACHINE_ROLE):
-            archive = self._archive(_apply_record(self.APPLY, principal))
-            filtered = _attribute_applies(archive)
-            monkeypatch.setattr(autonomy, "literal_needle", lambda _value: None)
-            unfiltered = _attribute_applies(archive)
-            monkeypatch.undo()
-            assert unfiltered.records_scanned == 12
-            assert (filtered.applies, filtered.latest_human, filtered.unattributable) == (
-                unfiltered.applies,
-                unfiltered.latest_human,
-                unfiltered.unattributable,
-            )
-
-    def test_an_escaped_event_source_is_still_attributed(self) -> None:
-        record = _apply_record(self.APPLY, "a-laptop-operator", eventSource="PLACEHOLDER")
-        raw = json.dumps({"Records": [record]}).replace(
-            "PLACEHOLDER", "cloudformation.amazon\\u0061ws.com"
-        )
-        assert b"cloudformation.amazonaws.com" not in raw.encode()
-        archive = _RawBytesS3({_day_key(END, "a"): _noise(2)}, {_day_key(END, "b"): raw})
-        result = _attribute_applies(archive)
-        assert result.latest_human == self.APPLY
 
 
 # ---------------------------------------------------------------------------
@@ -1416,7 +1017,7 @@ class TestTheDayCache:
         as_machine = _cached_count(
             _cache_archive(records),
             cache,
-            cfn=_FakeCfn(roles=(*DEFAULT_MACHINE_ROLES, human_role)),
+            machines=MACHINES | {human_role},
         )
         assert as_machine.count == 0
         assert _cached_count(_cache_archive(records), cache).count == 1
@@ -1474,9 +1075,7 @@ class TestTheDayCache:
                 cache_scope="test/v1",
             )
 
-    def test_the_pointer_and_stack_reads_cache_under_their_own_scopes(self) -> None:
-        from crucible.autonomy import attribute_stack_applies
-
+    def test_the_pointer_read_is_cached_under_its_own_scope(self) -> None:
         closed = CACHE_DAYS[0]
         cache = _MemoryCache()
         until = dt.datetime(2026, 9, 1, 12, 0, tzinfo=dt.UTC)
@@ -1493,16 +1092,8 @@ class TestTheDayCache:
         again = _attribute(again_client, **common)
         assert again == first
         assert closed not in _fetched_days(again_client)
-        attribute_stack_applies(
-            _cache_archive(records),
-            bucket="trail",
-            prefix=f"{ARCHIVE_PREFIX}/us-east-1",
-            stack_name="a-test-stack",
-            cfn=_FakeCfn(),
-            **common,
-        )
         scopes = {scope.split("/", 1)[0] for scope, _day in cache.documents}
-        assert scopes == {"pointer-writes", "stack-applies"}
+        assert scopes == {"pointer-writes"}
 
 
 class _FakeS3WithPut(_FakeS3):

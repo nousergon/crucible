@@ -27,16 +27,10 @@ when a workflow that evaluates live gates does not declare one of them. A
 sixth extraction is caught by that test on the commit that makes it, not by a
 dark board a week later.
 
-**The machine-principal allowlist no longer routes through this resolver**
-(`alpha-engine-config-I10307`, corrected 2026-09-09): the fifth extraction
-named above was itself the hand-kept-twin defect one layer up —
-`CRUCIBLE_MACHINE_PRINCIPALS` was a comma-separated list an operator had to
-keep in sync with the `crucible-v2` stack by hand, and it drifted the moment
-the stack grew past the five roles it was extracted from
-(`crucible.autonomy.machine_principals` derives it from the stack's own
-`AWS::IAM::Role` resources instead). This module's "several values" is
-therefore topic names only; a value that can be read from a source the
-account itself keeps truthful belongs there, not here.
+**The machine-principal allowlist does not route through this resolver**
+(`alpha-engine-config-I10307`): a list an operator keeps in sync by hand
+drifts, so it is read from the store, where the infrastructure publishes it
+(`crucible.infrastructure`).
 
 **:func:`optional_env` is the OVERRIDE counterpart** (`alpha-engine-config-
 I10458`): a value that already has a correct, safe PRODUCTION default and

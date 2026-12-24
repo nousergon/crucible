@@ -102,6 +102,7 @@ from crucible.holdout import (
     read_sealed_holdout,
     unseal_records,
 )
+from crucible.infrastructure import Access, InfrastructureUnreadableError, read_access
 from crucible.keys import (
     ALERTS_ROOT,
     FAULT_INJECTION_ROOT,
@@ -5094,54 +5095,32 @@ class LastChangeUnreadableError(RuntimeError):
 #: reconstruct (principle 1).
 AUTONOMY_HUMAN_ONLY_RULING = 10608
 
-#: The tracker issue carrying Brian's ruling (option (a)) that the
-#: `crucible-v2` stack apply is AUTOMATED on merge under a least-privilege
-#: machine role. It is why the stack half of the window start is attributed
-#: at all: until it, every apply was operator-gated and human by
-#: construction. Same derived-citation shape as the constant above, and for
-#: the same reason — `tests/test_no_stale_tracker_literals.py` forbids the
-#: literal anywhere a message can reach, and a window start that stopped
-#: moving on automated applies with no reference to the decision that made it
-#: stop is a number nobody can reconstruct (principle 1).
-AUTONOMY_MACHINE_APPLY_RULING = 10609
-
 
 @dataclass(frozen=True)
 class _SystemChange:
     """When the graded system last changed BY A HUMAN, and which reading said so.
 
     ``at`` is the window start; ``source`` names the reading that set it.
-    ``pointer_at`` is the release pointer's latest flip WHOEVER wrote it, and
-    ``stack_at`` the stack's latest change WHOEVER applied it — both kept on
-    the record even when a machine was behind them and they therefore did not
-    move the start, because a provenance string that printed only the winning
-    reading would make a machine deploy or a machine apply invisible to
-    anyone reconstructing the window (principle 1).
+    ``pointer_at`` is the release pointer's latest flip WHOEVER wrote it, kept
+    even when a machine wrote it: a provenance string without it would hide a
+    machine deploy from anyone reconstructing the window (principle 1).
     """
 
     at: dt.datetime
     source: str
     pointer_at: dt.datetime
-    stack_at: dt.datetime
-    stack_detail: str = ""
-    pointer_detail: str = ""
-    human_pointer_at: dt.datetime | None = None
-    human_stack_at: dt.datetime | None = None
+    pointer_detail: str
+    access: Access
 
     def provenance(self) -> str:
-        stack_note = f" [{self.stack_detail}]" if self.stack_detail else ""
-        pointer_note = f" [{self.pointer_detail}]" if self.pointer_detail else ""
         return (
             f"window starts {self.at.isoformat()} ({self.source}); release pointer "
-            f"{POINTER_KEY} last flipped {self.pointer_at.isoformat()}{pointer_note}, "
-            f"stack last updated {self.stack_at.isoformat()}{stack_note}. Only a "
+            f"{POINTER_KEY} last flipped {self.pointer_at.isoformat()} [{self.pointer_detail}], "
+            f"system created {self.access.created_at.isoformat()}. Only a "
             "HUMAN-originated change restarts this window: a release flip written by a "
-            "stack machine principal is the autonomy this phase certifies, not an "
+            "machine principal is the autonomy this phase certifies, not an "
             f"interruption of it (alpha-engine-config-I{AUTONOMY_HUMAN_ONLY_RULING}, "
-            "Brian's ruling 2026-09-12, option (a)) — and since the stack apply is "
-            "itself automated on merge under a machine role "
-            f"(alpha-engine-config-I{AUTONOMY_MACHINE_APPLY_RULING}, option (a)), the "
-            "same test is applied to it"
+            f"Brian's ruling 2026-09-12, option (a)). {self.access.provenance()}"
         )
 
 
@@ -5207,159 +5186,11 @@ def _store_write_instant(store: Store, key: str, *, what: str) -> dt.datetime:
     return _as_utc(last_modified)
 
 
-@dataclass(frozen=True)
-class _StackChange:
-    """When the graded stack FINISHED changing, and which reading said so.
-
-    ``created`` is the stack's `CreationTime` — the instant of its FIRST
-    apply, which is the operator bootstrap and is human by construction (the
-    v2 environment did not exist before it). It is the floor
-    `_human_stack_apply`'s backward archive walk stops at, and the window
-    start it falls back to when every apply since has been a machine one.
-    `None` when `DescribeStacks` reported no `CreationTime` at all, which
-    leaves that walk without a floor and is handled there as HUMAN.
-    """
-
-    at: dt.datetime
-    detail: str
-    created: dt.datetime | None = None
-
-
-def _stack_last_updated(cfn: Any | None = None, *, stack: str | None = None) -> _StackChange:
-    """When the graded stack last FINISHED changing, as an instant.
-
-    `DescribeStacks` `LastUpdatedTime` is the floor, not the answer
-    (`alpha-engine-config-I10527`). CloudFormation stamps it when the update
-    STARTS — `ExecuteChangeSet` — and the resource-level calls the update then
-    performs land AFTER it, recorded in CloudTrail under the operator's own
-    principal because CloudFormation invokes them with the caller's
-    credentials. Measured on the 2026-09-12 apply:
-
-    ```
-    stack LastUpdatedTime      2026-09-12T01:56:25.883Z
-    iam PutRolePolicy          2026-09-12T01:56:32Z    <- inside the window
-    iam CreateRole             2026-09-12T01:56:32Z    <- inside the window
-    ```
-
-    So an apply that is the system's LAST change left its own mutating calls
-    inside `_clause_zero_human_mutating_calls`'s window and read as human
-    mutating calls — unclearable until something else moved the window. The
-    stack's last change is therefore
-    `max(LastUpdatedTime, max(LastUpdatedTimestamp over list_stack_resources))`:
-    the instant the last resource settled, never earlier than the instant the
-    update began.
-
-    NOT `invokedBy == cloudformation.amazonaws.com` filtering instead: that
-    would also excuse a hand-run `aws cloudformation update-stack` against a
-    resource the machine allowlist never anticipated, which is the fail-open
-    the clause's docstring refuses.
-
-    `cloudformation:ListStackResources` is already granted to every
-    gate-rendering identity (`alpha-engine-config-I10493`) and to
-    `RuntimeRole`, so no template change; the read goes through
-    `crucible.tags._stack_resources`, the same paginated reader
-    `crucible.autonomy.machine_principals` uses, rather than a second way to
-    reach one API.
-
-    An unlistable resource set falls back to `LastUpdatedTime` **with the
-    reason recorded in the provenance string** — not a silent swallow, and
-    not fail-open: `LastUpdatedTime` is a real change instant and the EARLIER
-    of the two, so the fallback can only widen the window and make the clause
-    read UNMET more loudly, never clean. An UNDESCRIBABLE stack remains
-    `LastChangeUnreadableError` → UNMEASURABLE, as before: there the floor
-    itself is unknown.
-
-    ``stack`` defaults to `crucible.config.settings().stack_name`, the same
-    `CRUCIBLE_STACK`-resolved name `crucible.autonomy.machine_principals` and
-    `crucible.tags.audit_stack_tags` read — a second account or a renamed
-    stack stays one variable.
-    """
-    from crucible.autonomy import _cfn_client  # noqa: PLC0415 - lazy, one call site
-    from crucible.config import settings  # noqa: PLC0415 - one call site
-
-    stack_name = stack or settings().stack_name
-    # CONSTRUCTION is inside the guard, not above it (`alpha-engine-config-
-    # I10328`). `boto3.client("cloudformation")` raises `NoRegionError` where no
-    # region is configured, and the v2 box shell exports none — so with the
-    # construction outside this try, every `weekly` arc on a box died at the
-    # `console` stage rendering `gates/ladder.json`, which regressed phase 1's
-    # `arc_runs_ok` from a gate READ. A clause that cannot build its client has
-    # learned nothing about the system, which is UNMEASURABLE; it has not
-    # learned that the system is broken.
-    try:
-        client = cfn if cfn is not None else _cfn_client()
-        described = client.describe_stacks(StackName=stack_name)
-    except Exception as exc:
-        raise LastChangeUnreadableError(
-            f"describe_stacks({stack_name!r}) failed: {type(exc).__name__}: {exc}. An "
-            "undescribable stack — including one whose client could not be built at all, "
-            "for want of a configured region — is UNMEASURABLE, never a window starting "
-            "at zero"
-        ) from exc
-    stacks = described.get("Stacks") or []
-    if not stacks:
-        raise LastChangeUnreadableError(
-            f"describe_stacks({stack_name!r}) returned no stack. The v2 environment is "
-            "applied by CloudFormation, so no stack means there is nothing whose last "
-            "change could bound a window"
-        )
-    when = stacks[0].get("LastUpdatedTime") or stacks[0].get("CreationTime")
-    if when is None:
-        raise LastChangeUnreadableError(
-            f"stack {stack_name!r} reports neither LastUpdatedTime nor CreationTime, so "
-            "the instant it last changed is unknown"
-        )
-    started = _as_utc(when)
-    creation = stacks[0].get("CreationTime")
-    created = _as_utc(creation) if creation is not None else None
-
-    from crucible.tags import _stack_resources  # noqa: PLC0415 - one paginated reader, shared
-
-    try:
-        resources = _stack_resources(client, stack_name)
-        unlistable = None
-    except Exception as exc:  # noqa: BLE001 - recorded below, never silent
-        resources, unlistable = [], f"{type(exc).__name__}: {exc}"
-    if unlistable is not None:
-        return _StackChange(
-            started,
-            "stack LastUpdatedTime only; resource timestamps unlistable "
-            f"({unlistable}), so the window may start before the apply's own "
-            "resource calls and over-count them",
-            created,
-        )
-    # OUTSIDE the guard above: `_as_utc` refuses a naive instant, and that
-    # refusal must reach the caller rather than be reclassified as "the list
-    # failed" — a substituted timestamp is not an access problem.
-    stamps = [_as_utc(value) for r in resources if (value := r.get("LastUpdatedTimestamp"))]
-    if not stamps:
-        return _StackChange(
-            started,
-            f"stack LastUpdatedTime only; none of {len(resources)} stack resource(s) "
-            "carried a LastUpdatedTimestamp",
-            created,
-        )
-    settled = max(stamps)
-    if settled > started:
-        return _StackChange(
-            settled,
-            f"newest resource LastUpdatedTimestamp {settled.isoformat()}, later than the "
-            f"update's start {started.isoformat()}",
-            created,
-        )
-    return _StackChange(
-        started,
-        f"stack LastUpdatedTime {started.isoformat()}, at or after every one of "
-        f"{len(stamps)} resource timestamp(s)",
-        created,
-    )
-
-
 def _as_utc(value: dt.datetime) -> dt.datetime:
     """A tz-aware UTC instant. A naive datetime is REFUSED, not assumed UTC.
 
-    Both producers here (`HeadObject`, `DescribeStacks`) return aware
-    datetimes; a naive one means something substituted a value, and silently
+    `HeadObject` returns an aware datetime; a naive one means something
+    substituted a value, and silently
     labelling it UTC would shift a window by up to a day in whichever
     direction the local zone happens to sit — a window boundary error that
     reads as a clean number.
@@ -5372,30 +5203,24 @@ def _as_utc(value: dt.datetime) -> dt.datetime:
     return value.astimezone(dt.UTC)
 
 
-#: The reading that set the window start when a human moved the release
-#: pointer, and when the stack was applied. Named constants because the
-#: clause detail, the board's setback cause and the tests all assert on
-#: them, and three spellings of the same reading is how a provenance string
-#: stops being greppable.
+#: Which reading set the window start. Named constants because the clause
+#: detail, the board's setback cause and the tests all assert on them.
 _SOURCE_HUMAN_POINTER = "human release pointer move"
-_SOURCE_STACK_APPLY = "stack last applied"
+_SOURCE_CREATED = "system created"
+_SOURCE_NO_HUMAN_POINTER = "no human release pointer move read since"
 
 
 def _human_pointer_flip(
     store: S3Store,
     pointer_at: dt.datetime,
-    floor: dt.datetime,
-    *,
-    s3: Any | None = None,
-    archive: str | None = None,
-    cfn: Any | None = None,
-) -> tuple[dt.datetime | None, str]:
-    """The latest HUMAN release-pointer move after ``floor``, and why.
+    access: Access,
+) -> tuple[dt.datetime, str, str]:
+    """Where the window starts, which reading set it, and why.
 
     `alpha-engine-config-I10608`, Brian's ruling 2026-09-12 (option (a)).
-    Returns `(instant, detail)` where ``instant`` is `None` when every
-    pointer move since ``floor`` was written by a stack machine principal —
-    the case that no longer restarts the window.
+    The start is the latest human move. When every move read was written by a
+    machine principal, the window is not restarted: it starts at the system's
+    creation, or at the oldest day read when that is later.
 
     **Never raises, and every failure resolves to HUMAN.** An unconfigured
     archive, an unreadable one, an uncovered day, an unparseable event time
@@ -5414,280 +5239,94 @@ def _human_pointer_flip(
     )
     from crucible.config import settings  # noqa: PLC0415 - one call site
 
-    location = archive if archive is not None else settings().cloudtrail_archive
+    location = settings().cloudtrail_archive
     if not location:
-        return pointer_at, (
-            "no CloudTrail archive is configured, so the flip's writer is unknown and "
-            "the flip is treated as HUMAN"
+        return (
+            pointer_at,
+            _SOURCE_HUMAN_POINTER,
+            (
+                "no CloudTrail archive is configured, so the flip's writer is unknown and "
+                "the flip is treated as HUMAN"
+            ),
         )
     naked = location.removeprefix("s3://")
     try:
-        client = s3 if s3 is not None else _s3_client()
+        client = _s3_client()
         attribution = attribute_pointer_writes(
             client,
             bucket=naked.partition("/")[0],
             prefix=naked.partition("/")[2],
             object_bucket=store.bucket,
             object_key=store._s3_key(POINTER_KEY),
-            since=floor,
+            since=access.created_at,
             until=pointer_at,
-            cfn=cfn,
+            machines=access.machines,
             cache=configured_day_cache(client),
         )
     except Exception as exc:  # noqa: BLE001 - recorded in the detail, never silent
-        return pointer_at, (
-            f"the flip's writer could not be read from the CloudTrail archive "
-            f"({type(exc).__name__}: {exc}), so it is treated as HUMAN"
+        return (
+            pointer_at,
+            _SOURCE_HUMAN_POINTER,
+            (
+                f"the flip's writer could not be read from the CloudTrail archive "
+                f"({type(exc).__name__}: {exc}), so it is treated as HUMAN"
+            ),
         )
     if attribution.unattributable is not None:
-        return pointer_at, f"{attribution.unattributable} — treated as HUMAN"
+        detail = f"{attribution.unattributable} — treated as HUMAN"
+        return pointer_at, _SOURCE_HUMAN_POINTER, detail
     if attribution.latest_human is not None:
         latest = max(
             (w for w in attribution.writes if not w.machine and w.at == attribution.latest_human),
             key=lambda w: w.at,
         )
-        return attribution.latest_human, (
-            f"written by {latest.principal} ({latest.principal_type}) via "
-            f"{latest.event_name} at {latest.at.isoformat()}, which is no stack machine "
-            "principal — a HUMAN pin, so it restarts the window"
-        )
-    machines = sorted({w.principal for w in attribution.writes if w.machine})
-    return None, (
-        f"all {len(attribution.writes)} archived pointer write(s) since "
-        f"{floor.isoformat()} were issued by stack machine principal(s) "
-        f"({', '.join(machines) or 'none'}), so the flip is the release pipeline "
-        "running unattended and does NOT restart the window"
-    )
-
-
-def _human_stack_apply(
-    stack_at: dt.datetime,
-    created: dt.datetime | None,
-    *,
-    s3: Any | None = None,
-    archive: str | None = None,
-    cfn: Any | None = None,
-) -> tuple[dt.datetime, str, bool]:
-    """The instant the stack half contributes to the window start, and whether
-    a HUMAN put it there.
-
-    `alpha-engine-config-I10609`, Brian's ruling option (a): the `crucible-v2`
-    stack apply is automated on merge under a least-privilege machine role, as
-    five sibling stacks in `nous-ergon-ops` already are. Until that ruling the
-    apply was operator-gated, so the stack's change instant WAS a human change
-    instant and needed no attribution. It is not any more, and an automated
-    apply that restarted the window would recreate on the stack half exactly
-    the defect `alpha-engine-config-I10608` removed from the pointer half:
-    every merge of a template change would set the phase back, and "runs
-    unattended" and "keeps developing" would again be mutually exclusive by
-    construction.
-
-    Returns `(instant, detail, human)`:
-
-    * `human=True` — the latest apply after ``created`` was issued by a
-      principal that is no stack role, so ``instant`` is that apply and it
-      restarts the window.
-    * `human=False` — every apply since the stack was created was issued by a
-      stack machine principal, so ``instant`` falls back to ``created``: the
-      stack's FIRST apply, the operator bootstrap, which is human by
-      construction. The window start then stops moving on automated applies
-      without ever being unbounded.
-
-    **Never raises, and every failure resolves to HUMAN.** An unconfigured
-    archive, an unreadable one, an uncovered trail day, an unparseable event
-    time, a stack change matching no archived call, and a stack reporting no
-    `CreationTime` to floor the walk at all — each returns ``stack_at`` with
-    the reason in the detail. That is the direction a clause asserting a count
-    of zero has to fail in: calling an unattributable apply human restarts the
-    window and keeps the clause UNMET for longer, where calling it machine
-    would let an archive nobody can read clear a phase. Nothing here is
-    unknown about the SYSTEM — only about who ran one call — so there is
-    nothing to render UNMEASURABLE.
-
-    This is not the fail-open `_clause_zero_human_mutating_calls` refuses. The
-    machine allowlist is DERIVED from the stack's own `AWS::IAM::Role`
-    resources (`crucible.autonomy.machine_principals`), so it can excuse only
-    a principal the template itself creates — widening it means a template PR.
-    A hand-run `aws cloudformation deploy` from the laptop authenticates as an
-    operator profile, which is no stack role, and still restarts the window.
-    """
-    from crucible.autonomy import (  # noqa: PLC0415 - heavy, one call site
-        attribute_stack_applies,
-        configured_day_cache,
-    )
-    from crucible.config import settings  # noqa: PLC0415 - one call site
-
-    if created is None:
-        return (
-            stack_at,
-            (
-                "the stack reports no CreationTime, so the backward walk over the archive has "
-                "no floor to stop at and the apply is treated as HUMAN"
-            ),
-            True,
-        )
-    if stack_at <= created:
-        return (
-            stack_at,
-            (
-                f"the stack has not been updated since it was created ({created.isoformat()}), "
-                "so its creation IS its last apply — the operator bootstrap, HUMAN by "
-                "construction"
-            ),
-            True,
-        )
-    location = archive if archive is not None else settings().cloudtrail_archive
-    if not location:
-        return (
-            stack_at,
-            (
-                "no CloudTrail archive is configured, so the apply's principal is unknown and "
-                "the apply is treated as HUMAN"
-            ),
-            True,
-        )
-    naked = location.removeprefix("s3://")
-    try:
-        client = s3 if s3 is not None else _s3_client()
-        attribution = attribute_stack_applies(
-            client,
-            bucket=naked.partition("/")[0],
-            prefix=naked.partition("/")[2],
-            stack_name=settings().stack_name,
-            since=created,
-            until=stack_at,
-            cfn=cfn,
-            cache=configured_day_cache(client),
-        )
-    except Exception as exc:  # noqa: BLE001 - recorded in the detail, never silent
-        return (
-            stack_at,
-            (
-                f"the apply's principal could not be read from the CloudTrail archive "
-                f"({type(exc).__name__}: {exc}), so it is treated as HUMAN"
-            ),
-            True,
-        )
-    if attribution.unattributable is not None:
-        return stack_at, f"{attribution.unattributable} — treated as HUMAN", True
-    if attribution.latest_human is not None:
-        latest = max(
-            (a for a in attribution.applies if not a.machine and a.at == attribution.latest_human),
-            key=lambda a: a.at,
-        )
         return (
             attribution.latest_human,
+            _SOURCE_HUMAN_POINTER,
             (
-                f"applied by {latest.principal} ({latest.principal_type}) via "
-                f"{latest.event_name} at {latest.at.isoformat()}, which is no stack machine "
-                "principal — a HUMAN apply, so it restarts the window"
+                f"written by {latest.principal} ({latest.principal_type}) via "
+                f"{latest.event_name} at {latest.at.isoformat()}, which is no machine "
+                "principal — a HUMAN pin, so it restarts the window"
             ),
-            True,
         )
-    machines = sorted({a.principal for a in attribution.applies if a.machine})
+    machines = sorted({w.principal for w in attribution.writes if w.machine})
+    source = _SOURCE_CREATED if attribution.since == access.created_at else _SOURCE_NO_HUMAN_POINTER
     return (
-        created,
+        attribution.since,
+        source,
         (
-            f"all {len(attribution.applies)} archived apply call(s) since "
-            f"{created.isoformat()} were issued by stack machine principal(s) "
-            f"({', '.join(machines) or 'none'}), so the apply is the merge pipeline running "
-            "unattended and does NOT restart the window; the start falls back to the stack's "
-            "creation, its own operator bootstrap"
+            f"all {len(attribution.writes)} archived pointer write(s) since "
+            f"{attribution.since.isoformat()} were issued by machine principal(s) "
+            f"({', '.join(machines) or 'none'}), so the flip is the release pipeline "
+            "running unattended and does NOT restart the window"
         ),
-        False,
     )
 
 
-def _last_system_change(
-    store: Store,
-    *,
-    cfn: Any | None = None,
-    s3: Any | None = None,
-    archive: str | None = None,
-) -> _SystemChange:
-    """`max(latest HUMAN stack apply, latest HUMAN release pointer move)`.
+def _last_system_change(store: Store) -> _SystemChange:
+    """The latest HUMAN release pointer move, never earlier than the system's creation.
 
-    **BOTH inputs, and neither substitutes for the other** (`alpha-engine-
-    config-I10324`). A wheel flip changes what the box RUNS and leaves the
-    stack untouched; a stack apply changes the box's ENVIRONMENT — its roles,
-    schedules, topics, env vars — with no release flip at all, and the two
-    fixes that made the v2 box able to page and able to run a full-universe
-    weekly on 2026-09-09 were both the latter. Reading either alone would put
-    the window's start before a change it could not see.
+    **The pointer is filtered to HUMAN writers** (`alpha-engine-config-I10608`,
+    Brian's ruling 2026-09-12, option (a)). Every merge flips
+    `releases/current` under the deploy role, so counting any flip meant the
+    phase could only exit in a week nobody shipped anything. A `release.pin`
+    from a laptop still restarts the window, because that writer is not one of
+    the system's own roles.
 
-    **The pointer half is now filtered to HUMAN writers** (`alpha-engine-
-    config-I10608`, Brian's ruling 2026-09-12, option (a)). Every merge to
-    `crucible` flips `releases/current` under `DeployRole` via `deploy.yml`,
-    so under the prior `max(any pointer flip, stack apply)` rule every merge
-    restarted the window and the phase could only exit in a week nobody
-    shipped anything — "runs unattended" and "keeps developing" made mutually
-    exclusive by construction. The measurement was also wrong on its own
-    terms: a machine deploy through the release pipeline IS the autonomy the
-    phase certifies. A LAPTOP `crucible release.pin` still restarts it,
-    because that writer is not a stack role.
-
-    **The stack half is filtered the same way now** (`alpha-engine-config-
-    I10609`, Brian's ruling option (a)). That ruling automated the
-    `crucible-v2` apply on merge under a least-privilege machine role, as
-    five sibling stacks in `nous-ergon-ops` already were. This docstring
-    used to say the stack apply "needs no such filter and gets none", on the
-    ground that `ExecuteChangeSet` against `crucible-v2` was operator-gated
-    and human-only; that premise is what the ruling changed, and leaving the
-    sentence standing would have made every merge of a template change
-    restart the window — the exact defect I10608 removed from the pointer
-    half. :func:`_human_stack_apply` does the attribution, from the same
-    archive, and documents why it is not the fail-open the clause refuses:
-    the allowlist is DERIVED from the stack's own roles, so it cannot excuse
-    a principal the template does not create, and a hand-run
-    `aws cloudformation deploy` from the laptop is no stack role and still
-    restarts the window.
+    A change to the infrastructure made by hand is not read here: it is a
+    human mutating call, which `count_operator_actions` counts.
     """
     pointer_at = _pointer_flip_time(store)
-    stack = _stack_last_updated(cfn)
-    stack_at, apply_detail, applied_by_human = _human_stack_apply(
-        stack.at, stack.created, s3=s3, archive=archive, cfn=cfn
-    )
-    human_stack_at = stack_at if applied_by_human else None
-    stack_detail = f"{stack.detail}; {apply_detail}"
-    if pointer_at <= stack_at:
-        # No archive read at all: a flip at or before the stack apply cannot
-        # move the start whoever wrote it, and a CloudTrail walk to establish
-        # a fact that changes nothing is cost, not evidence.
-        return _SystemChange(
-            stack_at,
-            _SOURCE_STACK_APPLY,
-            pointer_at,
-            stack.at,
-            stack_detail,
-            "at or before the stack apply, so it cannot start the window and its "
-            "writer was not read",
-            None,
-            human_stack_at,
-        )
-    human_at, pointer_detail = _human_pointer_flip(
-        cast("S3Store", store), pointer_at, stack_at, s3=s3, archive=archive, cfn=cfn
-    )
-    if human_at is not None and human_at > stack_at:
-        return _SystemChange(
-            human_at,
-            _SOURCE_HUMAN_POINTER,
-            pointer_at,
-            stack.at,
-            stack_detail,
-            pointer_detail,
-            human_at,
-            human_stack_at,
-        )
-    return _SystemChange(
-        stack_at,
-        _SOURCE_STACK_APPLY,
-        pointer_at,
-        stack.at,
-        stack_detail,
-        pointer_detail,
-        human_at,
-        human_stack_at,
-    )
+    try:
+        access = read_access(store)
+    except InfrastructureUnreadableError as exc:
+        raise LastChangeUnreadableError(str(exc)) from exc
+    if pointer_at <= access.created_at:
+        # No archive read at all: this flip cannot move the start whoever wrote it.
+        detail = "at or before the system's creation, so its writer was not read"
+        return _SystemChange(access.created_at, _SOURCE_CREATED, pointer_at, detail, access)
+    at, source, detail = _human_pointer_flip(cast("S3Store", store), pointer_at, access)
+    return _SystemChange(at, source, pointer_at, detail, access)
 
 
 def last_system_change_provenance(store: Store) -> str | None:
@@ -5696,13 +5335,12 @@ def last_system_change_provenance(store: Store) -> str | None:
 
     `alpha-engine-config-I10494` deliverable 4: the reusable half of "name
     what caused the setback" — `_last_system_change` already returns
-    provenance naming which of the release-pointer flip or the stack apply
-    moved, and when; this is the one public seam onto it, so a setback
+    provenance naming what moved, and when; this is the one public seam onto it, so a setback
     detector outside this module (`crucible.board`, which owns the row that
-    renders it) never re-derives the CloudFormation/pointer read a second
+    renders it) never re-derives the pointer read a second
     time or reaches past this module's leading underscore to get it.
 
-    Never raises: an unreadable pointer or an undescribable stack is a
+    Never raises: an unreadable pointer or role list is a
     statement about OUR access, not about the system, and the caller here is
     building an explanatory string for an already-computed setback, not a
     gate reading that must distinguish UNMET from UNMEASURABLE — so the
@@ -5825,28 +5463,11 @@ def _clause_zero_human_mutating_calls(store: Store, window: list[dt.date]) -> Cl
     So the window is `[last change, render day]`, and both halves of that
     construction are load-bearing:
 
-    * `last change = max(latest HUMAN stack apply, latest HUMAN release
-      pointer move)` — :func:`_last_system_change`, which documents why
-      neither input covers the other. A pleasant consequence, and the reason
-      there is NO carve-out here for a human apply: such an apply DEFINES the
-      window's start rather than violating it. A carve-out would be a second
-      mechanism for the same thing, and the one that fails open the day an
-      operator does something the allowlist did not anticipate.
-
-      **Both halves are now attributed** (`alpha-engine-config-I10609`,
-      Brian's ruling option (a)). This paragraph used to add that the stack
-      apply "needs no such filter and gets none", because the apply was
-      operator-gated and human-only; that ruling automated it on merge under
-      a least-privilege machine role, so the premise is gone and the sentence
-      went with it rather than being left to contradict the code. The filter
-      is not the fail-open refused above: `crucible.autonomy.
-      machine_principals` DERIVES the allowlist from the stack's own
-      `AWS::IAM::Role` resources, so it excuses only a principal the template
-      itself creates — widening it is a template PR, not a read-time act —
-      and a hand-run `aws cloudformation deploy` authenticates as an operator
-      profile, which is no stack role and still restarts the window. An apply
-      the archive cannot attribute is treated as HUMAN, the same safe
-      direction the pointer half takes.
+    * `last change = latest HUMAN release pointer move`, never before the
+      system was created, and not looked for more than two weeks before the
+      pointer's latest move — :func:`_last_system_change`. An infrastructure
+      change made by hand is a human mutating call like any other, with no
+      carve-out for it here.
 
       **Only a HUMAN change restarts the window** (`alpha-engine-config-
       I10608`, Brian's ruling 2026-09-12, option (a) — a phase-2 clause
@@ -5862,7 +5483,7 @@ def _clause_zero_human_mutating_calls(store: Store, window: list[dt.date]) -> Cl
       (`crucible.autonomy.attribute_pointer_writes`), never from the pointer
       document, which is byte-identical whoever put it there
       (`alpha-engine-config-I9786`). A laptop `crucible release.pin` is not a
-      stack machine principal and still restarts the window, and a flip the
+      machine principal and still restarts the window, and a flip the
       archive cannot attribute is treated as HUMAN — over-counting is the
       safe direction here exactly as it is for the call count below.
     * the window must ALSO contain one complete weekly cycle whose close falls
@@ -5906,12 +5527,9 @@ def _clause_zero_human_mutating_calls(store: Store, window: list[dt.date]) -> Cl
     name = "zero_human_mutating_calls"
     requirement = (
         "zero human-originated mutating calls touched a v2 resource between the "
-        "system's last HUMAN change (the later of the latest "
-        f"{settings().stack_name} stack apply and the latest release pointer "
-        "move, each counted only when written by a principal that is not a stack "
-        "machine role — a machine release flip is the autonomy being graded, "
-        f"alpha-engine-config-I{AUTONOMY_HUMAN_ONLY_RULING}, and so is a machine "
-        f"stack apply, alpha-engine-config-I{AUTONOMY_MACHINE_APPLY_RULING}) and the "
+        "system's last HUMAN change (the latest release pointer move written by a "
+        "principal that is not one of its machine roles — a machine release flip is the "
+        f"autonomy being graded, alpha-engine-config-I{AUTONOMY_HUMAN_ONLY_RULING}) and the "
         "render day, over a span "
         "containing one complete unattended weekly cycle closing after the change plus "
         f"at least {PHASE2_AUTONOMY_MIN_DAILY_CYCLES} complete daily cycle(s) in it, "
@@ -5999,6 +5617,7 @@ def _clause_zero_human_mutating_calls(store: Store, window: list[dt.date]) -> Cl
             prefix=archive.removeprefix("s3://").partition("/")[2],
             start=change.at.date(),
             end=render_day,
+            machines=change.access.machines,
             # `alpha-engine-config-I10416` §11 row 9: the same reserved-
             # action exclusion the standing monthly board reading uses
             # (`crucible.board._read_human_touch_count`) — one config, both
@@ -7252,7 +6871,7 @@ def _clause_aws_cost_within_ceiling(
         # nothing chargeable — a broken reading, not a free month. Reading
         # either as "under the ceiling" would put a phase row green on the
         # evidence that the cost reading is not working. Whether the RESOURCES
-        # carry the tag is `crucible.tags.audit_stack_tags`' question and
+        # carry the tag is `crucible.tags.audit_tags`' question and
         # phase 0's `v2_resources_tagged_and_versioned` deliverable; whether
         # Billing has ACTIVATED the tag key at all is
         # `crucible.tags.cost_allocation_tag_status`' question, below.
@@ -7269,7 +6888,7 @@ def _clause_aws_cost_within_ceiling(
         # The tag-filtered $0.00 has a second candidate cause one level above
         # the resources: Cost Explorer only indexes spend under a tag KEY that
         # Billing has activated as a cost-allocation tag, independent of
-        # whether every resource carries it (`crucible.tags.audit_stack_tags`
+        # whether every resource carries it (`crucible.tags.audit_tags`
         # answers that, separately). `alpha-engine-config-I10076`: the
         # `system` key read `Inactive` while the stack was fully tagged, and
         # this clause pointed the reader at the wrong audit.

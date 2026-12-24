@@ -85,7 +85,7 @@ failure is in the READ, not the property — structurally, that means the
 `try` block around the live call, never the `assert` that follows it once
 the read succeeded. **Only from an allowed `except` handler**: `_unmeasurable`
 may be reached only from a handler whose caught type(s) are in
-`_UNMEASURABLE_ALLOWED_EXCEPTIONS` (`StackNotAppliedError`,
+`_UNMEASURABLE_ALLOWED_EXCEPTIONS` (`InfrastructureUnreadableError`,
 `NoCredentialsError`, `NoRegionError`, `EndpointConnectionError`,
 `ClientError` — the last further gated on its AWS error code, at the call
 site, to an access/auth allowlist). This is round-2 hardening
@@ -134,7 +134,7 @@ the exact code change it exists to catch.
 
 | Clause | Why | Tracked |
 |---|---|---|
-| `TestCost::test_every_v2_resource_is_tagged_for_cost_attribution` | Reads live AWS (`cloudformation:ListStackResources`, `resourcegroupstaggingapi`, `iam:ListRoleTags`) to audit the `system=crucible-v2` tag. The `acceptance` CI job carries no AWS credentials at all (`permissions: {contents: read}`, no OIDC); `ne-laptop-agent` lacks the three read actions on the `crucible-v2` stack (`AccessDenied`). Neither environment can read it. | alpha-engine-config-I9895 |
+| `TestCost::test_every_v2_resource_is_tagged_for_cost_attribution` | Reads live AWS (`resourcegroupstaggingapi`, `iam:ListRoleTags`) and the store's `infrastructure/` documents to audit the `system=crucible-v2` tag. The `acceptance` CI job carries no AWS credentials at all (`permissions: {contents: read}`, no OIDC); `ne-laptop-agent` lacks the read actions (`AccessDenied`). Neither environment can read it. | alpha-engine-config-I9895 |
 
 Every other clause in this directory either performs no live-infrastructure
 read (it constructs its own fakes, as `TestAutonomy`'s CloudTrail clause

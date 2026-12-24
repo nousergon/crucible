@@ -123,7 +123,7 @@ class UnmeasurableEntry(BaseModel):
     reason: str
     #: The exception type name `_unmeasurable` observed and recorded via
     #: `record_property("blocked_on_class", ...)` — e.g. `"ClientError"`,
-    #: `"NoCredentialsError"`, `"StackNotAppliedError"`. Compared against the
+    #: `"NoCredentialsError"`, `"InfrastructureUnreadableError"`. Compared against the
     #: live reading's own `blocked_on_class`; a mismatch means the STORY
     #: changed (credentials went from absent to merely insufficient, say) and
     #: fails the run until the ratchet is updated to match (review finding 3).

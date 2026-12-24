@@ -29,12 +29,7 @@ explicit argument, then environment variable, then the declared default:
   source-derived denominator is refused;
 * the **CloudTrail archive** (``CRUCIBLE_CLOUDTRAIL_ARCHIVE``), an
   ``s3://bucket/prefix`` URI the autonomy gate reads human-originated mutating
-  calls from (§11 risk 8);
-* the **stack name** (``CRUCIBLE_STACK``), the CloudFormation stack whose
-  resources must all carry `system=crucible-v2` (§11 risk 7). The same name
-  is what `crucible.autonomy.machine_principals` lists `AWS::IAM::Role`
-  resources from to derive the §11 risk 8 allowlist
-  (`alpha-engine-config-I10307`) — one resolved name, read by both.
+  calls from (§11 risk 8).
 
 A resolution that fell through to a default says so in
 :attr:`Settings.origins`, so `explain` can report *why* a run read what it
@@ -66,8 +61,6 @@ __all__ = [
     "CLOUDTRAIL_DAY_CACHE_VAR",
     "DEFAULT_CLOUDTRAIL_DAY_CACHE",
     "DEFAULT_CONSOLE_URL",
-    "DEFAULT_IAC_DECLARED_INVENTORY_PARAM",
-    "DEFAULT_STACK_NAME",
     "DEFAULT_LLM_CAP_USD",
     "DEFAULT_LLM_CAP_USD_MEASURED",
     "DEFAULT_STORE_URI",
@@ -111,10 +104,6 @@ DEFAULT_UNIVERSE_URI = ""
 #: not a mutable directory: a strategy change is a sync of a new tree, and
 #: the run manifest records that tree's hash as an input.
 STRATEGY_PREFIX = "strategy/current"
-
-#: The CloudFormation stack the tag audit reads (§11 risk 7). One name, here,
-#: so the audit carries no literal and a second account is one variable.
-DEFAULT_STACK_NAME = "crucible-v2"
 
 #: The environment variable :data:`DEFAULT_CLOUDTRAIL_ARCHIVE` falls back
 #: from, named once so `crucible.gate.GATE_REQUIRED_ENV`
@@ -162,16 +151,6 @@ DEFAULT_CLOUDTRAIL_DAY_CACHE = ""
 DEFAULT_PAGES_TOPIC = ""
 DEFAULT_MUTED_TOPIC = ""
 
-#: The SSM parameter name `crucible.iac_conformance.declared_inventory_from_ssm`
-#: reads the plan's own declared IaC inventory from — comparison (b),
-#: `alpha-engine-config-I10418`. **No default, deliberately**, same shape as
-#: `DEFAULT_CLOUDTRAIL_ARCHIVE`: this is an infrastructure identifier this
-#: tree may not guess, and an operator sets it once, by hand, independently
-#: of any `aws cloudformation deploy` — see that module's docstring for why
-#: the declared inventory must live outside the template it is checked
-#: against. Empty means UNMEASURABLE, never "zero roles declared".
-DEFAULT_IAC_DECLARED_INVENTORY_PARAM = ""
-
 #: The fleet console's base URL (`policy-console`), where the board's rows are
 #: rendered as Decision entities at a STABLE address — the durable replacement
 #: for the presigned board link the morning report otherwise carries
@@ -217,10 +196,6 @@ class Settings:
     cloudtrail_archive: str = DEFAULT_CLOUDTRAIL_ARCHIVE
     #: See :data:`DEFAULT_CLOUDTRAIL_DAY_CACHE`. Empty means no cache.
     cloudtrail_day_cache: str = DEFAULT_CLOUDTRAIL_DAY_CACHE
-    stack_name: str = DEFAULT_STACK_NAME
-    #: See :data:`DEFAULT_IAC_DECLARED_INVENTORY_PARAM`. Read by
-    #: `crucible.iac_conformance.declared_inventory_from_ssm`.
-    iac_declared_inventory_param: str = DEFAULT_IAC_DECLARED_INVENTORY_PARAM
     #: `alpha-engine-config-I9926` — see :data:`DEFAULT_CONSOLE_URL`. Read by
     #: `crucible.morning`; nothing else in this tree links out.
     console_url: str = DEFAULT_CONSOLE_URL
@@ -301,8 +276,6 @@ class Settings:
             "universe_uri": self.universe_uri,
             "cloudtrail_archive": self.cloudtrail_archive,
             "cloudtrail_day_cache": self.cloudtrail_day_cache,
-            "stack_name": self.stack_name,
-            "iac_declared_inventory_param": self.iac_declared_inventory_param,
             "console_url": self.console_url,
             "autonomy_reserved_events": list(self.autonomy_reserved_events),
             "strategy_dir": str(self.strategy_dir) if self.strategy_dir else None,
@@ -330,10 +303,8 @@ def settings(
     llm_cap_usd: float | None = None,
     cloudtrail_archive: str | None = None,
     cloudtrail_day_cache: str | None = None,
-    stack_name: str | None = None,
     console_url: str | None = None,
     autonomy_reserved_events: str | None = None,
-    iac_declared_inventory_param: str | None = None,
     dry_run: bool = False,
 ) -> Settings:
     """Resolve configuration once, and record where each value came from."""
@@ -356,9 +327,6 @@ def settings(
     resolved_day_cache, origins["cloudtrail_day_cache"] = _resolve(
         cloudtrail_day_cache, CLOUDTRAIL_DAY_CACHE_VAR, DEFAULT_CLOUDTRAIL_DAY_CACHE
     )
-    resolved_stack, origins["stack_name"] = _resolve(
-        stack_name, "CRUCIBLE_STACK", DEFAULT_STACK_NAME
-    )
     resolved_console, origins["console_url"] = _resolve(
         console_url, "CRUCIBLE_CONSOLE_URL", DEFAULT_CONSOLE_URL
     )
@@ -369,11 +337,6 @@ def settings(
     )
     reserved_events = tuple(
         sorted({name.strip() for name in (resolved_reserved or "").split(",") if name.strip()})
-    )
-    resolved_iac_param, origins["iac_declared_inventory_param"] = _resolve(
-        iac_declared_inventory_param,
-        "CRUCIBLE_IAC_DECLARED_INVENTORY_PARAM",
-        DEFAULT_IAC_DECLARED_INVENTORY_PARAM,
     )
     raw_dir = strategy_dir or os.environ.get("CRUCIBLE_STRATEGY_DIR")
     if raw_dir:
@@ -398,10 +361,8 @@ def settings(
         universe_uri=resolved_universe,
         cloudtrail_archive=resolved_archive,
         cloudtrail_day_cache=resolved_day_cache or DEFAULT_CLOUDTRAIL_DAY_CACHE,
-        stack_name=resolved_stack,
         console_url=resolved_console.rstrip("/") if resolved_console else DEFAULT_CONSOLE_URL,
         autonomy_reserved_events=reserved_events,
-        iac_declared_inventory_param=resolved_iac_param or DEFAULT_IAC_DECLARED_INVENTORY_PARAM,
         llm_cap_usd=_positive_cap(resolved_cap, origins["llm_cap_usd"]),
         llm_cap_usd_measured=cap_measured,
         origins=origins,

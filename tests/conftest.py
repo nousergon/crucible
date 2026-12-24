@@ -212,15 +212,6 @@ def declared_topics(monkeypatch):
     site. A test proving the raise-on-unset behaviour itself clears the
     relevant variable with `monkeypatch.delenv`, which unwinds this fixture's
     `setenv` for that one test only.
-
-    `crucible.autonomy.machine_principals` is NOT declared here
-    (`alpha-engine-config-I10307`, corrected 2026-09-09): it no longer reads
-    an environment variable at all, having been the hand-kept-twin defect
-    `alpha-engine-config-I10156` itself introduced. It derives the allowlist
-    from a CloudFormation client instead, and `tests/test_autonomy.py`
-    supplies a fake one per test rather than through this autouse fixture,
-    since (unlike a topic name) the interesting cases are about WHAT the
-    stack contains, not merely that a value is present.
     """
     monkeypatch.setenv(MUTED_TOPIC_VAR, "test-muted-topic")
     monkeypatch.setenv(PAGES_TOPIC_VAR, "test-pages-topic")

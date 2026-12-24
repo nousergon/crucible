@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from crucible import config, keys, replay, runner, weekly
+from crucible import config, keys, replay, runner, tags, weekly
 from crucible.dispatcher import contract
 from crucible.models import (
     JOB_VALUES,
@@ -27,7 +27,7 @@ FRIDAY = "2026-12-18"
 @pytest.mark.parametrize(
     ("copied", "owned"),
     [
-        (contract.SYSTEM, config.DEFAULT_STACK_NAME),
+        (contract.SYSTEM, tags.TAG_VALUE),
         (contract.DISPATCH_ROOT, contract.STORE_ROOT + keys.DISPATCH_ROOT),
         (contract.EXIT_RECORD_SUFFIX, keys.DISPATCH_EXIT_SUFFIX),
         (contract.BACKSTOP_ROOT, contract.STORE_ROOT + keys.WEEKLY_BACKSTOP_ROOT),

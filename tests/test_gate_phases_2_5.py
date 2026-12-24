@@ -58,6 +58,7 @@ from crucible.gate import (
     evaluate,
     weekly_anchor,
 )
+from crucible.infrastructure import Access, InfrastructureUnreadableError
 from crucible.keys import (
     champion_key,
     manifest_key,
@@ -495,77 +496,15 @@ def _store_whose_pointer_flipped(at: dt.datetime | None, *, raises: Exception | 
     return S3Store(TEST_BUCKET, "crucible", client=_HeadOnlyS3(response))
 
 
-class _StackReadingCfn:
-    """`describe_stacks`, plus the `list_stack_resources` paginator
-    `crucible.tags._stack_resources` drives — the two reads
-    `gate._stack_last_updated` combines since `alpha-engine-config-I10527`.
-
-    ``list_error`` raises out of `get_paginator`, which is where a real
-    `AccessDenied` on `cloudformation:ListStackResources` surfaces.
-    """
-
-    def __init__(
-        self,
-        response: dict | Exception,
-        resources: list[dict] | None = None,
-        list_error: Exception | None = None,
-    ) -> None:
-        self._response = response
-        self._resources = resources or []
-        self._list_error = list_error
-
-    def describe_stacks(self, **_: object) -> dict:
-        if isinstance(self._response, Exception):
-            raise self._response
-        return self._response
-
-    def get_paginator(self, name: str):
-        assert name == "list_stack_resources"
-        if self._list_error is not None:
-            raise self._list_error
-        resources = self._resources
-
-        class _Paginator:
-            def paginate(self, **_: object):
-                yield {"StackResourceSummaries": list(resources)}
-
-        return _Paginator()
-
-
-def _stack_applied(
-    monkeypatch: pytest.MonkeyPatch,
-    at: dt.datetime | None,
-    *,
-    resources: list[dict] | None = None,
-    list_error: Exception | None = None,
-    **extra,
-) -> None:
-    """A stack whose update STARTED at ``at``.
-
-    Default `resources`: one resource settled at that same instant — the
-    no-op case for `alpha-engine-config-I10527`, which leaves every case
-    written before it reading exactly as it did. Pass `resources` to make the
-    stack's resources settle LATER than the update's start, which is the
-    real shape of an apply.
-    """
-    stack: dict = {"LastUpdatedTime": at} if at is not None else {}
-    stack.update(extra)
-    stamp = at if at is not None else extra.get("CreationTime")
-    if resources is None and list_error is None:
-        resources = [{"LastUpdatedTimestamp": stamp}]
-    monkeypatch.setattr(
-        autonomy_module,
-        "_cfn_client",
-        lambda: _StackReadingCfn({"Stacks": [stack]}, resources, list_error),
+def _system_created(monkeypatch: pytest.MonkeyPatch, at: dt.datetime) -> None:
+    """A system created at ``at`` that declares one machine role."""
+    access = Access(
+        schema_version="crucible_infrastructure.v1",
+        created_at=at,
+        machine_roles=(MACHINE_ROLE,),
+        resources=("arn:aws:sns:a:1:a-topic",),
     )
-
-
-def _cfn_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        autonomy_module,
-        "_cfn_client",
-        lambda: _StackReadingCfn(RuntimeError("ExpiredToken")),
-    )
+    monkeypatch.setattr(gate_module, "read_access", lambda _store: access)
 
 
 def _counting(monkeypatch: pytest.MonkeyPatch, counted: _Counted) -> None:
@@ -578,12 +517,9 @@ def _counting(monkeypatch: pytest.MonkeyPatch, counted: _Counted) -> None:
 # change only, so who wrote `releases/current` is now load-bearing, and it is
 # read from the CloudTrail archive rather than the pointer document.
 
-#: A stack machine role and a laptop operator. Synthetic names: no
-#: infrastructure identifier is written into this tree
-#: (`tests/test_no_infra_literals.py`), and the allowlist is matched on the
-#: role NAME CloudFormation reports as an `AWS::IAM::Role`'s
-#: `PhysicalResourceId`.
-MACHINE_ROLE = "a-test-stack-deploy-role"
+#: A machine role and a laptop operator. Synthetic names: no infrastructure
+#: identifier is written into this tree (`tests/test_no_infra_literals.py`).
+MACHINE_ROLE = "a-test-deploy-role"
 HUMAN_OPERATOR = "a-laptop-operator"
 
 #: The full S3 key `S3Store("a-test-store", "crucible")` puts the pointer at.
@@ -676,23 +612,6 @@ def _pointer_archive(
     monkeypatch.setattr(gate_module, "_s3_client", lambda: client)
 
 
-def _stack_with_a_machine_role(monkeypatch: pytest.MonkeyPatch, at: dt.datetime) -> None:
-    """A stack applied at ``at`` that also names one `AWS::IAM::Role`, so
-    `crucible.autonomy.machine_principals` has a non-empty allowlist to
-    classify pointer writers against."""
-    _stack_applied(
-        monkeypatch,
-        at,
-        resources=[
-            {
-                "ResourceType": "AWS::IAM::Role",
-                "PhysicalResourceId": MACHINE_ROLE,
-                "LastUpdatedTimestamp": at,
-            }
-        ],
-    )
-
-
 def _days(first: dt.date, last: dt.date) -> tuple[dt.date, ...]:
     return tuple(first + dt.timedelta(days=offset) for offset in range((last - first).days + 1))
 
@@ -705,38 +624,28 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
     where the window starts and what makes it refuse to be graded at all.
     """
 
-    def test_the_later_of_the_two_inputs_starts_the_window(
+    def test_the_systems_creation_starts_the_window_when_no_flip_is_later(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A stack apply changes the box's environment with no release flip —
-        today's two fixes were exactly that shape — so the stack's instant must
-        be able to win."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE - dt.timedelta(days=30))
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.met and not clause.unmeasurable
         assert CHANGE_LONG_BEFORE.isoformat() in clause.detail
-        assert "stack last applied" in clause.detail
+        assert "system created" in clause.detail
 
-    def test_a_human_release_flip_with_no_stack_apply_also_starts_the_window(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The other direction, and the reason both inputs are read: a wheel
-        flip changes what the box RUNS while the stack is untouched.
-
-        Since `alpha-engine-config-I10608` the flip must be HUMAN to do it, so
-        this case now pins the writer to a laptop operator — the `crucible
-        release.pin` shape — rather than leaving it unattributed."""
+    def test_a_human_release_flip_starts_the_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The `crucible release.pin` shape: a laptop operator moved the pointer."""
         _archive(monkeypatch)
-        stack_at = CHANGE_LONG_BEFORE - dt.timedelta(days=30)
-        _stack_with_a_machine_role(monkeypatch, stack_at)
+        created_at = CHANGE_LONG_BEFORE - dt.timedelta(days=30)
+        _system_created(monkeypatch, created_at)
         _counting(monkeypatch, _Counted(0))
         _pointer_archive(
             monkeypatch,
             [_pointer_write(CHANGE_LONG_BEFORE, HUMAN_OPERATOR)],
-            covered=_days(stack_at.date(), CHANGE_LONG_BEFORE.date()),
+            covered=_days(created_at.date(), CHANGE_LONG_BEFORE.date()),
         )
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -752,7 +661,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         (principle 1). Both instants and the pointer key appear."""
         _archive(monkeypatch)
         earlier = CHANGE_LONG_BEFORE - dt.timedelta(days=3)
-        _stack_applied(monkeypatch, earlier)
+        _system_created(monkeypatch, earlier)
         _counting(monkeypatch, _Counted(0))
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -772,7 +681,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         what they said is that no cycle has run since.
         """
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_AN_HOUR_BEFORE_THE_READ)
+        _system_created(monkeypatch, CHANGE_AN_HOUR_BEFORE_THE_READ)
         _counting(monkeypatch, _Counted(0))
         store = _store_whose_pointer_flipped(CHANGE_AN_HOUR_BEFORE_THE_READ)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -796,7 +705,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         cycle requirement was always the binding one — which is why
         `alpha-engine-config-I10327` could derive the span from it."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_ON_THE_CYCLE_CLOSE)
+        _system_created(monkeypatch, CHANGE_ON_THE_CYCLE_CLOSE)
         _counting(monkeypatch, _Counted(0))
         store = _store_whose_pointer_flipped(CHANGE_ON_THE_CYCLE_CLOSE)
         assert PHASE2_WINDOW[-1] - CHANGE_ON_THE_CYCLE_CLOSE.date() == dt.timedelta(days=7)
@@ -812,7 +721,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         after it is an intervention inside a window that was supposed to be
         hands-off, and it counts."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(actions=(_action("2026-08-20T12:00:00Z"),)))
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -835,7 +744,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         carrying the operator's applies. They are before the start instant and
         are not in the window."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         before = CHANGE_LONG_BEFORE - dt.timedelta(hours=2)
         _counting(monkeypatch, _Counted(actions=(_action(before.isoformat()),)))
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
@@ -850,7 +759,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         clean because it could not read. Same direction
         `crucible.autonomy._touches` chose."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(actions=(_action("not-a-timestamp"),)))
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -863,49 +772,28 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         widest possible window, which is the reading that looks most
         authoritative and is least established."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         store = _store_whose_pointer_flipped(None, raises=RuntimeError("Denied"))
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.unmeasurable and not clause.met
         assert "last change could not be established" in clause.detail
 
-    def test_unmeasurable_when_the_stack_cannot_be_described(
+    def test_unmeasurable_when_the_role_list_cannot_be_read(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Without the roles every automatic flip would read as a person's."""
         _archive(monkeypatch)
-        _cfn_unreadable(monkeypatch)
         _counting(monkeypatch, _Counted(0))
+
+        def _missing(_store: object) -> Access:
+            raise InfrastructureUnreadableError("infrastructure/access.json is not there")
+
+        monkeypatch.setattr(gate_module, "read_access", _missing)
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.unmeasurable and not clause.met
-        assert "describe_stacks" in clause.detail
-
-    def test_a_never_updated_stack_falls_back_to_its_creation_time(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A stack nobody has updated since creation still HAS a last change,
-        and it is the day it was created — not an error, and not zero."""
-        _archive(monkeypatch)
-        _stack_applied(monkeypatch, None, CreationTime=CHANGE_LONG_BEFORE)
-        _counting(monkeypatch, _Counted(0))
-        store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE - dt.timedelta(days=1))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert clause.met
-        assert CHANGE_LONG_BEFORE.isoformat() in clause.detail
-
-    def test_a_naive_change_instant_is_refused_rather_than_assumed_utc(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Assuming UTC would move the window boundary by the local offset — a
-        boundary error that reads as a clean number."""
-        _archive(monkeypatch)
-        _stack_applied(monkeypatch, dt.datetime(2026, 8, 10, 9, 0))
-        _counting(monkeypatch, _Counted(0))
-        store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert clause.unmeasurable and not clause.met
-        assert "without a timezone" in clause.detail
+        assert "infrastructure/access.json is not there" in clause.detail
 
     def test_a_local_store_cannot_establish_a_flip_instant(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
@@ -914,7 +802,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         deploy. Grading a live autonomy window off it would be an answer about
         the workbench — the defect this clause was rewritten to stop."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.unmeasurable and not clause.met
         assert "not S3" in clause.detail
@@ -934,7 +822,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         monkeypatch.setattr(gate_module, "_s3_client", _raising_client)
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -945,7 +833,7 @@ class TestTheAutonomyWindowStartsAtTheSystemsLastChange:
 class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
     """`alpha-engine-config-I10608`, Brian's ruling 2026-09-12, option (a).
 
-    Every merge to `crucible` flips `releases/current` under the stack's
+    Every merge to `crucible` flips `releases/current` under the
     deploy role, so while ANY flip restarted the window the phase could only
     exit in a week nobody shipped anything — "runs unattended" and "keeps
     developing" made mutually exclusive by construction. A machine deploy
@@ -959,17 +847,15 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
     cycles after the change.
     """
 
-    #: A machine release flip two days after the human apply — the live shape
-    #: measured 2026-09-12, where a 01:56:48Z stack apply was followed by five
-    #: `DeployRole` flips through 22:20:35Z.
+    #: A machine release flip two days after the system was created.
     MACHINE_FLIP = CHANGE_LONG_BEFORE + dt.timedelta(days=2)
 
-    def test_a_machine_flip_after_a_human_apply_leaves_the_start_at_the_apply(
+    def test_a_machine_flip_leaves_the_start_at_the_systems_creation(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The whole point of the ruling: a merge does not reset the phase."""
         _archive(monkeypatch)
-        _stack_with_a_machine_role(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         _pointer_archive(
             monkeypatch,
@@ -979,7 +865,7 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         store = _store_whose_pointer_flipped(self.MACHINE_FLIP)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.met and not clause.unmeasurable
-        assert "stack last applied" in clause.detail
+        assert "system created" in clause.detail
         # The start is the apply, and the later machine flip is on the record
         # rather than hidden — a reader must be able to see that a deploy
         # happened and why it did not move the window (principle 1).
@@ -991,12 +877,12 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
     def test_a_human_pin_after_a_machine_flip_moves_the_start_to_the_pin(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A laptop `crucible release.pin` is not a stack role, so it still
+        """A laptop `crucible release.pin` is not a machine role, so it still
         restarts the window — the carve-out is for the PIPELINE, not for
         release moves in general."""
         _archive(monkeypatch)
         human_pin = self.MACHINE_FLIP + dt.timedelta(days=1)
-        _stack_with_a_machine_role(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         _pointer_archive(
             monkeypatch,
@@ -1013,6 +899,27 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         assert f"window starts {human_pin.isoformat()}" in clause.detail
         assert HUMAN_OPERATOR in clause.detail
 
+    def test_a_human_pin_dated_before_the_systems_creation_is_not_the_last_change(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On the day of creation itself, which the walk does read: a pin made
+        an hour earlier must not become the last human change."""
+        _archive(monkeypatch)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
+        _counting(monkeypatch, _Counted(0))
+        too_early = CHANGE_LONG_BEFORE - dt.timedelta(hours=1)
+        _pointer_archive(
+            monkeypatch,
+            [
+                _pointer_write(too_early, HUMAN_OPERATOR),
+                _pointer_write(self.MACHINE_FLIP, MACHINE_ROLE),
+            ],
+            covered=_days(CHANGE_LONG_BEFORE.date(), self.MACHINE_FLIP.date()),
+        )
+        store = _store_whose_pointer_flipped(self.MACHINE_FLIP)
+        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
+        assert f"window starts {CHANGE_LONG_BEFORE.isoformat()} (system created)" in clause.detail
+
     def test_a_flip_the_archive_cannot_attribute_is_treated_as_human(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1020,7 +927,7 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         flip as machine would let an archive we cannot read CLEAR a phase;
         treating it as human only keeps the clause UNMET for longer."""
         _archive(monkeypatch)
-        _stack_with_a_machine_role(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         # Days delivered, no pointer write in any of them: the flip on the
         # object is real and the archive explains none of it.
@@ -1043,7 +950,7 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         does not cover it. Counting that as "nobody moved the pointer" is §11
         risk 8 with a different cause."""
         _archive(monkeypatch)
-        _stack_with_a_machine_role(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         _pointer_archive(
             monkeypatch,
@@ -1065,7 +972,7 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         to grade. The call-count read below is a different question and still
         renders UNMEASURABLE when the archive fails."""
         _archive(monkeypatch)
-        _stack_with_a_machine_role(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         # `_counting` leaves `_s3_client` answering nothing at all, which is
         # what an archive read failing looks like from here; the count itself
         # is stubbed, so this exercises only the attribution read.
@@ -1076,14 +983,13 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         assert "could not be read from the CloudTrail archive" in clause.detail
         assert f"window starts {self.MACHINE_FLIP.isoformat()}" in clause.detail
 
-    def test_a_flip_at_or_before_the_apply_is_never_attributed_at_all(
+    def test_a_flip_at_or_before_the_systems_creation_is_never_attributed_at_all(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A CloudTrail walk establishing a fact that cannot change the answer
-        is cost, not evidence — so the archive is not touched when the stack
-        apply already wins."""
+        is cost, not evidence — so the archive is not touched."""
         _archive(monkeypatch)
-        _stack_with_a_machine_role(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         # The client `_counting` leaves in place answers nothing; reaching it
         # would produce a "could not be read" detail, so the assertion below
         # that the writer was NOT read is what proves the read was skipped.
@@ -1091,7 +997,7 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE - dt.timedelta(days=1))
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.met and not clause.unmeasurable
-        assert "stack last applied" in clause.detail
+        assert "system created" in clause.detail
         assert "its writer was not read" in clause.detail
 
     def test_the_anti_gaming_floor_survives_a_human_pin_an_hour_before_the_read(
@@ -1101,14 +1007,14 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         window; it did not touch the requirement that the window contain a
         complete weekly cycle after the change."""
         _archive(monkeypatch)
-        stack_at = CHANGE_LONG_BEFORE
+        created_at = CHANGE_LONG_BEFORE
         pin_at = CHANGE_AN_HOUR_BEFORE_THE_READ
-        _stack_with_a_machine_role(monkeypatch, stack_at)
+        _system_created(monkeypatch, created_at)
         _counting(monkeypatch, _Counted(0))
         _pointer_archive(
             monkeypatch,
             [_pointer_write(pin_at, HUMAN_OPERATOR)],
-            covered=_days(stack_at.date(), pin_at.date()),
+            covered=_days(created_at.date(), pin_at.date()),
         )
         store = _store_whose_pointer_flipped(pin_at)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -1122,11 +1028,13 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The same instant, written by the pipeline instead: the window keeps
-        its start at the human apply eighteen days earlier and the clause
-        reads MET. This pair IS the ruling."""
+        its start and the clause reads MET. This pair IS the ruling.
+
+        The system is older than the walk back goes, so the start is the day
+        the walk ended. Not finding a human move is not a human move."""
         _archive(monkeypatch)
         flip_at = CHANGE_AN_HOUR_BEFORE_THE_READ
-        _stack_with_a_machine_role(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         _pointer_archive(
             monkeypatch,
@@ -1136,135 +1044,13 @@ class TestOnlyAHumanChangeRestartsTheAutonomyWindow:
         store = _store_whose_pointer_flipped(flip_at)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
         assert clause.met and not clause.unmeasurable
-        assert f"window starts {CHANGE_LONG_BEFORE.isoformat()}" in clause.detail
-
-
-class TestTheStackChangeEndsWhenItsResourcesSettleNotWhenItStarted:
-    """`alpha-engine-config-I10527`. `DescribeStacks` `LastUpdatedTime` is
-    stamped when the update STARTS (`ExecuteChangeSet`); the CreateRole /
-    PutRolePolicy calls the update then performs land AFTER it and are
-    recorded under the OPERATOR's principal. Measured on the 2026-09-12 apply
-    of `-I10508`'s `GatePublisherRole`: stack 01:56:25.883Z, `CreateRole` and
-    `PutRolePolicy` 01:56:32Z. That apply was the system's last change, so its
-    own two calls sat inside the window and the clause read `2 human mutating
-    call(s)` — unclearable until something unrelated moved the window. It was
-    masked only because `crucible-PR224` merged eight minutes later.
-    """
-
-    #: The update's start, and the resource instant seven seconds later at
-    #: which the last role actually settled — the real 2026-09-12 shape, with
-    #: the sub-second component that puts the settle AFTER CloudTrail's
-    #: second-truncated `eventTime` for the same call.
-    STARTED = CHANGE_LONG_BEFORE
-    SETTLED = CHANGE_LONG_BEFORE + dt.timedelta(seconds=7, milliseconds=345)
-
-    def test_the_later_resource_timestamp_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _stack_applied(
-            monkeypatch,
-            self.STARTED,
-            resources=[
-                {"LastUpdatedTimestamp": self.STARTED},
-                {"LastUpdatedTimestamp": self.SETTLED},
-            ],
+        oldest = flip_at.date() - dt.timedelta(
+            days=autonomy_module._POINTER_ATTRIBUTION_MAX_DAYS - 1
         )
-        change = gate_module._stack_last_updated()
-        assert change.at == self.SETTLED
-        assert "newest resource LastUpdatedTimestamp" in change.detail
-
-    def test_the_stack_instant_is_a_floor_the_resources_can_never_lower(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A resource that settled BEFORE the update's start — an unchanged
-        resource carried through the update — must not pull the window's start
-        backward over changes it never saw."""
-        _stack_applied(
-            monkeypatch,
-            self.STARTED,
-            resources=[{"LastUpdatedTimestamp": self.STARTED - dt.timedelta(days=40)}],
-        )
-        change = gate_module._stack_last_updated()
-        assert change.at == self.STARTED
-        assert "at or after every one of 1 resource timestamp(s)" in change.detail
-
-    def test_equal_instants_are_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _stack_applied(
-            monkeypatch, self.STARTED, resources=[{"LastUpdatedTimestamp": self.STARTED}]
-        )
-        change = gate_module._stack_last_updated()
-        assert change.at == self.STARTED
-
-    def test_unlistable_resources_fall_back_with_the_reason_recorded(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Not a silent swallow, and not fail-open: `LastUpdatedTime` is the
-        EARLIER of the two, so the fallback can only widen the window and make
-        the clause read UNMET more loudly — never clean. The reason rides in
-        the provenance string, which is what the gate detail renders."""
-        _stack_applied(
-            monkeypatch,
-            self.STARTED,
-            list_error=RuntimeError("AccessDenied: cloudformation:ListStackResources"),
-        )
-        change = gate_module._stack_last_updated()
-        assert change.at == self.STARTED
-        assert "unlistable" in change.detail
-        assert "ListStackResources" in change.detail
-
-    def test_an_undescribable_stack_is_still_unmeasurable_not_a_fallback(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The floor itself is unknown there, which is a different thing from
-        a floor that could not be refined."""
-        _cfn_unreadable(monkeypatch)
-        with pytest.raises(gate_module.LastChangeUnreadableError, match="describe_stacks"):
-            gate_module._stack_last_updated()
-
-    def test_the_applys_own_iam_calls_fall_outside_the_window_it_opened(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The closes-when: an apply that is the system's last change reads 0
-        human mutating calls, not 2."""
-        _archive(monkeypatch)
-        _stack_applied(
-            monkeypatch,
-            self.STARTED,
-            resources=[{"LastUpdatedTimestamp": self.SETTLED}],
-        )
-        _counting(
-            monkeypatch,
-            _Counted(
-                actions=(
-                    _action("2026-08-10T09:00:07Z", "CreateRole"),
-                    _action("2026-08-10T09:00:07Z", "PutRolePolicy"),
-                )
-            ),
-        )
-        store = _store_whose_pointer_flipped(self.STARTED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert clause.met and not clause.unmeasurable
-        assert "0 human mutating calls" in clause.detail
-        assert "newest resource LastUpdatedTimestamp" in clause.detail
-
-    def test_a_call_after_the_resources_settled_is_still_counted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The fix moves the boundary by seconds, not past the next hand-run
-        mutation — a hand-run `update-stack` on a resource the machine
-        allowlist never anticipated must still read as a human touch, which is
-        why the `invokedBy: cloudformation.amazonaws.com` filter was refused."""
-        _archive(monkeypatch)
-        _stack_applied(
-            monkeypatch,
-            self.STARTED,
-            resources=[{"LastUpdatedTimestamp": self.SETTLED}],
-        )
-        _counting(
-            monkeypatch, _Counted(actions=(_action("2026-08-12T11:00:00Z", "PutRolePolicy"),))
-        )
-        store = _store_whose_pointer_flipped(self.STARTED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert not clause.met and not clause.unmeasurable
-        assert "1 human mutating call(s)" in clause.detail
+        start = dt.datetime.combine(oldest, dt.time(), dt.UTC)
+        assert start > CHANGE_LONG_BEFORE
+        assert f"window starts {start.isoformat()} (no human release pointer move" in clause.detail
+        assert "treated as HUMAN" not in clause.detail
 
 
 class TestTheMinimumSpanIsDerivedFromTheCycleRequirement:
@@ -1287,7 +1073,7 @@ class TestTheMinimumSpanIsDerivedFromTheCycleRequirement:
 
     def test_a_wednesday_change_is_satisfiable_on_that_weeks_saturday(self) -> None:
         """The arithmetic that matters. 2026-09-09 is the Wednesday the
-        crucible-v2 stack was last applied; under the deleted seven-day floor
+        system was last changed; under the deleted seven-day floor
         the earliest satisfiable render day was 2026-09-16, four days past the
         2026-09-12 weekly."""
         change = dt.date(2026, 9, 9)
@@ -1336,7 +1122,7 @@ class TestTheMinimumSpanIsDerivedFromTheCycleRequirement:
         UNMEASURABLE naming the contradiction. Never a quiet UNMET: that would
         render a calendar defect as a system finding."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         monkeypatch.setattr(gate_module, "autonomy_daily_cycles_in_span", lambda *_: 0)
@@ -1350,7 +1136,7 @@ class TestTheMinimumSpanIsDerivedFromTheCycleRequirement:
         """A window start nobody can reconstruct is a number, not a reading
         (principle 1) — and the same is true of the bar it cleared."""
         _archive(monkeypatch)
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         _counting(monkeypatch, _Counted(0))
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE)
         clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
@@ -1592,7 +1378,7 @@ class TestACostCeilingIsNeverMetByAnUnreadableApi:
         measures the FILTER rather than the spend. `alpha-engine-config-I10076`:
         the reason must name the activation state and, when it is not Active,
         the exact command to fix it — never point the reader at
-        `audit_stack_tags`, which cannot answer this question."""
+        `audit_tags`, which cannot answer this question."""
         monkeypatch.setattr(gate_module, "_ce_client", lambda: _CostClient("0"))
         clause = gate_module._clause_aws_cost_within_ceiling(
             PHASE2_WINDOW,
@@ -3326,14 +3112,14 @@ class TestTheSetbackComparisonIsPureAndSilentUntilAWorseDate:
         moved_to = FRIDAY + dt.timedelta(days=7)
         current = self._reading(moved_to, clause_name="zero_human_mutating_calls")
         setback = gate_module.detect_earliest_satisfiable_setback(
-            previous, current, cause="a stack apply"
+            previous, current, cause="a human pin"
         )
         assert setback is not None
         assert setback.gate == "phase2"
         assert setback.previous_date == FRIDAY
         assert setback.current_date == moved_to
         assert setback.clause == "zero_human_mutating_calls"
-        assert setback.cause == "a stack apply"
+        assert setback.cause == "a human pin"
         document = setback.to_dict()
         assert document["previous_earliest_satisfiable"] == FRIDAY.isoformat()
         assert document["current_earliest_satisfiable"] == moved_to.isoformat()
@@ -3352,196 +3138,9 @@ class TestLastSystemChangeProvenanceNeverRaises:
     def test_a_readable_change_names_the_source_and_the_instant(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _stack_applied(monkeypatch, CHANGE_LONG_BEFORE)
+        _system_created(monkeypatch, CHANGE_LONG_BEFORE)
         store = _store_whose_pointer_flipped(CHANGE_LONG_BEFORE - dt.timedelta(days=30))
         provenance = gate_module.last_system_change_provenance(store)
         assert provenance is not None
-        assert "stack last applied" in provenance
+        assert "system created" in provenance
         assert CHANGE_LONG_BEFORE.isoformat() in provenance
-
-
-# ── alpha-engine-config-I10609: attributing the stack's own apply ──────────
-# Brian's ruling option (a) automates the `crucible-v2` apply on merge under a
-# least-privilege machine role. `DescribeStacks` says WHEN the stack changed
-# and never WHO changed it, so the principal comes from the same archive the
-# pointer half already reads.
-
-
-def _stack_apply_call(
-    at: dt.datetime, principal: str, *, event_name: str = "ExecuteChangeSet"
-) -> dict:
-    """One archived CloudFormation call that changed the graded stack.
-
-    The stack NAME is read from `crucible.config.settings()` rather than
-    written down: it is the same value the reader resolves, so the fixture
-    cannot assert against a name production does not use, and no
-    infrastructure literal enters this tree.
-    """
-    from crucible.config import settings
-
-    return {
-        "eventTime": at.isoformat().replace("+00:00", "Z"),
-        "eventName": event_name,
-        "eventSource": "cloudformation.amazonaws.com",
-        "readOnly": False,
-        "requestID": f"r-{at.isoformat()}",
-        "requestParameters": {"stackName": settings().stack_name},
-        "userIdentity": {
-            "type": "AssumedRole",
-            "arn": f"arn:aws:sts::123456789012:assumed-role/{principal}/a-session",
-            "sessionContext": {"sessionIssuer": {"userName": principal}},
-        },
-    }
-
-
-def _stack_applied_and_created(
-    monkeypatch: pytest.MonkeyPatch, at: dt.datetime, created: dt.datetime
-) -> None:
-    """A stack created at ``created``, last changed at ``at``, naming one
-    `AWS::IAM::Role` so the derived machine allowlist is non-empty."""
-    _stack_applied(
-        monkeypatch,
-        at,
-        resources=[
-            {
-                "ResourceType": "AWS::IAM::Role",
-                "PhysicalResourceId": MACHINE_ROLE,
-                "LastUpdatedTimestamp": at,
-            }
-        ],
-        CreationTime=created,
-    )
-
-
-class TestAMachineStackApplyDoesNotRestartTheWindow:
-    """`alpha-engine-config-I10609`, option (a). The stack apply used to be
-    operator-gated, so its instant WAS a human instant and needed no
-    attribution. Automating it on merge would otherwise recreate on the stack
-    half the defect `alpha-engine-config-I10608` removed from the pointer
-    half: every merge of a template change setting the phase back.
-    """
-
-    #: The stack's creation — the operator bootstrap apply, human by
-    #: construction, and the floor the backward walk stops at.
-    CREATED = CHANGE_LONG_BEFORE
-    #: A later apply, an hour before the read. Human, it leaves an hour-long
-    #: window and the clause UNMET; machine, it changes nothing.
-    APPLIED = CHANGE_AN_HOUR_BEFORE_THE_READ
-
-    def _covered(self) -> tuple[dt.date, ...]:
-        return _days(self.CREATED.date(), self.APPLIED.date())
-
-    def test_a_machine_apply_an_hour_before_the_read_does_not_shorten_the_window(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The case the change exists for: the apply pipeline ran on a merge,
-        the window keeps its start at the stack's own bootstrap, and the
-        clause reads MET."""
-        _archive(monkeypatch)
-        _stack_applied_and_created(monkeypatch, self.APPLIED, self.CREATED)
-        _counting(monkeypatch, _Counted(0))
-        _pointer_archive(
-            monkeypatch,
-            [_stack_apply_call(self.APPLIED, MACHINE_ROLE)],
-            covered=self._covered(),
-        )
-        store = _store_whose_pointer_flipped(self.CREATED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert clause.met and not clause.unmeasurable
-        assert f"window starts {self.CREATED.isoformat()}" in clause.detail
-        assert "does NOT restart the window" in clause.detail
-        assert MACHINE_ROLE in clause.detail
-
-    def test_the_same_apply_by_a_human_still_restarts_the_window(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The anti-gaming half, and the pair that IS the ruling: an operator
-        `aws cloudformation deploy` authenticates as no stack role, so it sets
-        the window start and the clause reads UNMET."""
-        _archive(monkeypatch)
-        _stack_applied_and_created(monkeypatch, self.APPLIED, self.CREATED)
-        _counting(monkeypatch, _Counted(0))
-        _pointer_archive(
-            monkeypatch,
-            [_stack_apply_call(self.APPLIED, HUMAN_OPERATOR)],
-            covered=self._covered(),
-        )
-        store = _store_whose_pointer_flipped(self.CREATED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert not clause.met and not clause.unmeasurable
-        assert "no complete weekly cycle has run unattended" in clause.detail
-        assert HUMAN_OPERATOR in clause.detail
-        assert "a HUMAN apply" in clause.detail
-
-    def test_an_apply_the_archive_cannot_explain_is_treated_as_human(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A covered archive carrying no call that accounts for the stack's
-        own change instant settles nothing, and the safe reading of "settles
-        nothing" is HUMAN — treating it as machine would let an archive
-        nobody can read clear a phase."""
-        _archive(monkeypatch)
-        _stack_applied_and_created(monkeypatch, self.APPLIED, self.CREATED)
-        _counting(monkeypatch, _Counted(0))
-        _pointer_archive(monkeypatch, [], covered=self._covered())
-        store = _store_whose_pointer_flipped(self.CREATED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert not clause.met and not clause.unmeasurable
-        assert "matches no archived" in clause.detail
-        assert "treated as HUMAN" in clause.detail
-
-    def test_an_uncovered_trail_day_is_treated_as_human(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _archive(monkeypatch)
-        _stack_applied_and_created(monkeypatch, self.APPLIED, self.CREATED)
-        _counting(monkeypatch, _Counted(0))
-        _pointer_archive(monkeypatch, [], covered=())
-        store = _store_whose_pointer_flipped(self.CREATED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert not clause.met and not clause.unmeasurable
-        assert "delivered no objects" in clause.detail
-        assert "treated as HUMAN" in clause.detail
-
-    def test_a_stack_reporting_no_creation_time_is_treated_as_human(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """No floor to walk back to, so nothing can be attributed — and the
-        answer is the pre-I10609 behaviour rather than a cleared gate."""
-        _archive(monkeypatch)
-        _stack_applied(monkeypatch, self.APPLIED)
-        _counting(monkeypatch, _Counted(0))
-        store = _store_whose_pointer_flipped(self.CREATED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert not clause.met and not clause.unmeasurable
-        assert "no CreationTime" in clause.detail
-
-    def test_a_stack_never_updated_since_creation_reads_its_creation_as_the_apply(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The bootstrap case: one apply, the operator's, and no archive read
-        at all to establish something already known."""
-        _archive(monkeypatch)
-        _stack_applied_and_created(monkeypatch, self.CREATED, self.CREATED)
-        _counting(monkeypatch, _Counted(0))
-        store = _store_whose_pointer_flipped(self.CREATED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert clause.met and not clause.unmeasurable
-        assert "HUMAN by construction" in clause.detail
-
-    def test_the_raw_apply_instant_stays_on_the_reading_whoever_applied_it(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Principle 1: a machine apply that did not move the start must still
-        be reconstructable from the provenance string."""
-        _archive(monkeypatch)
-        _stack_applied_and_created(monkeypatch, self.APPLIED, self.CREATED)
-        _counting(monkeypatch, _Counted(0))
-        _pointer_archive(
-            monkeypatch,
-            [_stack_apply_call(self.APPLIED, MACHINE_ROLE)],
-            covered=self._covered(),
-        )
-        store = _store_whose_pointer_flipped(self.CREATED - dt.timedelta(days=30))
-        clause = gate_module._clause_zero_human_mutating_calls(store, PHASE2_WINDOW)
-        assert f"stack last updated {self.APPLIED.isoformat()}" in clause.detail

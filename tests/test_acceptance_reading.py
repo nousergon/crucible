@@ -13,6 +13,7 @@ import ast
 import functools
 import importlib
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -776,7 +777,7 @@ def _unmeasurable_unreachable_handlers(source: str, provenance: dict[str, str]) 
     (`NoCredentialsError()`, a non-allowlisted sibling like `SSLError()`,
     or `TagAudit(...)`) is NOT reach — the Call's root binds to that
     module, but instantiating a class is the launder, not a read. A
-    non-class ImportFrom callable (`audit_stack_tags`) still counts.
+    non-class ImportFrom callable (`audit_tags`) still counts.
 
     **Residuals, named rather than claimed away.** Syntactic reachability
     over one try body, plus same-scope call-graph into nested defs the body
@@ -955,7 +956,7 @@ def _unmeasurable_unreachable_handlers(source: str, provenance: dict[str, str]) 
 _LAUNDER = textwrap.dedent(
     """
     from botocore.exceptions import NoCredentialsError
-    from crucible.tags import StackNotAppliedError
+    from crucible.infrastructure import InfrastructureUnreadableError
 
     def f(record_property):
         try:
@@ -964,7 +965,7 @@ _LAUNDER = textwrap.dedent(
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
         try:
             assert 2 == 2
-        except StackNotAppliedError as exc:
+        except InfrastructureUnreadableError as exc:
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
     """
 )
@@ -972,13 +973,14 @@ _LAUNDER = textwrap.dedent(
 _REACHABLE = textwrap.dedent(
     """
     from botocore.exceptions import ClientError, NoCredentialsError
-    from crucible.tags import StackNotAppliedError, audit_stack_tags
+    from crucible.infrastructure import InfrastructureUnreadableError, read_infrastructure
+    from crucible.tags import audit_tags
 
     def f(record_property):
         try:
             import boto3
-            audit = audit_stack_tags(stack="s", cfn=boto3.client("cloudformation"))
-        except StackNotAppliedError as exc:
+            audit = audit_tags(read_infrastructure(store), iam=boto3.client("iam"))
+        except InfrastructureUnreadableError as exc:
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
         except (NoCredentialsError, ClientError) as exc:
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
@@ -997,12 +999,13 @@ def test_the_reachability_scanner_fires_on_the_launder_the_declared_type_guard_a
     # existing guard sees nothing wrong with the launder.
     assert all(h is not None and h.issubset(allowed) for h in _unmeasurable_handler_types(_LAUNDER))
     provenance = _exception_provenance(
-        _LAUNDER, frozenset({"NoCredentialsError", "StackNotAppliedError"})
+        _LAUNDER, frozenset({"NoCredentialsError", "InfrastructureUnreadableError"})
     )
     violations = _unmeasurable_unreachable_handlers(_LAUNDER, provenance)
     assert len(violations) == 2, violations
     assert "NoCredentialsError" in violations[0] and "botocore.exceptions" in violations[0]
-    assert "StackNotAppliedError" in violations[1] and "crucible.tags" in violations[1]
+    assert "InfrastructureUnreadableError" in violations[1]
+    assert "crucible.infrastructure" in violations[1]
 
 
 _NESTED_DEF_LAUNDER = textwrap.dedent(
@@ -1036,7 +1039,7 @@ def test_a_qualifying_call_inside_a_nested_def_the_body_never_calls_is_not_reach
 _EXCEPTION_CONSTRUCTION_LAUNDER = textwrap.dedent(
     """
     from botocore.exceptions import NoCredentialsError
-    from crucible.tags import StackNotAppliedError
+    from crucible.infrastructure import InfrastructureUnreadableError
 
     def f(record_property):
         try:
@@ -1044,31 +1047,32 @@ _EXCEPTION_CONSTRUCTION_LAUNDER = textwrap.dedent(
         except NoCredentialsError as exc:
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
         try:
-            _ = StackNotAppliedError("no stack")
-        except StackNotAppliedError as exc:
+            _ = InfrastructureUnreadableError("not there")
+        except InfrastructureUnreadableError as exc:
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
     """
 )
 
 
 def test_constructing_the_caught_exception_is_not_reach_into_its_module() -> None:
-    """Round-2 adversarial FAIL: `NoCredentialsError()` / `StackNotAppliedError()`
+    """Round-2 adversarial FAIL: `NoCredentialsError()` / `InfrastructureUnreadableError()`
     are Calls whose roots bind to the raising modules, so the scanner false-OKed
     a body that never called into anything that could raise them."""
     provenance = _exception_provenance(
         _EXCEPTION_CONSTRUCTION_LAUNDER,
-        frozenset({"NoCredentialsError", "StackNotAppliedError"}),
+        frozenset({"NoCredentialsError", "InfrastructureUnreadableError"}),
     )
     violations = _unmeasurable_unreachable_handlers(_EXCEPTION_CONSTRUCTION_LAUNDER, provenance)
     assert len(violations) == 2, violations
     assert "NoCredentialsError" in violations[0] and "botocore.exceptions" in violations[0]
-    assert "StackNotAppliedError" in violations[1] and "crucible.tags" in violations[1]
+    assert "InfrastructureUnreadableError" in violations[1]
+    assert "crucible.infrastructure" in violations[1]
 
 
 _NON_ALLOWLISTED_EXCEPTION_CONSTRUCTION_LAUNDER = textwrap.dedent(
     """
     from botocore.exceptions import NoCredentialsError, SSLError
-    from crucible.tags import StackNotAppliedError, TagAudit
+    from crucible.infrastructure import Access, InfrastructureUnreadableError
 
     def f(record_property):
         try:
@@ -1076,8 +1080,8 @@ _NON_ALLOWLISTED_EXCEPTION_CONSTRUCTION_LAUNDER = textwrap.dedent(
         except NoCredentialsError as exc:
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
         try:
-            TagAudit(stack="s", resources=(), untagged=(), skipped=())
-        except StackNotAppliedError as exc:
+            Access(created_at=None, machine_roles=(), resources=())
+        except InfrastructureUnreadableError as exc:
             _unmeasurable("c", "r", exc, phase="phase0", record_property=record_property)
     """
 )
@@ -1086,18 +1090,19 @@ _NON_ALLOWLISTED_EXCEPTION_CONSTRUCTION_LAUNDER = textwrap.dedent(
 def test_constructing_any_importfrom_class_is_not_reach_into_its_module() -> None:
     """Round-3 adversarial FAIL: only *allowlisted* exception locals were
     excluded, so `SSLError()` (same module, not on the allowlist) and
-    `TagAudit(...)` (a dataclass from `crucible.tags`) false-OKed handlers
+    `Access(...)` (a class from `crucible.infrastructure`) false-OKed handlers
     that never called anything that could raise the caught type."""
     provenance = {
         "NoCredentialsError": "botocore.exceptions",
-        "StackNotAppliedError": "crucible.tags",
+        "InfrastructureUnreadableError": "crucible.infrastructure",
     }
     violations = _unmeasurable_unreachable_handlers(
         _NON_ALLOWLISTED_EXCEPTION_CONSTRUCTION_LAUNDER, provenance
     )
     assert len(violations) == 2, violations
     assert "NoCredentialsError" in violations[0] and "botocore.exceptions" in violations[0]
-    assert "StackNotAppliedError" in violations[1] and "crucible.tags" in violations[1]
+    assert "InfrastructureUnreadableError" in violations[1]
+    assert "crucible.infrastructure" in violations[1]
 
 
 _SIBLING_PACKAGE_LAUNDER = textwrap.dedent(
@@ -1170,12 +1175,13 @@ def test_a_walrus_bound_lambda_the_try_body_calls_counts_as_reach() -> None:
 
 
 def test_the_reachability_scanner_accepts_a_body_that_calls_into_the_raising_module() -> None:
-    """The real handler's shape: `audit_stack_tags` (imported from
-    `crucible.tags`) covers `StackNotAppliedError`; `boto3.client(...)`
+    """The real handler's shape: `read_infrastructure` (imported from
+    `crucible.infrastructure`) covers `InfrastructureUnreadableError`; `boto3.client(...)`
     covers the botocore types, through the boto3-is-a-botocore-client
     derivation in `_packages_that_raise`."""
     provenance = _exception_provenance(
-        _REACHABLE, frozenset({"NoCredentialsError", "ClientError", "StackNotAppliedError"})
+        _REACHABLE,
+        frozenset({"NoCredentialsError", "ClientError", "InfrastructureUnreadableError"}),
     )
     assert _unmeasurable_unreachable_handlers(_REACHABLE, provenance) == []
 
@@ -1265,9 +1271,9 @@ class _Recorder:
         return None
 
 
-def _run_test_cost(module, *, audit_stack_tags, recorder: _Recorder) -> None:
+def _run_test_cost(module, *, audit_tags, recorder: _Recorder) -> None:
     """Invoke the real `TestCost.test_every_v2_resource_is_tagged_for_cost_attribution`
-    with `crucible.tags.audit_stack_tags` replaced, so the method's own
+    with `crucible.tags.audit_tags` replaced, so the method's own
     except-clause structure is exercised directly rather than re-implemented
     here as a second copy of the contract. Any exception the method raises
     (or fails to catch) propagates to the caller — this does not swallow.
@@ -1275,33 +1281,43 @@ def _run_test_cost(module, *, audit_stack_tags, recorder: _Recorder) -> None:
     `boto3.client` is ALSO stubbed. Reproduced live (2026-09-03): on a
     runner with no AWS region configured at all — every GitHub Actions
     runner, unlike this laptop's default profile — the real
-    `boto3.client("cloudformation")` call inside the method's `try` block
-    raises `NoRegionError` before `audit_stack_tags` (the thing actually
+    `boto3.client("iam")` call inside the method's `try` block
+    raises `NoRegionError` before `audit_tags` (the thing actually
     being exercised) is ever reached, so every case except the one
     expecting `NoRegionError` itself failed in CI with `blocked_on_class ==
     "NoRegionError"` regardless of what was injected. The client
     construction is not what these tests are about; stubbing it removes
     the environment as a variable entirely, matching what the mocked
-    `audit_stack_tags` already does for the call it wraps.
+    `audit_tags` already does for the call it wraps.
     """
     import boto3
 
+    import crucible.infrastructure as infrastructure_module
     import crucible.tags as tags_module
 
-    original_audit = tags_module.audit_stack_tags
+    original_audit = tags_module.audit_tags
+    original_read = infrastructure_module.read_infrastructure
     original_client = boto3.client
-    tags_module.audit_stack_tags = audit_stack_tags
+    tags_module.audit_tags = audit_tags
+    infrastructure_module.read_infrastructure = lambda _store: object()
     boto3.client = lambda *args, **kwargs: object()
+    original_uri = os.environ.get("STORE_URI")
+    os.environ["STORE_URI"] = "s3://a-test-store/crucible"
     try:
         module.TestCost().test_every_v2_resource_is_tagged_for_cost_attribution(recorder)
     finally:
-        tags_module.audit_stack_tags = original_audit
+        tags_module.audit_tags = original_audit
+        infrastructure_module.read_infrastructure = original_read
+        if original_uri is None:
+            del os.environ["STORE_URI"]
+        else:
+            os.environ["STORE_URI"] = original_uri
         boto3.client = original_client
 
 
 def test_a_typeerror_from_the_audit_is_not_caught_and_is_not_unmeasurable() -> None:
     """BLOCKING, round-2 review finding 2, reproduced exactly as named: an
-    injected `TypeError` from `audit_stack_tags` used to be caught by the
+    injected `TypeError` from `audit_tags` used to be caught by the
     round-1 bare `except Exception` and read as UNMEASURABLE. It must now
     propagate uncaught — a pytest ERROR, not a classified outcome — and
     record no property.
@@ -1309,11 +1325,11 @@ def test_a_typeerror_from_the_audit_is_not_caught_and_is_not_unmeasurable() -> N
     module = _objectives()
     recorder = _Recorder()
 
-    def _raise(**kwargs):
-        raise TypeError("audit_stack_tags: unexpected keyword")
+    def _raise(*args, **kwargs):
+        raise TypeError("audit_tags: unexpected keyword")
 
     with pytest.raises(TypeError, match="unexpected keyword"):
-        _run_test_cost(module, audit_stack_tags=_raise, recorder=recorder)
+        _run_test_cost(module, audit_tags=_raise, recorder=recorder)
     assert recorder.calls == [], "a code bug must record no outcome property"
 
 
@@ -1326,13 +1342,13 @@ def test_a_clienterror_with_a_disallowed_code_is_not_swallowed() -> None:
     module = _objectives()
     recorder = _Recorder()
 
-    def _raise(**kwargs):
+    def _raise(*args, **kwargs):
         raise ClientError(
-            {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "ListStackResources"
+            {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "GetResources"
         )
 
     with pytest.raises(ClientError):
-        _run_test_cost(module, audit_stack_tags=_raise, recorder=recorder)
+        _run_test_cost(module, audit_tags=_raise, recorder=recorder)
     assert recorder.calls == [], "a non-auth ClientError code must record no outcome property"
 
 
@@ -1350,7 +1366,7 @@ def test_a_clienterror_with_an_access_denied_code_is_unmeasurable(
     code: str, expected_class: str
 ) -> None:
     """The laptop's real failure mode (measured: `AccessDenied` on
-    `cloudformation:ListStackResources`) and its four siblings all classify
+    `tag:GetResources`) and its four siblings all classify
     as UNMEASURABLE, with `blocked_on_class` recording the exception TYPE
     (`ClientError`), not the AWS error code — matching what
     `type(exc).__name__` actually is for every one of these."""
@@ -1359,11 +1375,11 @@ def test_a_clienterror_with_an_access_denied_code_is_unmeasurable(
     module = _objectives()
     recorder = _Recorder()
 
-    def _raise(**kwargs):
-        raise ClientError({"Error": {"Code": code, "Message": "denied"}}, "ListStackResources")
+    def _raise(*args, **kwargs):
+        raise ClientError({"Error": {"Code": code, "Message": "denied"}}, "GetResources")
 
     with pytest.raises(pytest.fail.Exception, match="UNMEASURABLE"):
-        _run_test_cost(module, audit_stack_tags=_raise, recorder=recorder)
+        _run_test_cost(module, audit_tags=_raise, recorder=recorder)
     assert recorder.get("outcome") == "unmeasurable"
     assert recorder.get("blocked_on_class") == expected_class
 
@@ -1373,9 +1389,9 @@ def test_a_clienterror_with_an_access_denied_code_is_unmeasurable(
     [
         (
             lambda: __import__(
-                "crucible.tags", fromlist=["StackNotAppliedError"]
-            ).StackNotAppliedError("no stack"),
-            "StackNotAppliedError",
+                "crucible.infrastructure", fromlist=["InfrastructureUnreadableError"]
+            ).InfrastructureUnreadableError("not there"),
+            "InfrastructureUnreadableError",
         ),
         (
             lambda: __import__(
@@ -1407,11 +1423,11 @@ def test_every_allowed_exception_type_classifies_unmeasurable_with_its_own_class
     module = _objectives()
     recorder = _Recorder()
 
-    def _raise(**kwargs):
+    def _raise(*args, **kwargs):
         raise build_exc()
 
     with pytest.raises(pytest.fail.Exception, match="UNMEASURABLE"):
-        _run_test_cost(module, audit_stack_tags=_raise, recorder=recorder)
+        _run_test_cost(module, audit_tags=_raise, recorder=recorder)
     assert recorder.get("outcome") == "unmeasurable"
     assert recorder.get("blocked_on_class") == expected_class
 

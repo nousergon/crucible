@@ -85,9 +85,8 @@ env:
   # credential step keeps the account id out of a printed ARN.
   # The acceptance identity, created by nous-ergon-ops/infrastructure/
   # cloudformation/crucible-v2.yaml (alpha-engine-config-I9895, I9902). Read
-  # only: cloudformation:ListStackResources + tag:GetResources +
-  # iam:ListRoleTags on the crucible-v2 stack's own resources (TestCost's
-  # tag-attribution clause), and s3:PutObject scoped to exactly
+  # only: the published resource list in the store + tag:GetResources +
+  # iam:ListRoleTags (TestCost's tag-attribution clause), and s3:PutObject scoped to exactly
   # report/acceptance/* (the reading this job publishes). It cannot write the
   # board, a run manifest, or anything else in the store — same separation
   # argument board.yml's own comment makes about BoardRole.
@@ -403,7 +402,7 @@ jobs:
     # `scm-platform-policy.md` §3.1 (Brian ruling 2026-08-10): a check grades
     # the diff; a check whose subject is live infrastructure does not belong on
     # a PR at all. These clauses grade the SYSTEM at a phase boundary — live
-    # AWS among them (`TestCost` calls cloudformation:ListStackResources) — so
+    # AWS among them (`TestCost` calls tag:GetResources) — so
     # their answer is a property of the account and the phase, never of the
     # branch under review. An author cannot clear them and is not meant to.
     #
