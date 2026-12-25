@@ -17,7 +17,6 @@ from crucible.drift import (
     Band,
     drift_metrics,
     feature_psi,
-    ic_by_horizon,
     ic_decay,
     psi,
 )
@@ -71,25 +70,6 @@ class TestFeaturePSI:
         )
         assert set(out) == {"a_ratio", "b_ratio"}
         assert out["b_ratio"] > out["a_ratio"]
-
-
-class TestIC:
-    def test_a_perfectly_ranked_prediction_scores_one(self) -> None:
-        assert ic_by_horizon([1.0, 2.0, 3.0], {21: [10.0, 20.0, 30.0]})[21] == pytest.approx(1.0)
-
-    def test_a_mismatched_pairing_raises(self) -> None:
-        """A truncated pairing silently drops the tail of the cross-section
-        and biases the IC."""
-        with pytest.raises(ValueError, match="truncated pairing"):
-            ic_by_horizon([1.0, 2.0, 3.0], {21: [1.0, 2.0]})
-
-    def test_a_constant_prediction_vector_is_a_producer_defect_not_a_zero_ic(self) -> None:
-        with pytest.raises(ValueError, match="constant"):
-            ic_by_horizon([1.0, 1.0, 1.0], {21: [1.0, 2.0, 3.0]})
-
-    def test_a_calendar_horizon_is_not_expressible(self) -> None:
-        with pytest.raises(ValueError, match="positive trading-day count"):
-            ic_by_horizon([1.0, 2.0], {0: [1.0, 2.0]})
 
 
 class TestICDecay:

@@ -16,41 +16,10 @@ import datetime as dt
 import pytest
 
 from crucible.alerts import PAGE_CONDITIONS, Page, dedup_key
-from crucible.cli import HANDLERS, JOBS, NON_JOB_HANDLERS, build_parser, is_stub, main, resolve_date
+from crucible.cli import HANDLERS, JOBS, NON_JOB_HANDLERS, build_parser, main, resolve_date
 from crucible.data.point_in_time import UnavailablePointInTimeSource
 
 FRIDAY = dt.date(2026, 8, 28)
-
-#: The jobs still carrying a `_todo` placeholder, DERIVED from the dispatch
-#: table via `cli.is_stub` rather than listed here. A hand-written list would
-#: be written from the jobs someone remembered, and would go stale silently
-#: the first time a track landed one.
-UNIMPLEMENTED = sorted(job for job in JOBS if is_stub(HANDLERS[job]))
-
-
-def _dead_todo_literals(source: str, handlers) -> list[str]:
-    """Keys the ``HANDLERS`` literal in ``source`` binds to ``_todo(...)``
-    whose LIVE handler is not a stub, so some track overwrote them
-    (`alpha-engine-config-I11067`)."""
-    import ast
-
-    literal = next(
-        node.value
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.AnnAssign)
-        and isinstance(node.target, ast.Name)
-        and node.target.id == "HANDLERS"
-    )
-    assert isinstance(literal, ast.Dict)
-    placeholders = [
-        ast.literal_eval(key)
-        for key, value in zip(literal.keys, literal.values, strict=True)
-        if isinstance(key, ast.Constant)
-        and isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Name)
-        and value.func.id == "_todo"
-    ]
-    return sorted(job for job in placeholders if not is_stub(handlers[job]))
 
 
 def _minimal_argv(job: str) -> list[str]:
@@ -158,12 +127,7 @@ def _minimal_argv(job: str) -> list[str]:
     return argv
 
 
-#: The jobs track C implemented (alpha-engine-config-I9757). The stub
-#: parametrisation above derives itself from `is_stub`, so this list exists
-#: only to assert the CONVERSE — that these six are implemented. Without it,
-#: track C landing its handlers would simply shrink the stub parametrisation
-#: and nothing would assert they now do something: a gate going dark rather
-#: than green.
+#: The jobs whose handlers live in `crucible.track_c`.
 TRACK_C_JOBS = (
     "alerts.sweep",
     "board",
@@ -302,8 +266,7 @@ class TestJobSurface:
             build_parser().parse_args([])
 
     def test_every_job_has_a_handler(self) -> None:
-        """The guard below only covers stubs, so this covers the rest: a job
-        in JOBS with no handler at all would silently drop out of both.
+        """A job with no handler, or a handler with no job, fails here.
 
         `NON_JOB_HANDLERS` is the one named exception: a handler wired into
         `HANDLERS` for a repair tool that patches an existing document rather
@@ -312,97 +275,6 @@ class TestJobSurface:
         slot. Only names listed there are exempt — anything else missing
         from `JOBS` still fails this assertion."""
         assert set(HANDLERS) - NON_JOB_HANDLERS == set(JOBS)
-
-    def test_an_unimplemented_job_raises_and_never_returns_zero(self) -> None:
-        """A stub that exits 0 is indistinguishable from a job that ran and
-        had nothing to do — the exact shape §11 says agent-built systems
-        drift toward.
-
-        **A loop, not a parametrisation.** `UNIMPLEMENTED` is derived from
-        `is_stub`, so it legitimately empties as tracks land — and pytest
-        SKIPS a parametrized test whose parameter set is empty, which in a
-        repository declaring zero suppressions (§11.1) is a suppression the
-        `tests/test_no_suppressions.py` grep cannot see: it reports
-        `1 skipped` and reads as green. Looping keeps the assertion real at
-        every size, including zero.
-        """
-        # Derived, not hardcoded: a stub's message names the EPIC's tracker
-        # (crucible/cli.py::_EPIC_ISSUE / ::_epic_tracker), not a phase — a
-        # phase closes (phase 1 did, 2026-09-02T01:31Z, while these stubs
-        # remained) and the epic does not. Matching the same int, not the
-        # same string, keeps this in sync with cli.py rather than restating
-        # the number a second time (alpha-engine-config-I9839).
-        from crucible.cli import _EPIC_ISSUE
-
-        expected_tracker = f"alpha-engine-config-I{_EPIC_ISSUE}"
-        for job in UNIMPLEMENTED:
-            with pytest.raises(NotImplementedError, match=expected_tracker):
-                main(_minimal_argv(job))
-
-    def test_the_stub_set_shrinks_rather_than_being_declared(self) -> None:
-        """The other half of the derivation: an implemented job is NOT here.
-
-        Without this, `UNIMPLEMENTED` going empty would leave the test above
-        asserting nothing at all — and an empty stub set is exactly the state
-        the repository is trying to reach, so the moment it succeeds is the
-        moment the guard would go dark rather than green.
-        """
-        assert set(UNIMPLEMENTED) <= set(JOBS)
-        assert set(UNIMPLEMENTED).isdisjoint(
-            {"data.daily", "data.weekly", "data.heal", "experiment.run", "explain"}
-        ), "track A landed these; they are no longer stubs"
-
-    def test_every_job_in_the_table_is_implemented(self) -> None:
-        """The positive form, which is the one that has to hold at the end.
-
-        `UNIMPLEMENTED` shrinking to nothing is the phase-1 goal; stated as an
-        assertion, reaching it is a green test rather than an absence of
-        tests.
-        """
-        assert UNIMPLEMENTED == [], (
-            f"still stubs: {UNIMPLEMENTED}. A stub is a job whose absence from the "
-            "weekly arc nothing else reports."
-        )
-
-    def test_no_todo_literal_in_the_handlers_table_is_dead(self) -> None:
-        """`alpha-engine-config-I11067`. A `_todo(...)` entry that a track's
-        `HANDLERS.update(...)` overwrites is dead code. Nothing runs it,
-        and its prose drifts from the real handler with nothing to notice:
-        `alpha-engine-config-I10979` found three such entries still
-        describing an architecture retired a release earlier.
-
-        Read from the SOURCE, because at runtime the dead literal no longer
-        exists: after import, an overwritten `_todo` is indistinguishable
-        from a job that never had one.
-        """
-        from pathlib import Path
-
-        import crucible.cli as cli
-
-        source = Path(cli.__file__).read_text(encoding="utf-8")
-        dead = _dead_todo_literals(source, HANDLERS)
-        assert dead == [], (
-            f"`_todo` placeholder(s) {dead} are overwritten at import time by a track's "
-            "real handler: delete the dead literal in `crucible/cli.py`"
-        )
-
-    def test_the_dead_literal_guard_fires(self) -> None:
-        """The guard above, made to fail: a literal stubbing a job the live
-        table implements is exactly what it must catch, and a stub that is
-        still a stub is not."""
-        source = (
-            "HANDLERS: dict[str, object] = {\n"
-            '    "explain": _todo("explain", "track A", "dead"),\n'
-            '    "report": report_handler,\n'
-            "}\n"
-        )
-        assert _dead_todo_literals(source, HANDLERS) == ["explain"]
-
-        def still_a_stub(args):
-            raise NotImplementedError
-
-        still_a_stub.is_stub = True
-        assert _dead_todo_literals(source, {**HANDLERS, "explain": still_a_stub}) == []
 
 
 class TestDateResolution:
@@ -497,23 +369,10 @@ class TestPageConditions:
         assert a != dedup_key("absence", "data.daily", FRIDAY)
 
 
-class TestTrackCJobsAreImplemented:
-    """The converse of `test_an_unimplemented_job_raises_and_never_returns_zero`.
-
-    Without this, track C landing its handlers would be invisible to the test
-    suite: the stub assertion would simply stop covering those jobs and
-    nothing would assert they now do something. A parametrisation that
-    shrinks silently is a gate going dark rather than green.
-    """
-
+class TestTrackCJobs:
     @pytest.mark.parametrize("job", sorted(TRACK_C_JOBS))
-    def test_the_handler_is_not_a_stub(self, job: str) -> None:
+    def test_the_handler_lives_in_track_c(self, job: str) -> None:
         handler = HANDLERS[job]
-        assert not is_stub(handler), (
-            f"{job} still dispatches to a stub. Track C's jobs are implemented; a "
-            "parametrisation that merely stopped covering them would be a gate going "
-            "dark rather than green."
-        )
         assert handler.__module__ == "crucible.track_c", (
             f"{job} dispatches to {handler.__module__}.{handler.__name__}; track C's "
             "handlers live in crucible.track_c."

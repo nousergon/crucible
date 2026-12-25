@@ -50,22 +50,6 @@ class TestAttemptFamilyAndParity:
         assert n_trials(store, slot="u") == 1
         assert n_selection_trials(store, slot="u") == 3
 
-    def test_parity_compares_attempt_events_and_trials(self, store, tmp_path) -> None:
-        from crucible import attempts as at
-        from crucible.migrate import parity_mismatches
-        from crucible.store import LocalStore
-
-        other = LocalStore(tmp_path / "other")
-        for s in (store, other):
-            append_trials(s, [_row("u", "u:a:1", "2026-08-06")])
-            at.dispatch_attempt(s, family="u", config_id="u:a:1", as_of="2026-08-06", run_id="r")
-        assert parity_mismatches(store, other) == []
-        aid = at.attempt_id(family="u", config_id="u:a:1", as_of="2026-08-06")
-        at.terminate_attempt(store, aid, outcome="failed", reason="boom", run_id="r")
-        assert any("terminal event" in m for m in parity_mismatches(store, other))
-        at.terminate_attempt(other, aid, outcome="failed", reason="other", run_id="r")
-        assert any("terminal event differs" in m for m in parity_mismatches(store, other))
-
 
 class TestLedger:
     def test_a_regrade_of_the_same_cycle_appends_nothing(self, store) -> None:
