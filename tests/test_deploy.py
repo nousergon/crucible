@@ -927,8 +927,7 @@ class TestRecord:
 
 
 class TestAMalformedShaIsRefusedBeforeAnyStep:
-    """`alpha-engine-config-I10506`: `deploy.yml`'s `workflow_dispatch` `sha`
-    input is OPERATOR-TYPED (`inputs.sha || github.sha`), so a malformed
+    """`alpha-engine-config-I10506`: an operator can type `--sha`, so a malformed
     value is a real, reachable path. `record` used to paper over it with
     `_UNKNOWN_SHA` (the all-zero placeholder) rather than refuse; `main` now
     refuses ANY malformed `--sha` before any of the four steps runs."""
