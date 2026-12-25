@@ -6,28 +6,11 @@ Normative source: `architecture.d/146` rule 1 (Brian's ruling, 2026-09-14):
 never inside `crucible`, a trader or Metron. v2's `data.daily` / `data.weekly`
 read component 1's outputs (rebuild plan §4.3 amendment)."
 
-**The defect this closes** (`alpha-engine-config-I10979`). `crucible/cli.py`'s
-`HANDLERS` dict carried three DEAD `_todo(...)` placeholder entries for
-`data.daily`/`data.weekly`/`data.heal` — dead because
-`HANDLERS.update(TRACK_A_HANDLERS)`, a few lines further down the same
-module, unconditionally overwrites them with the real implementations
-(`crucible.track_a.handle_data_daily` and friends) at import time. Nothing
-ever reached the `_todo` stub; `crucible.cli.is_stub` never saw it either.
-That made the stale text inside them free to drift for a full release cycle
-with nothing to catch it: `"data.daily": _todo(..., "Lifts the ingest core
-from nousergon-data.")` described the PRE-ruling-146 architecture, a year
-after rule 1 replaced it — and a reader who trusted the dead literal instead
-of the live handler would build a second ingest inside this repo, which is
-exactly the failure rule 1 exists to prevent.
-
-**Why this scan and not just deleting the three entries.** Removing the dead
-stubs (done in the same change as this test) fixes the one instance; nothing
-stops the same class of claim from reappearing in a live, reachable place —
-a `JobSpec.help` string (real `--help` text, read every day), a docstring, a
-new stub for a job not yet built. This scans the whole package's string
-literals for the CLAIM, not just the three now-deleted entries, so a future
-regression anywhere in `crucible/` is caught before merge rather than found
-by a human a year later.
+**The defect this closes** (`alpha-engine-config-I10979`). Job descriptions in
+`crucible/cli.py` still said crucible lifts the ingest core from
+nousergon-data, long after rule 1 replaced that. A reader who trusted them
+would have built a second ingest here. This scans every string literal in the
+package for the claim.
 
 **AST-based, not a raw-text grep**, for the same reason
 `tests/test_no_stale_tracker_literals.py` chose AST: a `#` comment narrating
@@ -150,30 +133,6 @@ def test_readme_carries_no_component1_ingest_claim() -> None:
     text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     hits = _FORBIDDEN.findall(text)
     assert not hits, f"README.md claims component-1 ingest work: {hits}"
-
-
-def test_the_data_jobs_are_not_stubs() -> None:
-    """The other half of the fix this test's own module docstring narrates:
-    `data.daily`/`data.weekly`/`data.heal` must dispatch to their real
-    `crucible.track_a` handlers, never to a `_todo` placeholder — a
-    regression here is what let the dead, stale text sit unreachable and
-    uncorrected for a release cycle in the first place."""
-    from crucible.cli import HANDLERS, is_stub
-
-    for job in ("data.daily", "data.weekly", "data.heal"):
-        assert not is_stub(HANDLERS[job]), (
-            f"`{job}` dispatches to a `_todo` stub, not a real handler"
-        )
-
-
-def test_data_job_source_module_is_not_the_dead_todo_literal() -> None:
-    """Mutation guard, same shape as
-    `test_migrate_history_cli.py::test_the_source_no_longer_carries_the_todo`:
-    the dead literal this issue closes must not reappear in `cli.py`."""
-    source = (REPO_ROOT / "crucible" / "cli.py").read_text(encoding="utf-8")
-    assert '"data.daily": _todo(' not in source
-    assert '"data.weekly": _todo(' not in source
-    assert '"data.heal": _todo(' not in source
 
 
 # ---------------------------------------------------------------------------

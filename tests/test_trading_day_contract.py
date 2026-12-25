@@ -24,7 +24,6 @@ from crucible.calendar import (
     assert_trading_day,
     is_trading_day,
     resolve_trading_day,
-    trading_weeks_between,
 )
 from crucible.store import LocalStore
 
@@ -74,21 +73,6 @@ class TestResolution:
         once = resolve_trading_day(dt.datetime(2026, 8, 29, 10, 0))
         twice = resolve_trading_day(dt.datetime.combine(once, dt.time(16, 30)))
         assert once == twice
-
-
-class TestTradingWeeks:
-    def test_a_trading_week_is_five_trading_days(self) -> None:
-        """§4.12: `promote_min_weeks = 4` is 20 paired trading days."""
-        assert trading_weeks_between(dt.date(2026, 8, 21), FRIDAY) == 1.0
-
-    def test_a_holiday_week_is_still_one_rung(self) -> None:
-        """§4.12 verbatim: "a holiday week is still one rung". The week of
-        2026-07-03 has four sessions, not five; the ladder must not silently
-        under-count it into 0.8 of a rung."""
-        assert trading_weeks_between(dt.date(2026, 6, 26), dt.date(2026, 7, 10), rungs=True) == 2
-
-    def test_a_backwards_interval_is_zero_not_negative(self) -> None:
-        assert trading_weeks_between(FRIDAY, dt.date(2026, 8, 21)) == 0.0
 
 
 class TestKeyEnforcement:

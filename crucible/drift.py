@@ -44,9 +44,7 @@ __all__ = [
     "Band",
     "drift_metrics",
     "feature_psi",
-    "ic_by_horizon",
     "ic_decay",
-    "prediction_drift",
     "psi",
 ]
 
@@ -211,76 +209,6 @@ def feature_psi(
             )
         out[name] = psi(training[name], live[name], bins=bins)
     return out
-
-
-def prediction_drift(
-    reference: Sequence[float],
-    current: Sequence[float],
-    *,
-    bins: int = DEFAULT_BINS,
-) -> float:
-    """PSI of the prediction distribution. Same scale as the feature row."""
-    return psi(reference, current, bins=bins)
-
-
-def ic_by_horizon(
-    predictions: Sequence[float],
-    forward_returns: dict[int, Sequence[float]],
-) -> dict[int, float]:
-    """Spearman rank IC per forward horizon, keyed by TRADING days.
-
-    Rank rather than Pearson: an IC dominated by two outliers is the number
-    that makes a dead signal look alive. The keys are integer trading-day
-    counts — 21 / 63 / 126 / 252 — because §4.12 forbids a calendar horizon
-    anywhere a decision reads it.
-    """
-    out: dict[int, float] = {}
-    for horizon in sorted(forward_returns):
-        if horizon <= 0:
-            raise ValueError(f"horizon {horizon} is not a positive trading-day count")
-        returns = forward_returns[horizon]
-        if len(returns) != len(predictions):
-            raise ValueError(
-                f"horizon {horizon}: {len(returns)} forward returns against "
-                f"{len(predictions)} predictions. A truncated pairing silently drops "
-                "the tail of the cross-section and biases the IC."
-            )
-        out[horizon] = _spearman(predictions, returns)
-    return out
-
-
-def _rank(values: Sequence[float]) -> list[float]:
-    order = sorted(range(len(values)), key=lambda i: values[i])
-    ranks = [0.0] * len(values)
-    i = 0
-    while i < len(order):
-        j = i
-        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
-            j += 1
-        average = (i + j) / 2 + 1
-        for k in range(i, j + 1):
-            ranks[order[k]] = average
-        i = j + 1
-    return ranks
-
-
-def _spearman(a: Sequence[float], b: Sequence[float]) -> float:
-    if len(a) < 2:
-        raise ValueError("a rank correlation over fewer than two observations is not one")
-    ra, rb = _rank(a), _rank(b)
-    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
-    num = sum((x - ma) * (y - mb) for x, y in zip(ra, rb, strict=True))
-    da = math.sqrt(sum((x - ma) ** 2 for x in ra))
-    db = math.sqrt(sum((y - mb) ** 2 for y in rb))
-    if da == 0 or db == 0:
-        # A constant series has no rank correlation with anything. Returning
-        # 0.0 would read as "no edge"; this is "the question is malformed",
-        # and the two want different operator actions.
-        raise ValueError(
-            "one of the series is constant, so its ranks have zero variance and no "
-            "correlation exists. A constant prediction vector is a producer defect."
-        )
-    return num / (da * db)
 
 
 def ic_decay(current: dict[int, float], baseline: dict[int, float]) -> dict[int, float]:

@@ -43,7 +43,7 @@ import yaml
 from botocore.exceptions import ClientError
 from nousergon_lib.gates.tracker import TrackerError
 
-from crucible.cli import HANDLERS, JOBS
+from crucible.cli import JOBS
 from crucible.components import load_registry
 from crucible.gate import LADDER_KEY
 from crucible.keys import (
@@ -1890,11 +1890,8 @@ class TestTheJobRebuildsTheHistoryIndex:
 
 
 class TestDeclarations:
-    def test_the_job_is_registered_in_the_cli_table_and_has_a_real_handler(self):
+    def test_the_job_is_registered_as_scheduled(self):
         assert JOBS[MORNING_JOB].scheduled is True
-        from crucible.cli import is_stub
-
-        assert not is_stub(HANDLERS[MORNING_JOB])
 
     def test_the_state_column_width_matches_the_boards_own_longest_state(self):
         from crucible.board import BOARD_STATES

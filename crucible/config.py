@@ -150,18 +150,6 @@ CLOUDTRAIL_DAY_CACHE_VAR = "CRUCIBLE_CLOUDTRAIL_DAY_CACHE"
 #: input. An `s3://bucket/prefix` URI.
 DEFAULT_CLOUDTRAIL_DAY_CACHE = ""
 
-#: The SNS topic v2 pages are published to, and the topic the SUPERSEDED v1
-#: system's alerts are routed to during the overlap. **No default,
-#: deliberately**, for the same reason as `DEFAULT_ARCTIC_BUCKET`: a topic
-#: name is an infrastructure identifier `crucible/AGENTS.md` (Visibility)
-#: forbids in this tree, and Brian's 2026-09-07 ruling made that binding for
-#: the account and every role and topic name it reaches
-#: (`alpha-engine-config-I10156`). `crucible.alerts` raises on an empty value
-#: rather than publishing to a guessed topic — a page sent nowhere and a page
-#: sent to the wrong place are both silent, and neither may be the default.
-DEFAULT_PAGES_TOPIC = ""
-DEFAULT_MUTED_TOPIC = ""
-
 #: The SSM parameter name `crucible.iac_conformance.declared_inventory_from_ssm`
 #: reads the plan's own declared IaC inventory from — comparison (b),
 #: `alpha-engine-config-I10418`. **No default, deliberately**, same shape as
@@ -186,8 +174,7 @@ DEFAULT_CONSOLE_URL = ""
 #: standing monthly autonomy count EXCLUDES even though they are human-
 #: originated and mutating — IB Gateway paper re-auth, privileged SSO
 #: actions, rulings on holdout unseal and trader release pin. Empty by
-#: default, deliberately, for the same reason as :data:`DEFAULT_MUTED_TOPIC`:
-#: the exclusion list is declared in CONFIG (the issue's own words), never a
+#: default, deliberately: the exclusion list is declared in CONFIG (the issue's own words), never a
 #: Python literal in this public-at-phase-1-exit tree, so widening it is one
 #: `gh variable set` an operator can audit rather than a code change that
 #: could quietly grow to cover an unreviewed action. A name here is an AWS

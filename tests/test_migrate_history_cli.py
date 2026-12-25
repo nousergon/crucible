@@ -1,9 +1,9 @@
 """`crucible migrate.history` end to end, through `crucible.cli.main`.
 
-`alpha-engine-config-I10713`. The job used to reach no working code: the CLI
-table still carried a `_todo` for it, and the `crucible.track_a` handler that
-silently replaced that entry defaulted the v1 store to the v2 store itself
-(so every v1 source read as absent) and swallowed a missing recipe
+`alpha-engine-config-I10713`. The job used to reach no working code: the
+`crucible.track_a` handler that silently replaced the real one defaulted the
+v1 store to the v2 store itself (so every v1 source read as absent) and
+swallowed a missing recipe
 directory. These tests drive the real CLI against a local v2 store holding a
 published strategy tree and a local v1 store holding documents shaped like
 the production ones measured 2026-09-14:
@@ -19,7 +19,6 @@ the production ones measured 2026-09-14:
 from __future__ import annotations
 
 import datetime as dt
-import inspect
 import json
 import re
 from pathlib import Path
@@ -28,7 +27,7 @@ import pytest
 
 from crucible import cli, track_a
 from crucible.carryover import V1_ZOO_LEADERBOARD_KEY
-from crucible.cli import HANDLERS, is_stub, main
+from crucible.cli import HANDLERS, main
 from crucible.keys import champion_key, manifest_key, shadow_key
 from crucible.migrate import MigrationPointerConflict, MigrationSourceMissing
 from crucible.slots.arms import load_arm_specs, read_register
@@ -774,13 +773,11 @@ class TestTheMChampion:
         assert recipe.supersedes_v1 == "spec-other", "the loader must carry it, not drop it"
 
 
-class TestTheStubIsGone:
-    """Mutation guard: the `_todo` path, and the second handler that shadowed
-    it, must not come back."""
+class TestOneHandler:
+    """Mutation guard: the second handler that shadowed the real one must not come back."""
 
     def test_the_dispatched_handler_is_the_real_one(self) -> None:
         handler = HANDLERS["migrate.history"]
-        assert not is_stub(handler)
         assert handler is cli._migrate_history
 
     def test_no_other_module_registers_a_second_handler(self) -> None:
@@ -788,8 +785,3 @@ class TestTheStubIsGone:
             "`HANDLERS.update(TRACK_A_HANDLERS)` runs after the CLI table is built, so "
             "a track-A entry would silently replace the CLI's handler again"
         )
-
-    def test_the_cli_source_no_longer_carries_a_stub_for_it(self) -> None:
-        source = inspect.getsource(cli)
-        assert '_todo(\n        "migrate.history"' not in source
-        assert '_todo("migrate.history"' not in source

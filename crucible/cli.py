@@ -21,11 +21,8 @@ around it would produce no telemetry on the path where telemetry matters.
 Every job in `JOBS` dispatches to a real handler: the ones this module
 defines, the track modules' (`crucible.track_c`, `crucible.track_e`,
 `crucible.track_f`, `crucible.morning`), and `crucible.track_a.HANDLERS`,
-merged in by `HANDLERS.update(TRACK_A_HANDLERS)` below. There are no stubs
-today. `_todo` is kept only as the mechanism for a genuinely unbuilt job: a
-handler that raises `NotImplementedError` naming its owner, never one that
-exits 0. A `_todo` entry that some track's handler overrides is dead code,
-and `tests/test_cli_and_alerts.py` fails on one (`alpha-engine-config-I11067`).
+merged in by `HANDLERS.update(TRACK_A_HANDLERS)` below. A job without a
+handler does not belong in `JOBS`: `tests/test_cli_and_alerts.py` fails on one.
 """
 
 from __future__ import annotations
@@ -83,10 +80,7 @@ __all__ = [
     "JOBS",
     "JobSpec",
     "build_parser",
-    "is_stub",
     "main",
-    # The stub mechanism named in the module docstring; no job uses it today.
-    "_todo",
 ]
 
 
@@ -107,23 +101,6 @@ class JobSpec:
     scheduled: bool
 
 
-#: NOT a phase. A `_todo` stub used to cite phase 1's tracker
-#: (`alpha-engine-config-I9757`) — structurally derived from `PHASES` so a
-#: renumbering couldn't leave it stale, but phase 1 CLOSED 2026-09-02T01:31Z
-#: while these stubs remained, so deriving from `PHASES` still pointed every
-#: user at a finished issue: `PHASES` carries no open/closed notion, and no
-#: amount of deriving from it fixes that. The `crucible` skill states the
-#: right anchor: "the epic is the durable anchor to cite; individual phase
-#: issue numbers churn as phases close, the epic number does not." A plain
-#: `int`, not a string, so no `ast.Constant` anywhere carries the literal
-#: (alpha-engine-config-I9839).
-_EPIC_ISSUE = 9751
-
-
-def _epic_tracker() -> str:
-    return f"alpha-engine-config-I{_EPIC_ISSUE}"
-
-
 #: The money-path hash-chain verifier's own tracker issue (`crucible-PR240`)
 #: — a HISTORICAL, non-phase issue that `crucible.gate.phase_tracker` can
 #: never derive, so `tests/test_no_stale_tracker_literals.py` requires this
@@ -134,32 +111,6 @@ _MONEY_PATH_CHAIN_ISSUE = 10414
 
 def _money_path_chain_tracker() -> str:
     return f"alpha-engine-config-I{_MONEY_PATH_CHAIN_ISSUE}"
-
-
-def _todo(job: str, track: str, note: str) -> Callable[[argparse.Namespace], int]:
-    """A handler that refuses loudly, naming who owns it.
-
-    Not a no-op returning 0. A stub that exits cleanly is indistinguishable
-    from a job that ran and had nothing to do — which is the shape the whole
-    plan exists to make unrepresentable.
-    """
-
-    def handler(args: argparse.Namespace) -> int:
-        raise NotImplementedError(
-            f"`crucible {job}` is not implemented yet — {track}, {_epic_tracker()}. {note}"
-        )
-
-    # Marked so the "a stub never returns 0" guard can enumerate stubs from the
-    # CODE rather than from a list a track has to remember to edit. A
-    # hard-coded exclusion list is itself the suppression-collection bug class
-    # (§11.1): it goes stale in the direction of exempting more.
-    handler.__dict__["is_stub"] = True
-    return handler
-
-
-def is_stub(handler: Callable[[argparse.Namespace], int]) -> bool:
-    """Whether ``handler`` is an unimplemented placeholder."""
-    return bool(getattr(handler, "is_stub", False))
 
 
 # --------------------------------------------------------------------------
@@ -990,37 +941,9 @@ NON_JOB_HANDLERS: frozenset[str] = frozenset({"migrate.code_sha", "migrate.arm_f
 
 
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
-    # `data.daily` / `data.weekly` / `data.heal` are deliberately ABSENT here,
-    # not stubbed: `crucible.track_a.HANDLERS` (`handle_data_daily`,
-    # `handle_data_weekly`, `handle_data_heal`) already implements all three
-    # and overwrites this table via `HANDLERS.update(TRACK_A_HANDLERS)` below,
-    # so a `_todo(...)` entry for any of them was dead on arrival — silently
-    # overwritten at import time, never reachable, never checked by
-    # `is_stub`. Keeping one anyway is worse than the staleness that made it
-    # a defect: `alpha-engine-config-I10979` found the dead entries here still
-    # describing the PRE-ruling-146 shape — "Lifts the ingest core from
-    # nousergon-data" — a year after `architecture.d/146` rule 1 replaced it:
-    # collection (vendor ingest, ArcticDB writes, the `market_data/*` spine)
-    # lives ONLY in `nousergon-data`. `data.daily` / `data.weekly` READ that
-    # component's published contracts and compile crucible's OWN read-side
-    # panel (`crucible.data.daily`, `crucible.keys.data_panel_key`) plus the
-    # data-quality gate; `data.heal` repairs a range of THAT panel, in
-    # region, idempotently (`crucible.data.heal`) — it does not touch
-    # `nousergon-data`'s ArcticDB/`market_data/*` store, which is healed by
-    # that component's own `weekly_collector.py` self-heal functions. See
-    # `crucible/data/__init__.py`, `crucible/data/daily.py` and
-    # `crucible/data/heal.py` for the real behaviour; see
-    # `tests/test_no_stale_component_boundary_claims.py` for the guard that
-    # keeps this comment, `README.md` and every job description honest about
-    # rule 1 going forward.
-    # `experiment.new` / `experiment.register` / `experiment.run` /
-    # `experiment.grade` / `explain` are ABSENT for the same reason
-    # (`alpha-engine-config-I11067`): `crucible.track_a.HANDLERS`
-    # (`handle_experiment_new`, `handle_experiment_register`,
-    # `handle_experiment_run`, `handle_experiment_grade`, `handle_explain`)
-    # implements each, and the `_todo` literals that sat here were overwritten
-    # before anything could reach them. Each handler's own docstring and
-    # `JOBS[job].help` are the one description of what it does.
+    # The data, experiment and explain jobs live in `crucible.track_a.HANDLERS`, merged in below.
+    # `data.*` reads what nousergon-data publishes and compiles crucible's own panel; it never
+    # collects (`architecture.d/146` rule 1).
     # track-B
     "promote": _promote,
     "report": track_e.report_handler,
@@ -1061,10 +984,6 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
 }
 
 
-# track-A: the implemented handlers replace their `_todo` placeholders. Done by
-# assignment rather than by editing the table above so each track owns one
-# import line, and so a handler that failed to import is a loud ImportError at
-# start-up rather than a job that is quietly still a stub.
 HANDLERS.update(TRACK_A_HANDLERS)
 
 
