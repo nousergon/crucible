@@ -85,7 +85,7 @@ dependencies = [
     # 0.59.129 (krepis-PR339): the SSM source mute is removed.
     # 0.59.159 (krepis-PR376): send_message/send_rollup take explicit severity and
     # source for the alert event; the silent-flag severity proxy is removed.
-    "krepis[openai]==0.59.159",
+    "krepis[openai]==0.59.172",
     # Run-manifest schema validation. The schema is the enforcement surface
     # for `status in {ok, failed}` (plan §4.2), so validation is a runtime
     # dependency, not a test-only one.
@@ -137,12 +137,12 @@ dependencies = [
     # `nousergon_lib.quant.factor_risk.ledoit_wolf_cov`, pure numpy and already
     # pinned above, so the institutional default estimator costs this repository
     # no compiled dependency at all.
-    "cvxpy>=1.9.4,<1.10",
+    "cvxpy>=1.10.0,<1.11",
     # The store's S3 backend and the conditional PUT the release pointer
     # flips on. Floored, not pinned: boto3 ships daily and the API surface
     # used here (put_object/head_object/get_paginator, IfMatch/IfNoneMatch)
     # is stable, so a pin would be a weekly Dependabot PR buying nothing.
-    "boto3>=1.44.19",
+    "boto3>=1.45.6",
     "lightgbm>=4.7.0",
 ]
 
@@ -167,7 +167,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=6.0",
     "pytest-xdist>=3.6",
-    "ruff>=0.17.6",
+    "ruff>=0.17.8",
     "basedpyright>=1.40",
 ]
 
