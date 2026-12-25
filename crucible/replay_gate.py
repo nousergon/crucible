@@ -35,10 +35,12 @@ from crucible.config import store_from_uri
 from crucible.documents import load_document_bytes
 from crucible.explain import verify_money_path_chain
 from crucible.keys import (
+    RUNS_ROOT,
     champion_key,
     declared_universe_key,
     money_path_claim_key,
     predictions_key,
+    runs_prefix,
 )
 from crucible.store import (
     READ_THROUGH_BEFORE_ENV,
@@ -96,7 +98,7 @@ def _document(store: Store, key: str) -> Record:
 
 def newest_served_day(source: Store) -> str:
     """The last day on which production's session served the day's own feed."""
-    keys = [k for k in source.list_keys("runs/trader.session/") if k.count("/") == 3]
+    keys = [k for k in source.list_keys(runs_prefix("trader.session")) if k.count("/") == 3]
     for key in sorted((k for k in keys if k.endswith("/run.json")), reverse=True):
         day = key.split("/")[2]
         record = _document(source, key)
@@ -108,7 +110,7 @@ def newest_served_day(source: Store) -> str:
 
 def _chain_before(source: Store, day: str) -> list[tuple[str, Record]]:
     """The money-path records written before the replayed day's own, oldest first."""
-    keys = [k for job in CHAINED for k in source.list_keys(f"runs/{job}/")]
+    keys = [k for job in CHAINED for k in source.list_keys(runs_prefix(job))]
     runs = [k for k in keys if k.endswith("/run.json")]
     records = zip(runs, _fetch(runs, lambda key: _document(source, key)), strict=True)
     linked = [(key, record) for key, record in records if record.get("money_path_link")]
@@ -183,7 +185,7 @@ def _rank_correlation(ours: dict[str, float], theirs: dict[str, float]) -> float
 
 def judge(source: Store, target: Store, day: str) -> dict[str, bool]:
     """Each check of the replayed day and whether it holds."""
-    keys = [k for k in target.list_keys("runs/") if f"/{day}/" in k and k.endswith("/run.json")]
+    keys = [k for k in target.list_keys(RUNS_ROOT) if f"/{day}/" in k and k.endswith("/run.json")]
     records = [_document(target, key) for key in keys]
     ran = {r["job"] for r in records}
     checks = {
