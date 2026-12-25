@@ -1,19 +1,9 @@
-"""The trial ledger under concurrent writers (alpha-engine-config-I12562, audit CR-01).
+"""The trial ledger under concurrent writers.
 
-`append_trials` is a read-modify-write of one object. Until this test existed
-it read the ledger twice and then wrote with an UNCONDITIONAL `put_bytes`, so
-two writers that both passed the second read before either wrote both
-returned success and the ledger kept only the later one's row — a trial that
-was graded, reported as recorded, and then silently absent from the DSR
-denominator it exists to feed.
-
-These tests interleave the writers deterministically rather than by luck: a
-barrier holds each writer's FIRST store write until every writer has reached
-it, which is after both of their final reads. That is the exact interleaving
-the audit reproduced (`nous-ergon-ops/audits/2026-10-22-core-ne`,
-`reproduce_ledger_race.py.txt`). Both backends are exercised — `S3Store`
-through a fake that applies `IfMatch`/`IfNoneMatch` atomically, as the
-service does, and `LocalStore` on a real directory.
+`append_trials` reads, changes and rewrites one object; an unconditional write would lose the
+other writer's trial and shrink the DSR denominator. A barrier holds each writer's first write
+until all have done their final read, on both `S3Store` (a fake with atomic conditions) and
+`LocalStore`.
 """
 
 from __future__ import annotations
@@ -52,8 +42,7 @@ def _row(slot: str, arm: str, as_of: str = "2026-10-22") -> dict[str, Any]:
 class _FirstWriteGate:
     """Holds each thread's first write until ``parties`` threads have reached one.
 
-    Only the FIRST write per thread waits: a writer that loses a conditional
-    write and retries must not block on a barrier nobody else will reach.
+    Later writes pass: a writer retrying a lost conditional write must not wait on the barrier.
     """
 
     def __init__(self, parties: int) -> None:
@@ -76,12 +65,10 @@ class _FirstWriteGate:
 
 
 class _GatedFakeS3(FakeS3):
-    """`FakeS3` whose `put_object` is atomic, behind a first-write gate.
+    """`FakeS3` behind a first-write gate, with an atomic `put_object`.
 
-    The condition check and the store of the body happen under one lock,
-    which is what S3 guarantees for a conditional PUT; without it the fake
-    itself would have a check-then-act window and the test would be testing
-    the fake.
+    The condition check and the write share one lock, as S3 guarantees; otherwise the fake would
+    have its own race.
     """
 
     def __init__(self, gate: _FirstWriteGate) -> None:
@@ -142,12 +129,11 @@ def _race(store, batches: list[list[dict[str, Any]]]) -> tuple[list[int], list[s
 @pytest.mark.parametrize("seeded", [False, True], ids=["create", "replace"])
 class TestTwoWritersAfterTheirFinalRead:
     def test_both_distinct_trials_survive(self, backend, seeded, tmp_path) -> None:
-        """The CR-01 interleaving: both writers have read, neither has written.
+        """Both writers have read and neither has written.
 
-        ``create`` races two writers onto an absent ledger (the `IfNoneMatch`
-        / create-if-absent half); ``replace`` races them onto an existing one
-        (the `IfMatch` half). Either way both trials must be in the ledger,
-        each exactly once, and both calls must report the one row they added.
+        ``create`` races them onto an absent ledger (`IfNoneMatch`), ``replace`` onto an existing
+        one (`IfMatch`). Each trial must be there exactly once, and each call reports the one row
+        it added.
         """
         gate = _FirstWriteGate(parties=2)
         store = _store(backend, tmp_path, gate)
@@ -189,14 +175,10 @@ class TestTwoWritersAfterTheirFinalRead:
 
 @pytest.mark.parametrize("backend", ["s3", "local"])
 def test_many_writers_leave_a_complete_monotone_ledger(backend, tmp_path) -> None:
-    """Six writers, each with its own trial plus one replayed identity, all at once.
+    """Six writers at once, each with its own trial plus one replayed identity.
 
-    Under free-running contention a writer may also meet the I9757 re-read
-    guard — another writer landed between its two reads — which refuses
-    with an explicit :class:`LedgerAppendError` rather than writing. That is
-    the issue's "or raise an explicit conflict" outcome, and it is the ONLY
-    failure allowed: every writer that returned a count has its rows in the
-    ledger, exactly once, behind an unmoved prefix.
+    The only allowed failure is an explicit :class:`LedgerAppendError`. Every writer that
+    returned a count has its rows in the ledger exactly once, and existing rows do not move.
     """
     writers = 6
     gate = _FirstWriteGate(parties=writers)

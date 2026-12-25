@@ -1,23 +1,8 @@
-"""The portfolio boundary: a named cost model, required parameters, and evidence.
+"""The portfolio boundary: a named cost model, required parameters, and evidence of both.
 
-Normative sources: `alpha-engine-config-I10500` (the engine is used by S-slot
-grading and the call reaches a manifest), `-I10503` (the model in force is
-recorded by name and parameters, and a fallback is impossible), plan §10.2.
-
-The defect these exist to make unreachable, in one sentence: an optimizer ran
-on a fallback cost model and nothing said so. Every test here is either a
-refusal — the fallback cannot be reached — or a recording — what was in force
-is on the artifact.
-
-The three halves of that, and where each is tested:
-
-* **No model can be unnamed.** :data:`COST_MODELS` is a closed registry, and a
-  model is named there or the recipe does not load.
-* **No named model can be partly declared.** Its parameters are its registry
-  entry's, all of them and no others — so the library constructor that fills
-  absent keys from institutional defaults is never reachable.
-* **No run that applies costs can omit what charged it.** The evidence carries
-  the model, the parameters, and whether it is a stand-in.
+An optimizer must never run on a fallback cost model unnoticed. So the model comes from the
+closed registry :data:`COST_MODELS`, all its parameters are declared, and the run records what it
+charged.
 """
 
 from __future__ import annotations
@@ -156,26 +141,21 @@ class TestTheCostModelRegistryIsClosed:
             CostModel(name="", placeholder=False, params={})
 
     def test_every_registered_model_declares_a_kind(self) -> None:
-        """A name without a kind would leave the grader dispatching on a string
-        it has no case for — which is a silent no-op, not an error."""
+        """Without a kind, the grader would silently have no case for the model."""
         assert set(COST_MODELS) == set(COST_MODEL_KINDS)
         assert set(COST_MODEL_KINDS.values()) <= {"flat", "sqrt_impact"}
 
     @pytest.mark.parametrize("dropped", sorted(COST_MODELS["sqrt_impact_v1"]))
     def test_a_partly_declared_model_is_refused_field_by_field(self, dropped: str) -> None:
-        """Each parameter, individually, is load-bearing.
-
-        This is the test that makes the library's defaulting constructor
-        unreachable: every field it would have filled in silently must be
-        present here, and the refusal names which one is missing.
+        """Dropping any one parameter is refused by name, so the library never fills it in
+        silently.
         """
         params = {k: v for k, v in IMPACT["params"].items() if k != dropped}
         with pytest.raises(CostModelError, match=dropped):
             CostModel(name="sqrt_impact_v1", placeholder=False, params=params)
 
     def test_an_unread_parameter_is_refused(self) -> None:
-        """A constant in a recipe that nothing reads is a value someone believes
-        is priced and is not."""
+        """Someone would believe an unread parameter is priced."""
         with pytest.raises(CostModelError, match="spread_multiplier"):
             CostModel(
                 name="sqrt_impact_v1",
@@ -191,11 +171,7 @@ class TestTheCostModelRegistryIsClosed:
 
 
 class TestTheModelRecordedIsTheModelInForce:
-    """The producer/consumer contract at the cost boundary.
-
-    Recording the name is worth nothing if the object doing the charging was
-    built from something else. These assert the identity, not the resemblance.
-    """
+    """The model recorded is the object that did the charging."""
 
     def test_the_library_model_is_built_from_the_declared_parameters(self) -> None:
         model = CostModel(**IMPACT)
@@ -207,9 +183,8 @@ class TestTheModelRecordedIsTheModelInForce:
         assert built.min_cost_bps == recorded["min_cost_bps"]
 
     def test_the_library_default_is_never_silently_substituted(self) -> None:
-        """The library's own `from_config` fills absent keys from institutional
-        defaults. A model declaring a DIFFERENT value must therefore come back
-        carrying its own, or the defaulting path is live somewhere.
+        """`from_config` fills absent keys from defaults, so a different declared value must come
+        back intact.
         """
         from nousergon_lib.quant.transaction_cost import TransactionCostModel
 
@@ -242,7 +217,7 @@ class TestTheModelRecordedIsTheModelInForce:
 
 
 class TestTheParametersAreRequiredAndPrivate:
-    """`alpha-engine-config-I10500` deliverable 3: load loud, never default."""
+    """A missing parameter is refused, never defaulted."""
 
     def test_an_absent_parameter_file_raises_rather_than_defaulting(self, tmp_path) -> None:
         with pytest.raises(PortfolioParamsError, match="no portfolio parameter set"):
@@ -267,9 +242,7 @@ class TestTheParametersAreRequiredAndPrivate:
             )
 
     def test_a_null_on_a_non_nullable_field_is_refused(self) -> None:
-        """`null` means DISABLED, and a field with no disabled state must not
-        accept it — a risk aversion of None would otherwise read as a knob
-        someone deliberately turned off."""
+        """`null` means disabled, so a field that cannot be disabled must refuse it."""
         with pytest.raises(PortfolioParamsError, match="risk_aversion"):
             PortfolioParams.from_mapping(
                 {**FIXTURE_PARAMS, "risk_aversion": None}, source="<fixture>"
@@ -283,15 +256,13 @@ class TestTheParametersAreRequiredAndPrivate:
             )
 
     def test_an_estimator_that_is_not_carried_is_refused_by_name(self) -> None:
-        """Not resolved to the default. A parameter set asking for an estimator
-        it does not get is a different strategy from the one it declares."""
+        """Falling back to the default would run a different strategy from the declared one."""
         with pytest.raises(PortfolioParamsError, match="Use 'ledoit_wolf'"):
             _params(covariance_shrinkage="oas")
 
     def test_this_repository_declares_no_value_for_any_field(self) -> None:
-        """`repository-tiering-policy` test 2. The field REGISTRY is public; the
-        values are strategy edge. A default on the dataclass would be a tuned
-        constant committed to a public repository, which is how tier 3 leaks.
+        """The field names are public and the values are private, so a default here would leak
+        one.
         """
         import dataclasses
 
@@ -303,10 +274,8 @@ class TestTheParametersAreRequiredAndPrivate:
             assert field.default_factory is dataclasses.MISSING, field.name
 
     def test_the_digest_is_stable_and_the_values_travel_beside_it(self) -> None:
-        """`alpha-engine-config-I10498`'s failure mode, designed against: a
-        record carrying only a content address is unreadable the moment the
-        addressed content moves, and nothing about that is loud. The digest is
-        an equality test; the values are on the record.
+        """A digest alone is unreadable once the content it addresses moves, so the values are
+        recorded too.
         """
         first = _params()
         assert params_digest(first) == params_digest(_params())
@@ -317,10 +286,7 @@ class TestTheParametersAreRequiredAndPrivate:
 
 
 class TestLoadPortfolioParamsFromStore:
-    """`alpha-engine-config-I10511`: a box with no `CRUCIBLE_STRATEGY_DIR`
-    reads the slot's portfolio parameters from the synced store instead of
-    raising with no parameter set at all — mirroring
-    `crucible.slots.arms.load_arm_specs`'s checkout-or-store shape."""
+    """With no `CRUCIBLE_STRATEGY_DIR`, the parameters come from the synced store."""
 
     def _store_with(self, tmp_path, key: str, payload: dict) -> LocalStore:
         store = LocalStore(root=tmp_path)
@@ -373,9 +339,7 @@ def _evidence(cost: dict | None = None) -> dict:
 
 
 class TestTheGradingPathUsesTheEngineAndSaysSo:
-    """`alpha-engine-config-I10500` deliverable 1. The module existing is not the
-    deliverable; the grading path using it, and the call being legible in the
-    evidence, is."""
+    """Grading uses the portfolio engine and its evidence says so."""
 
     def test_construct_book_produces_evidence_naming_the_engine(self) -> None:
         evidence = _evidence()
@@ -384,8 +348,7 @@ class TestTheGradingPathUsesTheEngineAndSaysSo:
         assert evidence["sessions"] == 2
 
     def test_all_four_named_components_are_recorded_with_a_reason(self) -> None:
-        """A component absent from an artifact is indistinguishable from one
-        that never ran, so all four appear whether or not they engaged."""
+        """All four appear even when unused; a missing one would look as if it never ran."""
         components = _evidence()["components"]
         assert set(components) == {"mvo", "turnover_governor", "cost_model", "adv_cap"}
         for name, row in components.items():
@@ -413,8 +376,7 @@ class TestTheGradingPathUsesTheEngineAndSaysSo:
         assert recorded["params"] == {k: float(v) for k, v in sorted(IMPACT["params"].items())}
 
     def test_a_stand_in_model_is_visibly_distinguishable_on_the_evidence(self) -> None:
-        """`alpha-engine-config-I10503` closes-when 2. A placeholder is not
-        inferred from a name a reader may not recognise — it is a field."""
+        """A placeholder is marked by a field, not guessed from its name."""
         flat = construct_book(
             recipe=_recipe(FLAT),
             params=_params(),
@@ -442,8 +404,7 @@ class TestTheGradingPathUsesTheEngineAndSaysSo:
         assert grade.cost_model == recipe.cost_model.record()
 
     def test_a_participation_model_refuses_a_book_it_did_not_price(self) -> None:
-        """The one route by which a verdict could name a participation-aware
-        model and have been charged a flat rate — closed."""
+        """Otherwise a verdict could name a participation model but charge a flat rate."""
         book = Book(
             dates=("2026-08-24",),
             portfolio_returns=(0.001,),
@@ -466,8 +427,7 @@ class TestTheGradingPathUsesTheEngineAndSaysSo:
 
 
 class TestTheEvidenceReachesAManifestAndIsReadable:
-    """`alpha-engine-config-I10500` closes-when 1: a clause reads evidence of the
-    call from a manifest, not the module merely existing."""
+    """A gate clause can read the engine call from a manifest."""
 
     def test_the_metric_row_satisfies_the_manifest_schema(self) -> None:
         schema = json.loads(
@@ -486,9 +446,7 @@ class TestTheEvidenceReachesAManifestAndIsReadable:
         assert found == evidence
 
     def test_a_manifest_with_no_such_row_reads_as_nothing_recorded(self) -> None:
-        """Not `False`. "This run recorded nothing" and "the engine was not
-        used" are different answers, and a clause that cannot tell them apart
-        grades an unobserved run as a failed one."""
+        """Nothing recorded is not `False`: that would grade an unobserved run as a failed one."""
         assert manifest_records_portfolio_engine({"metrics": []}) is None
 
     def test_a_row_that_names_the_engine_without_carrying_evidence_is_refused(self) -> None:
@@ -506,8 +464,7 @@ class TestTheEvidenceReachesAManifestAndIsReadable:
             manifest_records_portfolio_engine({"metrics": [row]})
 
     def test_malformed_evidence_fails_at_the_producer(self) -> None:
-        """Validated where it is built, so a malformed record never reaches the
-        consumer that would have to guess what it meant."""
+        """Validated where it is built, so no consumer sees a malformed record."""
         with pytest.raises(ValueError, match="sessions"):
             portfolio_evidence(
                 trading_day="2026-08-25",
@@ -522,8 +479,7 @@ class TestTheEvidenceReachesAManifestAndIsReadable:
 
 
 class TestTheEvidenceSchemaIsAGuardThatFires:
-    """A schema nobody has made reject something is a schema nobody knows
-    constrains anything (AGENTS.md, Test discipline)."""
+    """The evidence schema is shown rejecting invalid blocks."""
 
     def test_the_committed_schema_is_a_valid_2020_12_schema(self) -> None:
         from jsonschema import Draft202012Validator
@@ -553,9 +509,9 @@ class TestTheEvidenceSchemaIsAGuardThatFires:
         assert errors, f"a document without {dropped!r} must not validate"
 
     def test_a_cost_model_block_without_its_placeholder_flag_is_refused(self) -> None:
-        """The field that keeps a stand-in from reading as the configured model
-        is required by the SCHEMA too, not only by the producer — a consumer
-        reading an older document must not find it optional."""
+        """The schema requires the flag too, so a stand-in can never read as the configured
+        model.
+        """
         from jsonschema import Draft202012Validator
 
         schema = json.loads(
@@ -570,8 +526,7 @@ class TestTheEvidenceSchemaIsAGuardThatFires:
         assert list(Draft202012Validator(schema).iter_errors(document))
 
     def test_a_document_naming_another_engine_is_refused(self) -> None:
-        """`engine` is what a gate clause matches on, so it is a constant in the
-        schema: a field that could say anything can say nothing."""
+        """A gate clause matches on `engine`, so the schema fixes its value."""
         from jsonschema import Draft202012Validator
 
         schema = json.loads(
@@ -584,21 +539,13 @@ class TestTheEvidenceSchemaIsAGuardThatFires:
 
 
 class TestTheChargeAndTheObjectiveUseOneModel:
-    """The realized charge must be priced the way the solve was optimised.
+    """The realized charge is priced the way the solve was optimised.
 
-    Two numbers describe the same cost — the objective's term, and the charge
-    `construct_book` subtracts per session. A divergence between them is not
-    loud: both are plausible, both are recorded, and the grade is simply of a
-    book nobody optimised. These pin the two places they could come apart.
+    If they differ, both numbers look plausible and the grade is of a book nobody optimised.
     """
 
     def test_the_benchmark_and_cash_sleeves_carry_no_impact_in_the_charge(self) -> None:
-        """The objective excludes both from the impact term. So does the charge.
-
-        Without the exclusion the sleeves would be priced as if rebalancing an
-        index fill moved the market, and the charge would exceed what the solve
-        traded off against.
-        """
+        """The objective gives the sleeves no impact term, so the charge must not either."""
         model = CostModel(**IMPACT)
         deltas = np.array([0.0, 0.0, 0.05, 0.05])  # only the sleeves move
         adv = np.array([4e7, 1.5e7, 1e10, 1e10])
@@ -618,14 +565,13 @@ class TestTheChargeAndTheObjectiveUseOneModel:
         )
 
     def test_the_volatility_reference_excludes_the_sleeves(self) -> None:
-        """`ref_sigma` is a cross-sectional MEDIAN, so a sleeve inside it moves
-        the impact scaling of every OTHER name — which is how the charge ends
-        up priced off a different reference from the solve."""
+        """`ref_sigma` is a cross-sectional median, so a sleeve in it changes the impact of every
+        other name.
+        """
         model = CostModel(**IMPACT)
         deltas = np.array([0.04, 0.04, 0.0, 0.0])
         adv = np.array([4e7, 1.5e7, 1e10, 1e10])
-        # A benchmark volatility far below the real names', so including it in
-        # the median visibly moves the reference.
+        # Sleeve volatility far below the real names', so including it visibly moves the median.
         sigma = np.array([0.03, 0.03, 0.001, 0.001])
         declared = model.cost_bps_for_trades(
             weight_deltas=deltas,
@@ -647,8 +593,7 @@ class TestTheChargeAndTheObjectiveUseOneModel:
         )
 
     def test_construct_book_declares_the_sleeves_to_the_charge(self) -> None:
-        """The end-to-end version: the book's per-session cost is the one the
-        universe's declared sentinels produce, not the undeclared one."""
+        """End to end: the book's cost is the one priced with the sleeves declared."""
         universe = _universe()
         constructed = construct_book(
             recipe=_recipe(IMPACT),

@@ -1,36 +1,9 @@
-"""Phase 0 of the M-slot rebuild: can the offline evaluation infra be trusted?
+"""Four checks that the offline evaluation of the M slot can be trusted, on the real code paths:
 
-`alpha-engine-config-I12395`. Before a pre-registered experiment programme
-spends its trial budget on the model zoo, the harness that grades it has to
-pass four checks of its own. Each test here is one of them, and each drives
-the REAL path (`grade_arm` / `cpcv_oos_ic` / the `crucible` CLI), never a
-re-implementation of it:
-
-1. **Overlapping-label null.** A seeded random walk carries no edge, its
-   features are persistent functions of its past and its 21-session labels
-   overlap. A grader that leaks the label overlap into training — the
-   one-sided purge `crucible-PR414` fixed — reads a positive OOS IC on it.
-   CPCV and walk-forward must both sit within two standard errors of zero.
-2. **Planted control through the FIT path.** The slot's own planted/null
-   control arms (`crucible.slots.cycle`) are scored on the realized return
-   directly and never fitted, so they prove the scoring half and nothing
-   about `_fit_rows`. Here a planted feature of known rank correlation and a
-   pure-noise feature are each FITTED as ordinary recipes, and the planted
-   arm's OOS IC must land inside a two-sided band derived from the planted
-   correlation — not merely carry the right sign.
-3. **Isolation.** A produce -> grade -> promote run pointed at a scratch
-   `--store`, or run with `--dry-run`, writes nothing into the live store:
-   no `champions/`, `predictions/`, `arena/` or `ledger/` key, and no S3
-   call at all. (`--run-mode replay` against the live store DOES write live
-   keys today; nothing here relies on or changes that.)
-4. **Byte-identical replay.** Two produce -> grade runs in separate
-   processes, on the same seeded inputs and different hash seeds, write
-   byte-identical artifacts. The only bytes allowed to differ are the
-   declared per-run provenance (manifests, and the ledger row's `run_id` /
-   `written_at_utc`).
-
-No network, no AWS: every store is a `LocalStore` under `tmp_path`, and the
-S3 variant of (3) replaces `boto3` with a recorder that fails on first use.
+1. Overlapping labels on a random walk give no out-of-sample edge.
+2. A planted feature that goes through the fit is measured at its known strength.
+3. A scratch `--store` or a `--dry-run` writes nothing to the live store.
+4. Two runs on the same inputs write identical bytes, apart from declared provenance.
 """
 
 from __future__ import annotations
@@ -69,13 +42,12 @@ from tests.test_slot_model_cycle_job import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-#: The production label horizon. Overlap is the point: a 21-session forward
-#: return observed on consecutive days shares 20 of its 21 daily returns.
+#: The production label horizon. Labels on consecutive days share 20 of their 21 daily returns.
 HORIZON = 21
 
 
 # --------------------------------------------------------------------------
-# Synthetic panels — a random walk with no edge, and one with a planted edge.
+# Synthetic panels: a random walk with no edge, and one with a planted edge.
 # --------------------------------------------------------------------------
 
 
@@ -84,34 +56,27 @@ def _random_walk(
 ) -> tuple[np.ndarray, int]:
     """Cumulative log prices of an iid Gaussian random walk, and its offset.
 
-    ``lookback`` sessions of history precede the panel's first day and
-    ``HORIZON`` follow its last, so every panel row has a full feature
-    window and a fully realized label. Per-name independent, zero drift: no
-    feature computed from the past can predict the future, by construction.
+    ``lookback`` sessions come before the panel and ``HORIZON`` after it, so every row has a full
+    feature window and a realized label. There is no drift, so the past cannot predict the
+    future.
     """
     rng = np.random.default_rng(seed)
     steps = rng.normal(0.0, 0.01, size=(lookback + n_days + HORIZON, n_names))
     return np.cumsum(steps, axis=0), lookback
 
 
-#: Slow per-name characteristics: an AR(1) with this coefficient keeps
-#: ~98% of its value across a 21-session label window.
+#: An AR(1) with this coefficient keeps about 98% of its value across a 21-session label window.
 CHARACTERISTIC_PERSISTENCE = 0.999
 MOMENTUM_COLUMNS = ("mom_21d_ratio", "mom_63d_ratio")
 CHARACTERISTIC_COLUMNS = tuple(f"char{k}_zscore" for k in range(5))
 
 
 def _null_panel(*, seed: int, n_days: int = 260, n_names: int = 40) -> FeaturePanel:
-    """No edge, PERSISTENT features, overlapping 21-session labels.
+    """No edge, persistent features, overlapping 21-session labels.
 
-    Persistence is what gives a leak somewhere to come from. With iid
-    features a fit on a training day adjacent to the test block learns
-    nothing transferable even when its label overlaps the test label; with
-    persistent features the adjacent day's feature vector is nearly the test
-    day's, so an overlapping label hands a fit with the capacity to memorise
-    it the test block's realized cross-section — the bias the two-sided
-    purge removes. Two kinds: trailing returns of the walk itself, and slow
-    characteristics drawn independently of it.
+    Persistence is what lets a leak show: the features of a day next to the test block are nearly
+    the test day's, so an overlapping label would give away the answer. The features are trailing
+    returns of the walk and slow characteristics drawn independently of it.
     """
     prices, offset = _random_walk(seed=seed, n_days=n_days, n_names=n_names)
     rows = np.arange(offset, offset + n_days)
@@ -142,20 +107,16 @@ def _zscore_rows(block: np.ndarray) -> np.ndarray:
     return (block - block.mean(axis=1, keepdims=True)) / block.std(axis=1, keepdims=True)
 
 
-#: The planted cross-sectional Pearson correlation between the planted
-#: feature and the 21-session label.
+#: The cross-sectional Pearson correlation between the planted feature and the 21-session label.
 PLANTED_RHO = 0.3
 
 
 def _planted_panel(*, seed: int, n_days: int = 260, n_names: int = 100) -> FeaturePanel:
-    """The overlapping-label random walk plus two columns of known content.
+    """The random walk with overlapping labels, plus one planted and one pure-noise column.
 
-    ``planted_signal_zscore`` is ``rho * z(label) + sqrt(1 - rho^2) * noise``
-    per date — a bivariate-normal cross-section whose population Spearman
-    correlation with the label is ``(6/pi) * asin(rho/2)`` exactly (Pearson
-    1907). ``null_noise_zscore`` is independent noise. Both are look-ahead
-    columns on purpose: this is the §10.1 control pair, built so the fit
-    path has to carry them.
+    ``planted_signal_zscore`` is ``rho * z(label) + sqrt(1 - rho^2) * noise`` per date, so its
+    population Spearman correlation with the label is ``(6/pi) * asin(rho/2)`` (Pearson 1907). It
+    looks ahead on purpose.
     """
     prices, offset = _random_walk(seed=seed, n_days=n_days, n_names=n_names)
     rows = np.arange(offset, offset + n_days)
@@ -191,8 +152,7 @@ def _recipe(
         refit_cadence_trading_days=5,
         training_window=TrainingWindowSpec(kind="expanding", min_trading_days=min_days),
         cpcv=CPCVSpec(n_groups=6, k_test=2, embargo_trading_days=2),
-        # Before the fixture's first session, so the OOS clock opens at the
-        # end of the warm-up and not at registration.
+        # Before the panel's first session, so the out-of-sample clock opens when the warm-up ends.
         registered_at="2020-01-02",
     )
 
@@ -206,20 +166,14 @@ def _walk_forward_ic(grade) -> float:
 # 1. The overlapping-label null.
 # --------------------------------------------------------------------------
 
-#: Independent replicates. Each is a fresh random walk, so the spread of the
-#: per-seed means IS the sampling distribution of the statistic — no model
-#: of the overlap-induced serial correlation is needed to get its SE right.
-#: Declared before any reading was taken; not tuned to pass.
+#: Each seed is a fresh random walk, so the spread of the per-seed means gives the standard error
+#: without a model of serial correlation. Fixed before any reading, not tuned to pass.
 NULL_SEEDS = tuple(range(20261017, 20261017 + 12))
 
-#: A tree ensemble with the capacity to memorise a persistent cross-section,
-#: graded by CPCV alone (a walk-forward of it refits ~280 ensembles a seed).
-#: This is the arm with POWER against the purge: measured on these seeds with
-#: the after-side purge reverted to the embargo alone (the pre-`crucible-PR414`
-#: construction), its mean CPCV IC reads +0.0274 at SE 0.0086 (3.2 SE) and
-#: this test fails; with the two-sided purge it reads -0.0062 at SE 0.0072.
-#: The ridge arm's bias under the old purge was ~0.001 — a linear fit over
-#: five-sixths of the panel is barely moved by 21 leaked days.
+#: A tree ensemble that can memorise a persistent cross-section, so it detects a missing purge.
+#: Without the purge after the test block it read 3.2 standard errors above zero, while the ridge
+#: arm barely moved. It is graded by CPCV alone, because a walk-forward would refit about 280
+#: ensembles per seed.
 NULL_TREES = EstimatorSpec(
     kind="lightgbm",
     params={"num_boost_round": 50, "seed": 1, "learning_rate": 0.1, "num_leaves": 15},
@@ -262,12 +216,7 @@ class TestTheOverlappingLabelNullReadsZero:
         )
 
     def test_the_cpcv_folds_purge_the_horizon_on_both_sides(self) -> None:
-        """The construction the null reading rests on, read off the folds.
-
-        No training date may sit within ``HORIZON`` sessions of a test date on
-        either side — a purge sized to the embargo alone (2 sessions) left 14
-        of 15 folds training on overlapping labels before `crucible-PR414`.
-        """
+        """No training date may be within ``HORIZON`` sessions of a test date, on either side."""
         recipe = _recipe("null_momentum", MOMENTUM_COLUMNS)
         panel = _null_panel(seed=NULL_SEEDS[0])
         result = cpcv_oos_ic(
@@ -289,22 +238,18 @@ class TestTheOverlappingLabelNullReadsZero:
 # 2. The planted control, through the fit path.
 # --------------------------------------------------------------------------
 
-#: Spearman's rho of a bivariate normal with Pearson correlation
-#: ``PLANTED_RHO`` — the planted arm's population per-date rank IC. A
-#: one-feature ridge prediction is monotone in its feature, so this is what
-#: the fitted arm's IC estimates whatever coefficient the fit lands on.
+#: Spearman's rho of a bivariate normal with Pearson correlation ``PLANTED_RHO``. A one-feature
+#: ridge prediction is monotone in its feature, so the fitted arm's IC estimates this whatever the
+#: coefficient is.
 EXPECTED_PLANTED_IC = (6.0 / math.pi) * math.asin(PLANTED_RHO / 2.0)
 
 
 def _planted_band_se(n_names: int, n_dates: int, value: float) -> float:
-    """A CONSERVATIVE standard error for the mean of ``n_dates`` per-date ICs.
+    """A conservative standard error for the mean of ``n_dates`` per-date ICs.
 
-    Per date: Fieller, Hartley & Pearson (1957), ``var(atanh(r_s)) ~ 1.06 /
-    (n - 3)``, mapped back through the delta method. Across dates: one
-    effective observation per ``HORIZON`` sessions, as if every date inside
-    a label window were perfectly correlated with its neighbours. The
-    planted feature's noise is fresh each date, so the true SE is smaller;
-    the band is wide on purpose and still excludes half the planted edge.
+    Per date it uses Fieller, Hartley & Pearson (1957), ``var(atanh(r_s)) ~ 1.06 / (n - 3)``,
+    mapped back by the delta method. Across dates it counts one observation per ``HORIZON``
+    sessions. The band is wide on purpose and still excludes half the planted edge.
     """
     per_date = (1.0 - value**2) * math.sqrt(1.06 / (n_names - 3))
     effective = max(1, n_dates // HORIZON)
@@ -375,7 +320,7 @@ class TestThePlantedControlThroughTheFitPath:
 
 
 # --------------------------------------------------------------------------
-# 3 & 4. The CLI path: isolation and byte-identical replay.
+# 3 and 4. The CLI path: isolation and byte-identical replay.
 # --------------------------------------------------------------------------
 
 #: Every live prefix a produce -> grade -> promote run can write to.
@@ -398,9 +343,8 @@ def _cli(*argv: str) -> None:
 def _seed_store(root: Path) -> Path:
     """A real feature layer, price panel and strategy tree under ``root/store``.
 
-    The recipe is synced INTO the store (`strategy/current/arms/m/`), the
-    shape a spot box with no checkout reads, so no `CRUCIBLE_STRATEGY_DIR`
-    is involved and `promote` resolves the seated arm from the same tree.
+    The recipe is synced into the store, as on a machine with no checkout, so `promote` reads the
+    seated arm from the same tree.
     """
     store = _build_store(root)
     checkout = root / "checkout" / "arms" / "m"
@@ -410,12 +354,10 @@ def _seed_store(root: Path) -> Path:
 
 
 def _with_history(store_root: Path) -> str:
-    """Produce, grade and seat a champion for real, the way a store gets here.
+    """Produce, grade and seat a champion for real, and return its arm id.
 
-    Returns the seated arm id. Seating it is what makes `experiment.run`
-    publish the trader's `predictions/` feed, so the run under test has a
-    write owed to every one of :data:`LIVE_PREFIXES` (`promote` re-seats
-    `champions/` or holds it).
+    With a champion seated, `experiment.run` also writes the `predictions/` feed, so the run
+    under test owes a write to every one of :data:`LIVE_PREFIXES`.
     """
     store = str(store_root)
     for day in HISTORY_DAYS:
@@ -441,12 +383,10 @@ def _with_history(store_root: Path) -> str:
 
 
 def _run_under_test(*extra: str, promote_day: str = RUN_DAY) -> None:
-    """produce -> grade for :data:`RUN_DAY`, then promote, plus ``extra`` flags.
+    """Produce and grade for :data:`RUN_DAY`, then promote, plus ``extra`` flags.
 
-    ``promote_day`` exists for the dry run: `promote` acts on the cycle a
-    REAL `experiment.grade` run filed (it refuses without that manifest), and
-    a dry-run grade files nothing, so the rehearsed promote reads the history
-    day's genuine cycle instead.
+    ``promote_day`` is for the dry run: a dry-run grade files no manifest, so promote reads the
+    history day's real cycle instead.
     """
     for job, day in (
         ("experiment.run", RUN_DAY),
@@ -469,11 +409,8 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
 
 
 class _Boto3Recorder:
-    """A `boto3` stand-in that records every use and refuses it.
-
-    Refusing as well as recording: a store that reached for S3 must fail the
-    run in front of the test rather than be handed a fake that lets it
-    "succeed" against nothing.
+    """A `boto3` stand-in that records every use and refuses it, so a store that reaches for S3
+    fails.
     """
 
     def __init__(self) -> None:
@@ -491,9 +428,8 @@ class TestAScratchOrDryRunNeverWritesTheLiveStore:
         monkeypatch.delenv("CRUCIBLE_STORE", raising=False)
         live = _seed_store(tmp_path / "live")
         scratch = _seed_store(tmp_path / "scratch")
-        # Both stores carry a seated champion and a settled history, so a
-        # write misrouted to the live store would SUCCEED there rather than
-        # fail on a missing input and hide.
+        # Both stores have a champion and a settled history, so a misrouted write would succeed in
+        # the live store and be seen, not fail on a missing input.
         _with_history(live)
         _with_history(scratch)
         return {"live": live, "scratch": scratch}
@@ -508,9 +444,8 @@ class TestAScratchOrDryRunNeverWritesTheLiveStore:
         _run_under_test("--store", str(env["scratch"]))
 
         assert _changed(live_before, _snapshot(env["live"])) == []
-        # The positive control: the run DID write every live prefix — into
-        # the scratch store it was pointed at — so the empty diff above is
-        # isolation and not a run that wrote nothing anywhere.
+        # The run did write every live prefix to the scratch store, so the empty diff above is
+        # isolation.
         written = _changed(scratch_before, _snapshot(env["scratch"]))
         for prefix in ("predictions/", "arena/", "ledger/"):
             assert any(k.startswith(prefix) for k in written), (prefix, written)
@@ -548,25 +483,20 @@ class TestAScratchOrDryRunNeverWritesTheLiveStore:
         changed = _changed(live_before, _snapshot(env["live"]))
         assert changed == [], f"--dry-run wrote {changed} into the live store"
         assert not [k for k in changed if k.startswith(LIVE_PREFIXES)]
-        # The rehearsal ran its body to the writes and RECORDED them — the
-        # same prefixes the scratch run really wrote.
+        # The dry run reached the writes and recorded them.
         for prefix in ("predictions/", "arena/", "ledger/"):
             assert any(k.startswith(prefix) for k in captured), (prefix, captured)
 
 
-#: The per-run provenance a replay is ALLOWED to change, and nothing else.
-#: Manifests carry the run's ULID and wall-clock timings by contract; a
-#: ledger row carries the same two facts about the run that appended it.
+#: The only fields in a ledger row that a replay may change.
 _PROVENANCE_FIELDS = ("run_id", "written_at_utc")
 
 
 def replay_digest(root: str) -> str:
-    """Seed a store under ``root``, run produce -> grade, digest the outputs.
+    """Seed a store under ``root``, run produce and grade, and digest the outputs.
 
-    Run in a SUBPROCESS by :class:`TestAReplayIsByteIdentical`; module-level
-    so ``python -c`` can import it. Every file the run wrote enters the
-    digest byte-for-byte except run manifests; a ledger row enters with
-    :data:`_PROVENANCE_FIELDS` removed and every other field intact.
+    Module-level so that ``python -c`` can import it in a subprocess. Every file enters the
+    digest except run manifests, and ledger rows enter without :data:`_PROVENANCE_FIELDS`.
     """
     store_root = _seed_store(Path(root))
     seeded = set(_snapshot(store_root))
@@ -627,11 +557,8 @@ class TestAReplayIsByteIdentical:
         )
 
     def test_the_ledger_differs_only_in_declared_provenance(self, tmp_path, monkeypatch) -> None:
-        """The exclusion in :func:`replay_digest` is not a hiding place.
-
-        Two in-process runs: every ledger field outside
-        :data:`_PROVENANCE_FIELDS` must match row for row, and the rows must
-        actually carry those fields (so the strip is not stripping nothing).
+        """Every ledger field outside :data:`_PROVENANCE_FIELDS` must match row for row, and the
+        rows must carry those fields, or :func:`replay_digest` would hide a difference.
         """
         monkeypatch.delenv("CRUCIBLE_STRATEGY_DIR", raising=False)
         ledgers = []

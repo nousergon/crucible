@@ -1,9 +1,5 @@
-"""The weekly arc is DERIVED from the registry and runs the real CLI.
-
-Normative source: plan §4.1, §4.6, and the defect these tests exist for: six
-components declared `schedule: weekly, Saturday` while the scheduler
-dispatched exactly one of them, so five were deadlined, watched for absence,
-and started by nobody.
+"""The weekly arc is derived from the registry and runs the real CLI, so a component scheduled
+weekly cannot be watched for absence while nothing starts it.
 """
 
 from __future__ import annotations
@@ -81,11 +77,10 @@ def _assert_crucible_test_resolves(identifier: str) -> None:
 
 class TestDispatchVerifierCoverage:
     def test_every_dispatch_has_a_named_verifier(self) -> None:
-        """Keep the vocabulary and its verification evidence inseparable.
+        """Every dispatch value names the test that verifies it.
 
-        Crucible-side node ids are resolved below. Resolution of the
-        `nous-ergon-ops` ids is deferred until alpha-engine-config-I9878's
-        deliverable B makes that repository available in Crucible CI.
+        Only this repository's node ids are resolved below; the `nous-ergon-ops` ones are not
+        available in this CI.
         """
         _assert_dispatch_verifiers(DISPATCHES, DISPATCH_VERIFIERS)
         for identifiers in DISPATCH_VERIFIERS.values():
@@ -101,23 +96,17 @@ class TestDispatchVerifierCoverage:
 
 @pytest.fixture(autouse=True)
 def _a_store_the_preflight_can_read(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`run_arc` reads every dispatched slot's champion pointer before stage 1
-    (`alpha-engine-config-I11085`), from `--store` or `$CRUCIBLE_STORE` exactly
-    as each stage would. The tests below that pass `store=None` exercise argv
-    shape, not the store, so they get an EMPTY store: no pointer, nothing to
-    refuse. The check itself is exercised against real stores in
-    `TestChampionsAreProducibleBeforeStageOne`."""
+    """Give the arc an empty store: `run_arc` reads champion pointers before stage 1, and tests
+    passing `store=None` only exercise argv. `TestChampionsAreProducibleBeforeStageOne` tests
+    that check.
+    """
     monkeypatch.setenv("CRUCIBLE_STORE", str(tmp_path / "empty-v2-store"))
     monkeypatch.delenv("CRUCIBLE_STRATEGY_DIR", raising=False)
 
 
 def _expected_stage_count() -> int:
-    """How many stages the arc must dispatch, derived from the registry.
-
-    Unscoped rows count once; a row in `ARC_SLOT_JOBS` counts once per
-    dispatchable slot. Nothing here is a literal: a row joining or leaving
-    `dispatch: arc` changes this number without an edit, which is the whole
-    point of `crucible.weekly`'s derivation.
+    """How many stages the arc must dispatch, derived from the registry: one per unscoped row, and
+    one per dispatchable slot for a row in `ARC_SLOT_JOBS`.
     """
     arc_rows = [
         name
@@ -137,22 +126,15 @@ class TestDerivation:
         assert {stage.job for stage in arc_stages(FRIDAY)} == declared
 
     def test_every_weekly_component_is_started_by_something(self) -> None:
-        """The defect, as an assertion. A row that is scheduled and dispatched
-        by nothing in the exhaustive vocabulary is a page every cycle for work
-        nobody was going to run.
-
-        Derived from `DISPATCHES`, not restated: a fourth value added to the
-        vocabulary and wired to nothing would otherwise fail here for the
-        wrong reason, and a value removed from it would silently keep passing.
+        """A scheduled row that nothing dispatches pages every cycle for work nobody would run.
+        Derived from `DISPATCHES`, so a value added or removed cannot pass unnoticed.
         """
         for name, row in load_registry().items():
             if row.scheduled:
                 assert row.dispatch in DISPATCHES, f"{name} is scheduled and nothing starts it"
 
     def test_the_order_is_the_deadline_order(self) -> None:
-        """The deadline table IS the dependency order — data at 09:00 is what
-        the 12:00 scoring reads — so deriving from it means one declaration
-        rather than two that can disagree."""
+        """Deadline order is dependency order: later stages read what earlier ones wrote."""
         stages = arc_stages(FRIDAY)
         assert [s.due_at for s in stages] == sorted(s.due_at for s in stages)
         names = [s.job for s in stages]
@@ -163,16 +145,8 @@ class TestDerivation:
     def test_a_slot_scoped_job_expands_to_every_dispatchable_slot_in_dependency_order(
         self,
     ) -> None:
-        """Every slot the CLI can run, in `SLOTS` order — and no other.
-
-        Re-stated with both the M cycle job (`alpha-engine-config-I9957`) and
-        the S cycle job (`-I10512`). Until they existed, M and S had no
-        `produce`/`grade` and expanding over all of `SLOTS` made every arc
-        fail at `experiment.run[m]` (measured 2026-09-04); both now have
-        both, so both are stages — which is the derivation working, and is
-        exactly why this pin is an equality. The order is `SLOTS` order, the
-        data dependency: the universe cut feeds the signal, the signal feeds
-        the model, the model feeds the strategy.
+        """Exactly the slots the CLI can run, in `SLOTS` order, because the universe cut feeds the
+        signal, the signal the model, and the model the strategy.
         """
         expected = [slot for slot in SLOTS if slot in dispatchable_slots()]
         assert expected == ["u", "r", "m", "s"], expected
@@ -181,8 +155,7 @@ class TestDerivation:
             assert slots == expected, f"{job} must run for every dispatchable slot, in SLOTS order"
 
     def test_a_slot_without_entry_points_is_not_a_stage(self, monkeypatch) -> None:
-        """The derivation is real: take `grade` away from a dispatchable slot's
-        module and its stages leave the arc — no list to edit anywhere."""
+        """Removing `grade` from a slot's module takes its stages out of the arc."""
         from crucible.slots import research
 
         monkeypatch.delattr(research, "grade")
@@ -191,9 +164,9 @@ class TestDerivation:
         assert slots == {"u", "m", "s"}
 
     def test_the_dispatch_table_and_the_arc_read_one_source(self) -> None:
-        """`experiment.run --slot s` refuses by name (track A) and the arc
-        never asks for it: both derive from `dispatchable_slots`, so the arc
-        cannot schedule a stage the CLI will refuse."""
+        """Both derive from `dispatchable_slots`, so the arc cannot schedule a stage the CLI will
+        refuse.
+        """
         from crucible.track_a import _SLOT_MODULES
 
         assert set(_SLOT_MODULES) == set(dispatchable_slots())
@@ -223,8 +196,7 @@ class TestDerivation:
             arc_stages(FRIDAY, registry)
 
     def test_a_retired_arc_row_is_not_run(self) -> None:
-        """DISABLED and RETIRED are declared, never inferred — and a retired
-        stage that still ran would be work nobody is watching."""
+        """A retired stage that still ran would be work nobody watches."""
         registry = dict(load_registry())
         victim = next(n for n, c in registry.items() if c.dispatch == "arc")
         row = registry[victim]
@@ -247,10 +219,7 @@ class TestDerivation:
 
 class TestRunsTheRealCommand:
     def test_the_default_runner_is_the_cli_entry_point(self) -> None:
-        """`run_arc`'s injectable `main` is for tests only. If the default
-        were anything but `crucible.cli.main`, every test below would be
-        testing a parallel path that can be healthy while the real one is
-        broken — which is the whole reason the arc exists to be measured."""
+        """With any other default, the tests below could pass while the real path is broken."""
         import inspect
 
         from crucible import cli
@@ -277,9 +246,8 @@ class TestRunsTheRealCommand:
             "/tmp/store",
         ]
         assert all("--date" in argv and FRIDAY.isoformat() in argv for argv in seen)
-        # Every stage, not just the first: each one re-enters `crucible.cli.main`
-        # and resolves its own mode, so a stage missing the flag falls back to
-        # the environment and can disagree with the arc that launched it.
+        # Every stage resolves its own mode, so one missing the flag would fall back to the
+        # environment and could disagree with the arc.
         for argv in seen:
             assert "--run-mode" in argv, argv
             assert argv[argv.index("--run-mode") + 1] == RUN_MODE_LIVE, argv
@@ -289,15 +257,8 @@ class TestRunsTheRealCommand:
     def test_a_replay_arc_names_no_stage_live_even_when_the_environment_does(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The class, not the instance.
-
-        A replay arc launched on a box whose environment declares `live` — the
-        production shape, since the dispatcher exports `CRUCIBLE_RUN_MODE=live`
-        — must not put `live` on any stage argv. Every stage would otherwise
-        resolve `live` from that environment and file twelve LIVE manifests
-        under an arc manifest saying `replay`, and `_clause_replays_ok` reads
-        the STAGE manifests: §6.1's five replayed Saturdays would each file
-        twelve false-live runs.
+        """The dispatcher exports `CRUCIBLE_RUN_MODE=live`; if a replay's stages picked that up,
+        they would file live manifests, and `_clause_replays_ok` reads the stage manifests.
         """
         monkeypatch.setenv(RUN_MODE_ENV, RUN_MODE_LIVE)
         seen: list[list[str]] = []
@@ -313,14 +274,7 @@ class TestRunsTheRealCommand:
             assert argv[argv.index("--run-mode") + 1] == RUN_MODE_REPLAY, argv
 
     def test_a_dry_run_arc_puts_dry_run_on_every_stage(self) -> None:
-        """alpha-engine-config-I9922 R3-1 (independent review, 2026-09-03):
-        `Stage.argv(dry_run=)` / `run_arc(dry_run=)` had ZERO coverage —
-        deleting `argv.append("--dry-run")` (`weekly.py::Stage.argv`) left
-        this suite green. `--dry-run` must reach every stage's own argv, not
-        just the arc's own `run_job` call: each stage re-enters
-        `crucible.cli.main` as its own invocation with no shared `args`
-        object, so a stage missing the flag would run for real regardless of
-        what `weekly --dry-run` itself did."""
+        """Each stage is its own CLI invocation, so one missing `--dry-run` would run for real."""
         seen: list[list[str]] = []
 
         def fake_main(argv: list[str]) -> int:
@@ -328,13 +282,7 @@ class TestRunsTheRealCommand:
             return 0
 
         run_arc(FRIDAY, store="/tmp/store", run_mode=RUN_MODE_REPLAY, main=fake_main, dry_run=True)
-        # One stage per unscoped arc row + one per ARC_SLOT_JOB x every
-        # DISPATCHABLE slot. BOTH terms derived (`alpha-engine-config-I10961`):
-        # the unscoped count was the literal `6` and went stale the moment
-        # `migrate.history` joined the arc at 14:30 — the arithmetic it was
-        # meant to spare an editor is exactly the arithmetic that broke, and a
-        # count written from the rows someone remembered is the class
-        # `weekly.py`'s own header names.
+        # Both terms are derived, so a job joining the arc does not break this count.
         assert len(seen) == _expected_stage_count()
         for argv in seen:
             assert "--dry-run" in argv, argv
@@ -342,8 +290,7 @@ class TestRunsTheRealCommand:
             assert argv[argv.index("--run-mode") + 1] == RUN_MODE_REPLAY, argv
 
     def test_a_real_arc_puts_dry_run_on_no_stage(self) -> None:
-        """The converse of the test above — `dry_run=False` (the default)
-        must not leak `--dry-run` onto any stage's argv either."""
+        """A leaked `--dry-run` would make a real arc write nothing."""
         seen: list[list[str]] = []
 
         def fake_main(argv: list[str]) -> int:
@@ -356,9 +303,9 @@ class TestRunsTheRealCommand:
             assert "--dry-run" not in argv, argv
 
     def test_the_explain_stage_carries_select_newest_verdict_and_no_target(self) -> None:
-        """`alpha-engine-config-I10858`: the arc names no operator target for
-        `explain` — it names the flag that makes the selection deterministic
-        instead (`crucible.explain.select_newest_settled_verdict`)."""
+        """The arc names no target for `explain`; the flag makes the selection deterministic
+        instead.
+        """
         seen: list[list[str]] = []
 
         def fake_main(argv: list[str]) -> int:
@@ -370,8 +317,7 @@ class TestRunsTheRealCommand:
         assert len(explain_calls) == 1, explain_calls
         argv = explain_calls[0]
         assert "--select-newest-verdict" in argv, argv
-        # No bare positional target: every other token is either the job
-        # name, a flag, or that flag's own value.
+        # Every other token must be the job name, a flag or a flag's value.
         flags = {"--date", "--run-mode", "--store", "--select-newest-verdict", "--dry-run"}
         i = 1
         while i < len(argv):
@@ -382,20 +328,17 @@ class TestRunsTheRealCommand:
             i += 1
 
     def test_a_failed_stage_stops_the_arc_and_names_itself(self) -> None:
-        """No `continue`, no partial success. The stages after a failure read
-        what it was to write, so running them would produce a report card
-        built on an absent input."""
+        """Later stages read what the failed one was to write, so running them would report on
+        absent input.
+        """
         seen: list[str] = []
 
         def fake_main(argv: list[str]) -> int:
             seen.append(argv[0])
             return 0 if argv[0] == "data.weekly" else 3
 
-        # DERIVED, not named: the arc's shape is the deadline table, and a
-        # new stage inserted between `data.weekly` and the one this test used
-        # to name would make it assert against a stage the arc never reached
-        # — green while covering nothing. `experiment.register` was inserted
-        # at exactly that position (`alpha-engine-config-I10927`).
+        # Derived, not named: a stage inserted earlier in the arc would otherwise leave this
+        # asserting on a stage the arc never reached.
         first_failing = next(s for s in arc_stages(FRIDAY) if s.job != "data.weekly")
 
         with pytest.raises(ArcStageFailed, match=re.escape(first_failing.label)):
@@ -411,9 +354,9 @@ class TestRunsTheRealCommand:
 
 
 class TestFailedStageJobReadsBackWhatRunArcWrote:
-    """`failed_stage_job` parses the reason `run_arc` writes. Round-tripped
-    through the real `run_arc`, so the parser and the two f-strings it reads
-    cannot drift apart while both their tests stay green."""
+    """`failed_stage_job` parses the reason `run_arc` writes; going through the real `run_arc` keeps
+    the two from drifting apart.
+    """
 
     def test_an_exited_stage_reads_back_as_its_job(self) -> None:
         first = next(s for s in arc_stages(FRIDAY) if s.job != "data.weekly")
@@ -451,12 +394,9 @@ class TestFailedStageJobReadsBackWhatRunArcWrote:
 
 
 class TestArcticLibraryThreading:
-    """alpha-engine-config-I10633: `weekly` could not be exercised against the
-    dedicated ArcticDB library because no stage's argv ever carried
-    `--arctic-library` — an arc run inside `tests/integration/` would
-    silently fall through to the PRODUCTION `universe` library. Additive and
-    production-inert (`Stage.argv`'s own docstring): absent, argv is
-    unchanged."""
+    """Without `--arctic-library` on the stages' argv, an integration run of the arc would silently
+    use the production `universe` library.
+    """
 
     def test_stage_argv_omits_the_flag_when_no_library_is_given(self) -> None:
         stages = arc_stages(FRIDAY)
@@ -473,9 +413,7 @@ class TestArcticLibraryThreading:
         assert argv[argv.index("--arctic-library") + 1] == "integration-lib", argv
 
     def test_stage_argv_never_puts_the_flag_on_a_non_arctic_stage(self) -> None:
-        """`report` reads no ArcticDB library; a flag that leaked onto every
-        stage's argv regardless of `ARCTIC_LIBRARY_JOBS` would make `report`
-        refuse on an argument it does not declare."""
+        """`report` does not declare the flag and would refuse it."""
         stages = arc_stages(FRIDAY)
         report_stage = next(s for s in stages if s.job == "report")
         argv = report_stage.argv(
@@ -505,9 +443,7 @@ class TestArcticLibraryThreading:
                 assert "--arctic-library" not in argv, argv
 
     def test_run_arc_omits_the_flag_from_every_stage_when_not_given(self) -> None:
-        """The default (`arctic_library=None`) — production's own shape —
-        must leave every stage's argv byte-for-byte unchanged from before
-        this parameter existed."""
+        """Production passes no library, so its argv must not change."""
         seen: list[list[str]] = []
 
         def fake_main(argv: list[str]) -> int:
@@ -530,10 +466,8 @@ class TestDeadlineOfTheArcItself:
         assert arc_due.due_at(FRIDAY) > latest
 
 
-# `alpha-engine-config-I11085`: production's R tree in the part that matters.
-# `scanner_predictor_direct` ranks on `predicted_alpha_ratio`, which the
-# phase-1 feature catalogue declares no producer for, so `experiment.run`
-# refuses it at registration; `no_agent_quant` is fully expressible.
+# `scanner_predictor_direct` ranks on `predicted_alpha_ratio`, which no phase-1 feature produces,
+# so `experiment.run` refuses it; `no_agent_quant` is fully expressible.
 _R_RECIPES = {
     "scanner_predictor_direct": (
         "name: scanner_predictor_direct\nslot: r\nranker: predicted_alpha_direct\n"
@@ -548,10 +482,9 @@ _R_RECIPES = {
 
 
 class TestChampionsAreProducibleBeforeStageOne:
-    """`alpha-engine-config-I11085`. On 2026-09-19 the arc died at
-    `experiment.run[r]` because R's pointer named an arm whose recipe refuses
-    in phase 1, and every stage after it died too. The class must fail in
-    seconds, before stage 1, naming the slot, the arm and why."""
+    """A champion pointer naming an arm whose recipe is refused must fail the arc before stage 1,
+    naming the slot, the arm and the reason.
+    """
 
     @pytest.fixture
     def v2(self, tmp_path) -> LocalStore:
@@ -637,11 +570,9 @@ class TestChampionsAreProducibleBeforeStageOne:
 
 
 class TestPreflightAsksTheArcsOwnRefusal:
-    """`alpha-engine-config-I12863` slice 2. `crucible weekly --preflight` is
-    what the pre-spend probe runs ahead of the v2 weekly's fire: the v2 weekly
-    has no Step Function, so the pre-stage-1 refusal is reached only after the
-    dispatcher's launch has spent. It must answer exactly as `run_arc` would,
-    run no stage, and write nothing."""
+    """`crucible weekly --preflight` lets a probe see the arc's refusal before a launch spends
+    money. It must answer as `run_arc` would, run no stage and write nothing.
+    """
 
     @pytest.fixture
     def v2(self, tmp_path) -> LocalStore:
@@ -709,9 +640,9 @@ class TestPreflightAsksTheArcsOwnRefusal:
         assert "predicted_alpha_ratio" in verdict["reason"]
 
     def test_the_refusal_code_is_neither_success_usage_nor_a_raise(self) -> None:
-        """The probe reads 0 as clean, this as armed and anything else as
-        unmeasured. Sharing 1 (an uncaught raise) or 2 (usage) would read
-        "could not look" as "armed", or the reverse."""
+        """The probe reads 0 as clean, this code as refused and anything else as unmeasured, so
+        sharing 1 (a raise) or 2 (usage) would confuse "could not look" with "refused".
+        """
         from crucible.cli import USAGE_EXIT_CODE  # noqa: PLC0415
 
         assert PREFLIGHT_REFUSED_EXIT_CODE not in {0, 1, USAGE_EXIT_CODE}
@@ -735,7 +666,7 @@ class TestPreflightAsksTheArcsOwnRefusal:
             preflight(FRIDAY, store=str(v2.root))
 
 
-# -- alpha-engine-config-I13712: the arc resumes and finds a done week done --
+# -- the arc resumes, and finds a done week done ------------------------------
 
 
 class TestArcTradingDay:
@@ -751,8 +682,8 @@ class TestArcTradingDay:
             (dt.datetime(2026, 11, 16, 7, 0), dt.date(2026, 11, 13)),
             # Tuesday: `resolve_trading_day` would say Monday, a different week.
             (dt.datetime(2026, 11, 17, 7, 0), dt.date(2026, 11, 13)),
-            # Friday morning, and Friday evening after the close: the week that
-            # closed today is not owed until Saturday.
+            # On Friday, even after the close, the week that closes that day is not owed until
+            # Saturday.
             (dt.datetime(2026, 11, 20, 7, 0), dt.date(2026, 11, 13)),
             (dt.datetime(2026, 11, 20, 17, 0), dt.date(2026, 11, 13)),
             # A Friday holiday closes the week on Thursday (2026-07-03, 2026-12-25).
@@ -803,8 +734,8 @@ class TestResumableStages:
         stages = arc_stages(FRIDAY)
         _file_manifest(store, stages[0].job, stages[0].slot, ok=True, mode=RUN_MODE_LIVE)
         _file_manifest(store, stages[1].job, stages[1].slot, ok=False, mode=RUN_MODE_LIVE)
-        # An `ok` manifest AFTER the failed stage: computed from inputs the
-        # rerun is about to replace, so it is not resumed over.
+        # An `ok` manifest after the failed stage came from inputs the rerun will replace, so it
+        # reruns.
         _file_manifest(store, stages[2].job, stages[2].slot, ok=True, mode=RUN_MODE_LIVE)
         assert resumable_stages(FRIDAY, stages, store=store, run_mode=RUN_MODE_LIVE) == stages[:1]
 

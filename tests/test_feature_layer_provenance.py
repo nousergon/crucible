@@ -1,18 +1,7 @@
-"""`check_feature_layer_provenance`: which point-in-time source actually
-compiled the live feature layer (`alpha-engine-config-I10733`).
+"""`check_feature_layer_provenance`: which point-in-time source compiled each session of the layer.
 
-The gap this closes, measured 2026-09-17 against the live feature layer
-(catalog `v553618c991dd`, in the v2 store): it
-held 1,180 sessions and 92 of them (2025-07-09..2025-11-14) were compiled by
-`v1-snapshots` while every neighbouring session used `edgar-filing-date`.
-Each of the 92 carries 11 unmeasured columns and four null attractiveness
-pillars. `data/{day}/coverage.json` recorded `point_in_time.source`
-correctly for all of them from the moment they were written — nothing read
-it, so a heal chunk that booted a release predating the EDGAR switch wrote a
-shallow-source band into an EDGAR-source layer and no reading went red.
-
-Style mirrors `tests/test_feature_layer_depth.py`: a `LocalStore` over
-`tmp_path`, per this repo's test convention.
+A heal run from an old release can write a band from a shallower source. Each coverage record
+names its source, but without this check nothing reads it.
 """
 
 from __future__ import annotations
@@ -26,7 +15,6 @@ from crucible.documents import UnreadableDocumentError
 from crucible.features.depth import (
     FEATURES_PREFIX,
     PROVENANCE_SAMPLE_SIZE,
-    check_feature_layer_completeness,
     check_feature_layer_provenance,
     sample_coverage_sentence,
     sample_sessions,
@@ -48,9 +36,9 @@ def _sessions(count: int) -> list[str]:
 
 
 def _build(store: LocalStore, days: list[str], sources: dict[str, str]) -> None:
-    """A feature layer over `days`, each session's coverage record naming
-    `sources[day]`. A day absent from `sources` gets NO coverage record —
-    the unobserved case, which is a measured fact and not a read failure.
+    """A feature layer over `days`, each session's coverage record naming `sources[day]`.
+
+    A day missing from `sources` gets no coverage record: unobserved, not a read failure.
     """
     for day in days:
         store.put_bytes(f"{FEATURES_PREFIX}{VERSION}/{day}.parquet", b"parquet-bytes")
@@ -95,8 +83,7 @@ class TestSingleSourcedLayer:
 
 class TestMixedSourceLayer:
     def test_a_band_from_another_source_reds_and_names_itself(self, store) -> None:
-        """The measured `-I10733` shape: a contiguous band compiled by the
-        shallower source inside an otherwise EDGAR-sourced layer."""
+        """A contiguous band from the shallower source inside an EDGAR layer."""
         days = _sessions(120)
         sources = dict.fromkeys(days, PRODUCTION_FUNDAMENTALS_SOURCE)
         band = days[40:80]
@@ -113,9 +100,7 @@ class TestMixedSourceLayer:
         assert reading.sources["v1-snapshots"][0] in reading.detail
 
     def test_a_layer_wholly_from_the_wrong_source_reds(self, store) -> None:
-        """A uniformly shallow layer is internally CONSISTENT, so a predicate
-        keyed only on 'more than one source' would read it green. This keys
-        on the production source by name instead."""
+        """Such a layer is consistent, so a check for "more than one source" would pass it."""
         days = _sessions(60)
         _build(store, days, dict.fromkeys(days, "v1-snapshots"))
 
@@ -166,8 +151,7 @@ class TestUnobserved:
 
 class TestContract:
     def test_the_expected_source_defaults_to_the_one_declaration(self, store) -> None:
-        """Not a source-name literal in the detector — the single declaration
-        beside the implementations, so a production switch moves one line."""
+        """The detector holds no source name of its own, so a production switch changes one line."""
         days = _sessions(30)
         _build(store, days, dict.fromkeys(days, PRODUCTION_FUNDAMENTALS_SOURCE))
 
@@ -180,9 +164,7 @@ class TestContract:
         assert default.state == explicit.state == "GREEN"
 
     def test_an_access_failure_propagates_rather_than_reading_green(self, store) -> None:
-        """An access problem is a statement about US, not about which source
-        compiled the layer. It is raised so `crucible.board` renders
-        UNMEASURABLE — never graded into a verdict."""
+        """It says something about our access, so `crucible.board` renders UNMEASURABLE."""
         days = _sessions(30)
         _build(store, days, dict.fromkeys(days, PRODUCTION_FUNDAMENTALS_SOURCE))
 
@@ -194,8 +176,7 @@ class TestContract:
             check_feature_layer_provenance(Broken(store.root), live_version=VERSION)
 
     def test_a_corrupt_coverage_record_reds_rather_than_raising(self, store) -> None:
-        """A truncated artifact is a fact about the STORE's contents, not
-        about our access — the two outcomes the guarded reader keeps apart."""
+        """A truncated artifact is a fact about the store, not about our access."""
         days = _sessions(60)
         _build(store, days, dict.fromkeys(days, PRODUCTION_FUNDAMENTALS_SOURCE))
         for day in days[10:40]:
@@ -207,27 +188,24 @@ class TestContract:
         assert reading.unreadable
         assert "could not be parsed" in reading.detail
 
-    def test_both_sampled_readings_state_their_coverage_identically(self, store) -> None:
-        """Two readings over the same layer that describe their coverage
-        differently is how one of them quietly stops being true."""
+    @pytest.mark.parametrize("source", [PRODUCTION_FUNDAMENTALS_SOURCE, "v1-snapshots"])
+    def test_a_green_and_a_red_reading_both_carry_the_shared_coverage_sentence(
+        self, store, source
+    ) -> None:
+        """A reading with its own wording could understate the band the sample can miss."""
         days = _sessions(120)
+        _build(store, days, dict.fromkeys(days, source))
+
+        reading = check_feature_layer_provenance(store, live_version=VERSION)
+
         sampled = sample_sessions(days, PROVENANCE_SAMPLE_SIZE)
-
-        sentence = sample_coverage_sentence(days, sampled)
-
-        assert sentence.startswith(f"{len(sampled)} of {len(days)} session(s)")
-        assert check_feature_layer_completeness.__module__ == (
-            check_feature_layer_provenance.__module__
-        )
+        assert sample_coverage_sentence(days, sampled) in reading.detail
 
 
 class TestTheProductionConstructorBuildsTheDeclaredSource:
-    """`alpha-engine-config-I10978`. `PRODUCTION_FUNDAMENTALS_SOURCE` is what
-    the provenance detector grades against. The source production actually
-    compiles from is built by `crucible.track_a._point_in_time_source`, which
-    named `FilingDatePointInTimeSource` itself, so the two agreed by
-    coincidence. Switching one would have left the detector red over a
-    correct layer, or green over a wrong one."""
+    """The source production builds is the one the detector grades against. If only one changed, the
+    detector would be red over a correct layer or green over a wrong one.
+    """
 
     @staticmethod
     def _build(monkeypatch, tmp_path):

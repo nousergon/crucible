@@ -1,33 +1,8 @@
-"""alpha-engine-config-I10967: a job's manifest key distinguishes its invocations.
+"""A job's manifest key distinguishes its invocations, or its starter runs it once per trading day.
 
-**The class, and why the issue as filed was mis-scoped.** I10967 was filed as
-"nothing detects a store mutation that wrote no manifest", off the measurement
-that seven arm registrations on 2026-09-17 left no `runs/experiment.register/`
-prefix. Measured since: `runs/experiment.new/2026-09-11/run.json` carries
-SEVEN object versions at 00:23:41-00:24:29Z, matching the seven register
-appends second for second. The appends DID go through `run_job` and
-`experiment.new` manifested all seven times. What defeated the record is that
-it wrote every one of them to the same key: `crucible.keys.manifest_key`
-writes `runs/{job}/{trading_day}/run.json` when a job passes no
-``discriminator``, so N invocations on one trading day collapse to one
-manifest, last writer wins. Six runs' lineage was overwritten by the seventh.
-
-So the class worth detecting is **a manifest key that N runs overwrite**, and
-the property this file asserts is: a job's discriminator distinguishes its
-invocations, or something in the registry bounds it to one invocation per
-trading day.
-
-**Derived over the whole component registry, never an enumerated list.** The
-required side comes from `crucible/components.yaml`'s own `dispatch` column
-and the actual side comes from an AST scan of every `run_job` call in the
-package. Nothing here is a list of jobs someone remembered: a new row joins
-the domain the moment it is added to the registry. That is the same shape
-`tests/test_store_consumer_contract.py` uses for the mirror-image reader
-property, and the opposite of the bare `{"deploy"}` literal
-`alpha-engine-config-I10969` was filed over.
-
-The runtime half lives in `crucible.alerts.indistinguishable_invocation_findings`
-and reports on the sweep's own manifest as `unmeasurable`, never as green.
+Without a discriminator, N runs on one day write one key and only the last survives. The required
+side comes from `crucible/components.yaml` and the actual side from a scan of every `run_job`
+call, so a new job is covered as soon as it is registered.
 """
 
 from __future__ import annotations
@@ -53,24 +28,16 @@ from crucible.store import LocalStore
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "crucible"
 
-#: The three states a job's manifest key can be in. Closed and TOTAL — a job
-#: the classifier cannot place is not silently skipped, it raises. A
-#: fall-through here would be the same defect one level up: a component the
-#: classifier cannot place renders `UNREPORTED`, which is loud
-#: (`observability-policy` §8.3).
+#: The three states a job's manifest key can be in. A job the classifier cannot place raises.
 DISCRIMINATED = "discriminated"
 BOUNDED_BY_ITS_STARTER = "bounded_by_its_starter"
 INDISTINGUISHABLE = "indistinguishable"
 
 
 def _job_name(node: ast.Call, module: ast.Module, module_name: str | None = None) -> str | None:
-    """The job a `run_job(...)` call names, resolved through a module-level
-    constant when it is one (`FAULT_RECORD_JOB`, `MORNING_JOB`, ...).
+    """The job a `run_job(...)` call names, resolved through a module-level constant if needed.
 
-    Returns ``None`` only for a call whose job cannot be resolved statically
-    at all — and the caller ASSERTS there are none, rather than skipping
-    them. A scanner that silently drops what it cannot parse is a scanner
-    whose coverage is unknown.
+    ``None`` means it cannot be resolved statically; the caller asserts there are none.
     """
     argument: ast.expr | None = None
     for keyword in node.keywords:
@@ -94,11 +61,8 @@ def _job_name(node: ast.Call, module: ast.Module, module_name: str | None = None
             ):
                 return str(statement.value.value)
         if module_name is not None:
-            # The constant is IMPORTED (`from crucible.faults import
-            # FAULT_RECORD_JOB`). Resolved by importing the module and reading
-            # the attribute rather than by chasing the import graph in the
-            # AST: the package imports cleanly, and a partial import resolver
-            # is a denylist of the import syntax someone thought of.
+            # An imported constant: read it from the imported module, which needs no parsing of
+            # import syntax.
             resolved = getattr(importlib.import_module(module_name), argument.id, None)
             if isinstance(resolved, str):
                 return resolved
@@ -134,9 +98,8 @@ def scan_run_job_call_sites() -> tuple[dict[str, bool], list[str]]:
             if job is None:
                 unresolved.append(f"{path.relative_to(PACKAGE_ROOT.parent)}:{call.lineno}")
                 continue
-            # ANY call site passing one makes the key discriminated for that
-            # job; a job with two entry points where only one discriminates
-            # is caught by the per-call-site assertion below, not here.
+            # One discriminated call site is enough here; the per-call-site assertion below catches
+            # a job where only some discriminate.
             discriminated[job] = discriminated.get(job, False) or has_discriminator
     return discriminated, unresolved
 
@@ -145,8 +108,7 @@ def classify(job: str, dispatch: str | None, discriminated: bool) -> str:
     if discriminated:
         return DISCRIMINATED
     if dispatch is not None:
-        # A cron, the scheduler or the arc fires the row once per trading day,
-        # so the single undiscriminated key holds the one invocation there was.
+        # A clock starts the row once per trading day, so one key holds its one run.
         return BOUNDED_BY_ITS_STARTER
     return INDISTINGUISHABLE
 
@@ -166,9 +128,7 @@ class TestTheScanIsComplete:
         )
 
     def test_every_cli_job_has_a_run_job_call_site(self, scanned) -> None:
-        """Both directions, derived. A CLI job with no `run_job` call is a job
-        that writes no manifest at all — the thing I10967 was originally filed
-        about, asserted here as a property rather than looked for by hand."""
+        """A CLI job with no `run_job` call writes no manifest."""
         discriminated, _unresolved = scanned
         missing = sorted(set(JOBS) - set(discriminated))
         assert not missing, f"CLI jobs with no run_job call site in the package: {missing}"
@@ -185,10 +145,9 @@ class TestTheScanIsComplete:
 
 class TestEveryJobIsClassified:
     def test_the_classification_is_total_over_the_registry(self, scanned) -> None:
-        """No fall-through. Every row lands in exactly one of three states,
-        and the two written outside this repository — the trader's jobs and
-        the deploy workflow's — are excluded by the DECLARED tuples, not by a
-        list written here."""
+        """Every row lands in one state. Jobs written outside this repository are excluded by the
+        declared tuples, not by a list here.
+        """
         discriminated, _unresolved = scanned
         written_elsewhere = set(TRADER_JOB_VALUES) | set(WORKFLOW_JOB_VALUES)
         states: dict[str, str] = {}
@@ -204,11 +163,9 @@ class TestEveryJobIsClassified:
         }
 
     def test_a_clock_started_row_is_bounded_by_a_deadline_that_grades_it(self, scanned) -> None:
-        """What makes `bounded_by_its_starter` a real bound and not an
-        assumption: a row with a `dispatch` fires once per trading day AND
-        carries a deadline, so the single key's absence is graded. A row that
-        claimed the bound without the deadline would be relying on a cadence
-        nothing watches."""
+        """A row with a `dispatch` also has a deadline; without one, nothing would notice a missed
+        run.
+        """
         registry = load_registry()
         discriminated, _unresolved = scanned
         for name, component in registry.items():
@@ -224,26 +181,12 @@ class TestEveryJobIsClassified:
 
 
 class TestTheIndistinguishableSetIsMeasuredNotHidden:
-    """The detector's domain is the whole registry, proven end to end.
-
-    Two halves since `alpha-engine-config-I11033` emptied the set: the static
-    scan says no on-demand job writes an undiscriminated key any more, and
-    the runtime detector still names every on-demand job whose bare key
-    appears in the store — which is what an old run, or a regression, leaves
-    behind. A detector built around an enumerated list would pass the static
-    half and fail the runtime one the moment the registry grew.
+    """No job writes an undiscriminated on-demand key, and the sweep still names one left in the
+    store.
     """
 
     def test_no_job_classifies_as_indistinguishable(self, scanned) -> None:
-        """`alpha-engine-config-I11033`'s closes-when, as the static half.
-
-        Until that issue every on-demand `run_job` call wrote the bare key,
-        and this test asserted the set was NON-empty so the detector had
-        something to measure. The set is now empty: every on-demand job
-        passes a discriminator (`crucible.runner.invocation_discriminator`
-        where nothing more natural exists). A new on-demand row that forgets
-        one fails HERE, naming itself — never by joining an exemption list.
-        """
+        """A new on-demand job that passes no discriminator fails here by name."""
         discriminated, _unresolved = scanned
         registry = load_registry()
         indistinguishable = sorted(
@@ -260,12 +203,9 @@ class TestTheIndistinguishableSetIsMeasuredNotHidden:
         )
 
     def test_the_sweep_names_every_on_demand_job_whose_bare_key_appears(self, tmp_path) -> None:
-        """The detector's domain is still the whole on-demand registry, proven
-        end to end. With nothing left to classify as indistinguishable, the
-        bare key is what an OLD run (or a regression) leaves behind, so every
-        on-demand job is seeded with one and every one must be named — a
-        detector built around an enumerated list would fail here the moment
-        the registry grew."""
+        """An old run or a regression leaves a bare key. Every on-demand job is seeded with one, so
+        a detector built on a fixed list would fail.
+        """
         registry = load_registry()
         day = dt.date(2026, 9, 11)
         on_demand = set(on_demand_graded_jobs(registry))
@@ -280,9 +220,7 @@ class TestTheIndistinguishableSetIsMeasuredNotHidden:
         assert {f.job for f in findings} == on_demand
 
     def test_a_discriminated_manifest_produces_no_finding(self, tmp_path) -> None:
-        """The other direction, so the detector cannot be a count of
-        everything: a job that DOES distinguish its invocations is not a
-        finding, even though it is on-demand."""
+        """An on-demand job that distinguishes its runs is not a finding."""
         registry = load_registry()
         day = dt.date(2026, 9, 11)
         on_demand = on_demand_graded_jobs(registry)
@@ -296,9 +234,9 @@ class TestTheIndistinguishableSetIsMeasuredNotHidden:
         assert indistinguishable_invocation_findings(store, days=[day], registry=registry) == []
 
     def test_a_clock_started_row_is_outside_the_domain(self, tmp_path) -> None:
-        """`data.daily` writes one undiscriminated manifest per trading day
-        and that is correct: its cron fires it once, and its deadline grades
-        whether it did. Grading it here would page for the normal case."""
+        """`data.daily` writes one bare key per trading day by design; grading it would page every
+        day.
+        """
         registry = load_registry()
         day = dt.date(2026, 9, 11)
         store = LocalStore(tmp_path)
@@ -309,9 +247,7 @@ class TestTheIndistinguishableSetIsMeasuredNotHidden:
         assert indistinguishable_invocation_findings(store, days=[day], registry=registry) == []
 
     def test_an_empty_store_reads_as_a_zero_not_as_a_silence(self, tmp_path) -> None:
-        """A zero is a reading; a missing metric is not. The metric is emitted
-        whether or not there are findings, and its `n_samples` is the number
-        of rows really graded."""
+        """The metric is emitted with no findings too, and `n_samples` counts the rows graded."""
         registry = load_registry()
         graded = on_demand_graded_jobs(registry)
         metric = indistinguishable_invocation_metric(
@@ -322,9 +258,7 @@ class TestTheIndistinguishableSetIsMeasuredNotHidden:
         assert metric["n_samples"] == len(graded)
 
     def test_a_finding_is_unmeasurable_never_ok(self, tmp_path) -> None:
-        """`unmeasurable` is its own state and is never folded into green. A
-        key N runs overwrite does not say something went wrong; it says the
-        record cannot answer the question."""
+        """An overwritten key means the record cannot answer, not that something failed."""
         registry = load_registry()
         day = dt.date(2026, 9, 11)
         store = LocalStore(tmp_path)
@@ -345,8 +279,7 @@ class TestTheIndistinguishableSetIsMeasuredNotHidden:
 
 
 class TestTheScannerItselfIsShownWorking:
-    """`crucible/AGENTS.md` test discipline: a detector nobody has made fail is
-    a detector nobody knows works."""
+    """The scanner is shown failing on the shapes it must catch."""
 
     def test_the_scanner_sees_a_call_site_with_no_discriminator(self) -> None:
         tree = ast.parse('JOB = "x.y"\n\ndef f(ctx):\n    run_job(JOB, body, store=s)\n')

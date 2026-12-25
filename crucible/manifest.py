@@ -1,45 +1,20 @@
-"""The run manifest: the one record every job writes, and its validator.
+"""The run manifest: the one record every job writes, and its validator (plan §4.2, §9.2).
 
-Normative source: `crucible_v2_rebuild_plan_260901.md` §4.2 and §9.2.
+A manifest is the durable artifact a verdict is reconstructed from, and what the two page
+conditions read (§4.6). Enforced here:
 
-A manifest is not a log line — it is the durable artifact from which a
-verdict is reconstructed (principle 1) and the surface the two page
-conditions read (§4.6). Three properties follow, and every one of them is
-enforced here rather than requested:
-
-1. **Two statuses, exhaustively.** `ok` or `failed`. `reason` is mandatory
-   and must be non-empty on failure and empty on success. There is no
-   `partial`, `skipped`, `degraded` or `unknown` to fall into.
-2. **Trading day is the key.** `trading_day` and `calendar_date` are
-   separate typed fields; only the first is ever a key.
+1. **Two statuses, exhaustively**, `ok` or `failed`, with a `reason` exactly on failure.
+2. **Trading day is the key.** `calendar_date` is a separate field and never a key.
 3. **All five signal classes in one document**, under one `run_id`.
 
-Validation is a runtime dependency, not a test-only one: a writer that could
-emit an invalid manifest would defeat the schema entirely.
+A `run_manifest.v2` document is validated through `crucible.models.RunManifestV2`, from
+which the published schema is generated. `run_manifest.v1` is FROZEN and is checked
+against its own schema file.
 
-**THE TYPED BOUNDARY (`alpha-engine-config-I10045` row 1).** A
-`run_manifest.v2` document is validated whole, once, through
-`crucible.models.RunManifestV2` — never by hand-walking `dict` keys — so a
-malformed manifest surfaces here, naming the row and the field, rather than
-as a `KeyError` in a consumer several functions away. `run_manifest.v2.json`
-is GENERATED from that model (`tests/test_manifest_schema.py` fails when the
-committed file and the generated one differ); the two status<->reason
-cross-field rules stay in the model as `RunManifestV2._status_and_reason_agree`
-AND are mirrored into the published schema's `allOf` by
-`_run_manifest_v2_json_schema_extra` (PR123 review finding 3) — see
-`crucible/models.py`'s module docstring. `run_manifest.v1` stays on the
-original jsonschema-only path below: it is FROZEN and carries no model.
-
-**THE MONEY-PATH HASH CHAIN (`alpha-engine-config-I10414`, plan §9.5).**
-:func:`write_manifest` is the single writer, and it is the only place a
-`money_path_link` is produced. A run that wrote a money-path artifact is
-appended to a hash chain whose every record carries the sha256 of its
-predecessor's *stored bytes*; :func:`crucible.explain.verify_money_path_chain`
-walks it and reports a break as `status: failed`. The predicates that decide
-what "money path" means live here, in :data:`MONEY_PATH_PREDICATES`, built
-out of `crucible.keys` functions rather than restated literals — the key
-shapes stay `crucible.keys`' to own, and which of them carry money is this
-module's.
+**The money-path hash chain (`alpha-engine-config-I10414`, plan §9.5).**
+:func:`write_manifest` is the single writer. A run that wrote a money-path artifact
+(:data:`MONEY_PATH_PREDICATES`) joins a chain in which every record carries the sha256 of
+its predecessor's *stored bytes*. :func:`crucible.explain.verify_money_path_chain` walks it.
 """
 
 from __future__ import annotations
@@ -73,35 +48,18 @@ from crucible.keys import (  # noqa: F401 - manifest_key/manifest_prefix re-expo
 from crucible.models import RunManifestV2
 from crucible.store import ETAG_ABSENT, PointerConflictError, Store, sha256_hex
 
-#: The version every producer writes TODAY. Bumped to v2 by
-#: alpha-engine-config-I9918: v1 declared no live/replay field and set
-#: `additionalProperties: false`, so no producer could say whether a run was
-#: a live Saturday or a replay of a historical one, and phase 2's exit gate
-#: was permanently unmeasurable. v2 adds one REQUIRED field, `run_mode`, and
-#: is otherwise v1's contract unchanged.
-#:
-#: **A new version rather than a v1 addition, and nothing is backfilled.** A
-#: required field added to v1 would retroactively invalidate every manifest
-#: already in the store, and `read_manifest` validates on READ — so the board,
-#: the morning report and the alert sweep would all start refusing documents
-#: that were correct when they were written. Instead each document is checked
-#: against the version it declares (see :func:`validate`): a v1 object stays
-#: valid as v1, forever, and is never rewritten. Backfilling one would mean
-#: inventing a `run_mode` for a run nobody observed, which is the false
-#: liveness claim the field exists to prevent.
+#: The version every producer writes TODAY. v2 is v1 plus the REQUIRED `run_mode`
+#: (`alpha-engine-config-I9918`). A document is checked against the version it declares, so v1
+#: manifests stay valid as v1 and are never rewritten: backfilling one would invent a
+#: `run_mode` that nobody observed.
 RUN_MANIFEST_SCHEMA_VERSION = "run_manifest.v2"
 
-#: v2's predecessor. Frozen: it gains no fields and no producer writes it.
-#: It stays in the package because the objects written under it are still in
-#: the store and are still read.
+#: Frozen. No producer writes it, but objects written under it are still read.
 PREDECESSOR_SCHEMA_VERSION = "run_manifest.v1"
 
 SCHEMA_DIR = Path(__file__).parent / "schemas"
 
-#: Every run-manifest version this package can check a document against,
-#: newest first. Not a suppression list and not an exemption list — each entry
-#: is a real, strict schema that shipped, and a document is graded against the
-#: one it declares rather than waved through.
+#: Every version this package can check a document against, newest first.
 SCHEMA_PATHS: dict[str, Path] = {
     RUN_MANIFEST_SCHEMA_VERSION: SCHEMA_DIR / "run_manifest.v2.json",
     PREDECESSOR_SCHEMA_VERSION: SCHEMA_DIR / "run_manifest.v1.json",
@@ -109,13 +67,11 @@ SCHEMA_PATHS: dict[str, Path] = {
 
 SCHEMA_PATH = SCHEMA_PATHS[RUN_MANIFEST_SCHEMA_VERSION]
 
-#: The exhaustive status set. Imported by the runner and by tests so that
-#: adding a third state requires editing this line, where the reason it must
-#: not happen is written down.
+#: The exhaustive status set. There is no third state.
 STATUSES: tuple[str, ...] = ("ok", "failed")
 
-#: The declared transient-retry class (§11 risk 2). A failure outside this
-#: set pages immediately. The set grows only by PR with the failure named.
+#: The declared transient-retry class (§11 risk 2). A failure outside it pages immediately. It
+#: grows only by PR with the failure named.
 TRANSIENT_RETRY_REASONS: tuple[str, ...] = (
     "spot_interruption",
     "provider_5xx",
@@ -125,30 +81,24 @@ TRANSIENT_RETRY_REASONS: tuple[str, ...] = (
 
 
 class ManifestValidationError(ValueError):
-    """A manifest that does not conform. Always raised, never logged and
-    swallowed: an unvalidated manifest read as valid is worse than none, and
-    the whole design rests on the manifest being trustworthy."""
+    """A manifest that does not conform. Always raised: an invalid manifest read as valid is
+    worse than none.
+    """
 
 
 @lru_cache(maxsize=1)
 def load_schema() -> dict[str, Any]:
     """The CURRENT run-manifest schema, as a dict.
 
-    Cached because the validator is constructed per process, and the file
-    never changes within one. A test that mutates what this returns must call
-    ``load_schema.cache_clear()``.
+    A test that mutates what this returns must call ``load_schema.cache_clear()``.
     """
     return load_schema_for(RUN_MANIFEST_SCHEMA_VERSION)
 
 
 @lru_cache(maxsize=len(SCHEMA_PATHS))
 def load_schema_for(version: str) -> dict[str, Any]:
-    """The run-manifest schema for ``version``.
-
-    An unrecognised version is refused rather than checked against the newest
-    schema on the assumption that it is close enough — a document declaring a
-    version this build does not carry is a document this build cannot make any
-    claim about.
+    """The run-manifest schema for ``version``. An unknown version is refused, never checked
+    against the newest schema.
     """
     path = SCHEMA_PATHS.get(version)
     if path is None:
@@ -170,13 +120,9 @@ def load_schema_for(version: str) -> dict[str, Any]:
 def _validator(version: str) -> Draft202012Validator:
     """A checked validator per version.
 
-    FIVE caches sit over these schema files, and a test that mutates one must
-    clear every cache that could still be holding the unmutated copy: this
-    one, :func:`load_schema`, :func:`load_schema_for`, and — over the same
-    documents, in another module — `crucible.gate._manifest_property_names`
-    and `crucible.gate._manifest_status_values`. Clearing three of the five
-    grades a mutation against the file on disk and passes for the wrong
-    reason.
+    A test that mutates a schema must clear FIVE caches, or it grades the file on disk: this
+    one, :func:`load_schema`, :func:`load_schema_for`, and
+    `crucible.gate._manifest_property_names` and `_manifest_status_values`.
     """
     schema = load_schema_for(version)
     Draft202012Validator.check_schema(schema)
@@ -186,24 +132,9 @@ def _validator(version: str) -> Draft202012Validator:
 def validate(manifest: dict[str, Any]) -> None:
     """Raise :class:`ManifestValidationError` unless ``manifest`` conforms.
 
-    **Checked against the version the document itself declares.** Producers
-    write :data:`RUN_MANIFEST_SCHEMA_VERSION` and nothing else, so on the
-    write path this is always the current schema; on the read path it is what
-    lets a manifest written before v2 stay readable at its own contract
-    instead of being condemned by a field that did not exist when it was
-    written (alpha-engine-config-I9918). Each version is checked strictly —
-    a v1 document is held to every one of v1's rules.
-
-    Every error is reported, not just the first: a writer fixing one field at
-    a time against a validator that reports one error at a time is how a
-    half-conformant producer ships.
-
-    **The current version goes through `crucible.models.RunManifestV2`**
-    (`alpha-engine-config-I10045` row 1), which enforces the status<->reason
-    cross-field rule — also mirrored into the published schema's `allOf`
-    (see this module's and `crucible.models`' docstrings). `run_manifest.v1`
-    is unaffected — it stays on the jsonschema-only path it always used,
-    frozen.
+    **Checked, strictly, against the version the document itself declares**
+    (`alpha-engine-config-I9918`): the current one through `crucible.models.RunManifestV2`, v1
+    against its JSON Schema. Every error is reported, not just the first.
     """
     declared = manifest.get("schema_version")
     if not isinstance(declared, str):
@@ -238,14 +169,8 @@ def read_manifest(
 ) -> dict[str, Any]:
     """Read and validate one manifest from ``store``.
 
-    Validated on READ as well as on write. A manifest written by an older
-    release is still refused if it does not conform: a consumer that read a
-    document it could not check would be reasoning from a shape nobody
-    guarantees, which is the whole thing the schema exists to prevent.
-
-    Raises :class:`KeyError` when the manifest is absent — never returns
-    ``None``, because absence is one of the two page conditions (§4.6) and a
-    caller that cannot tell "absent" from "empty" cannot raise it.
+    Raises :class:`KeyError` when the manifest is absent and never returns ``None``, because
+    absence is one of the two page conditions (§4.6).
     """
     document = load_store_document(
         store, manifest_key(job, trading_day, discriminator=discriminator)
@@ -256,76 +181,38 @@ def read_manifest(
 
 # ── The money-path hash chain (alpha-engine-config-I10414, plan §9.5) ───────
 
-#: What "on the money path" means, as predicates over a store key rather than
-#: as a list of prefix literals.
+#: What "on the money path" means, as predicates over a store key. They are built from
+#: `crucible.keys` functions, because a restated prefix drifts the day a prefix moves.
 #:
-#: Built out of `crucible.keys` functions on purpose. The key SHAPES are
-#: `crucible.keys`' to own (`tests/test_no_inline_store_keys.py`,
-#: `tests/test_key_construction_placement.py`); which of those shapes carry
-#: money is a judgement about the system, and it belongs next to the writer
-#: that acts on it. Restating `"champions/"` here would be the second
-#: declaration that drifts the first time a prefix moves — which it has: the
-#: arm-prediction prefix moved out of `predictions/` on 2026-09-11
-#: (`alpha-engine-config-I9822`), and a literal here would have silently
-#: started chaining every arm's predictions along with the serving feed.
+#: The champion contract the trader reads and the sealed holdout decide where money goes on
+#: the harness side. On the trader's side (plan §9.5) the set holds the daily broker
+#: RECONCILIATION and the per-session EXECUTION SHORTFALL, which carries the real fills.
 #:
-#: **The set as it stands, and what is deliberately not in it.** Plan §9.5
-#: names orders, fills, reconciliation results and the NAV series. What
-#: decides where money goes on the harness side is the champion contract the
-#: trader reads (`champions/{slot}/current.json` plus
-#: `predictions/{trading_day}.json`, this repo's `AGENTS.md`) and the sealed
-#: holdout that bounds what may be graded into it. Phase 4 adds the trader's
-#: side as its keys land in `crucible.keys` (`alpha-engine-config-I10651`):
+#: **Deliberately NOT chained:** the shadow books, which are simulated and which no money
+#: follows, and the broker statement, whose hash is already in the reconciliation's manifest.
+#: The NAV series joins when it has a key.
 #:
-#: * the daily broker RECONCILIATION result — plan §9.5 by name;
-#: * the per-session EXECUTION SHORTFALL document — the one artifact carrying
-#:   the trader's real fills (decision price, fill price, filled quantity per
-#:   order), so it is the fills record §9.5 names until a separate order/fill
-#:   log exists.
-#:
-#: **Deliberately NOT chained:** the shadow books (`trader/shadow_books/`) are
-#: SIMULATED paper books per challenger — evidence beside a promotion, never
-#: an input to one (`alpha-engine-config-I10653` deliverable 5) — and a chain
-#: that claims tamper-evidence over money must not grow a record for a book no
-#: money follows. The broker STATEMENT is the reconciliation's input and is
-#: content-hashed into the reconciliation run's manifest already; chaining the
-#: result is what §9.5 asks. The NAV series has no key yet and joins by one
-#: predicate when it does. `tests/test_money_path_chain.py` pins the
-#: membership, both directions, so an addition is a deliberate edit rather
-#: than a silent widen.
-#:
-#: This is NOT a suppression collection (`AGENTS.md` rule 4): it is a
-#: positive membership rule that only ever ADMITS keys to a check. A key
-#: absent from it is not exempted from anything — it is outside the domain
-#: this chain makes a claim about, and `crucible explain` never reports a
-#: chain verdict over a walk that does not cross one of these keys.
+#: `tests/test_money_path_chain.py` pins the membership in both directions. This is not a
+#: suppression list (`AGENTS.md` rule 4): it only ADMITS keys to a check.
 MONEY_PATH_PREDICATES: tuple[Callable[[str], bool], ...] = (
     # The four champion pointers — the trader's whole read surface.
     lambda key: key in {champion_key(slot) for slot in ("u", "r", "m", "s")},
-    # A ruled slot bench (`alpha-engine-config-I12024`): it decides that the M
-    # champion's alpha reaches the book at weight ZERO, so it is as much a
-    # decision about where money goes as the pointer beside it.
+    # A ruled slot bench: it decides that the M champion's alpha reaches the book at weight ZERO
+    # (`alpha-engine-config-I12024`).
     lambda key: key in {slot_bench_key(slot) for slot in ("u", "r", "m", "s")},
-    # The champion's serving feed for one trading day. Matched by rebuilding
-    # the key from the day the candidate claims, so `arm_predictions/` (a
-    # different artifact answering a different question, I9822) can never
-    # match by sharing a prefix.
+    # The champion's serving feed for one trading day. Matched by rebuilding the key from the day
+    # it claims, so `arm_predictions/` can never match by sharing a prefix.
     lambda key: (
         key == predictions_key(key.rsplit("/", 1)[-1].removesuffix(".json"))
         if key.endswith(".json")
         else False
     ),
-    # The sealed holdout: the standing reservation every grading that reaches
-    # the money path is measured outside of.
+    # The sealed holdout, which every grading that reaches the money path is measured outside of.
     lambda key: key == strategy_holdout_key(),
     # Every unseal audit record: WHO ruled, on WHICH session, unsealing WHAT.
     lambda key: key.startswith(holdout_unseal_prefix()),
-    # The trader's daily broker reconciliation and its per-session fills
-    # (execution shortfall). Matched by rebuilding the key from the day the
-    # candidate claims, like the serving feed, so a sibling artifact under
-    # `trader/` (the shadow books, the evidence document) never matches by
-    # sharing a prefix. `_day_key_matches` refuses a non-date day rather than
-    # letting the helper's ISO-date check raise out of a membership test.
+    # The trader's broker reconciliation and its fills, matched the same way. `_day_key_matches`
+    # answers no for a day that is not a date instead of raising.
     lambda key: _day_key_matches(key, trader_reconciliation_key),
     lambda key: _day_key_matches(key, execution_shortfall_key),
 )
@@ -343,12 +230,7 @@ def _day_key_matches(key: str, helper: Callable[[str], str]) -> bool:
 
 
 class MoneyPathChainError(RuntimeError):
-    """The money-path chain could not be extended or could not be verified.
-
-    A `RuntimeError`, not a validation error: a chain that cannot be read is
-    not a malformed document, it is a store that cannot answer the one
-    question the chain exists to answer.
-    """
+    """The money-path chain could not be extended or could not be verified."""
 
 
 def on_money_path(key: str) -> bool:
@@ -359,17 +241,10 @@ def on_money_path(key: str) -> bool:
 def money_path_writes(manifest: dict[str, Any]) -> tuple[str, ...]:
     """The money-path keys ``manifest`` claims as OUTPUTS, sorted.
 
-    Outputs only. A run that READ the champion pointer has not changed where
-    money goes and does not belong in the chain; a chain that grew a record
-    per reader would make its own length meaningless.
+    Outputs only: a run that READ the champion pointer has not changed where money goes.
 
-    Tolerant of a malformed document ON PURPOSE: this is the membership test
-    :func:`money_path_manifests` applies BEFORE validating, so it runs over
-    documents nothing has checked yet. An entry that is not an object with a
-    string `key` cannot be a money-path output, and answering "no" for it is
-    not a swallow — the document is still validated the moment it is admitted,
-    and a malformed manifest that DOES claim a money-path key is refused
-    there, loudly, with the key named.
+    It tolerates a malformed document, because :func:`money_path_manifests` applies it BEFORE
+    validating. A malformed manifest that does claim a money-path key is refused there.
     """
     outputs = manifest.get("outputs")
     if not isinstance(outputs, list):
@@ -388,29 +263,13 @@ def money_path_writes(manifest: dict[str, Any]) -> tuple[str, ...]:
 
 
 def money_path_manifests(store: Store) -> list[tuple[str, dict[str, Any]]]:
-    """Every money-path run manifest in ``store`` as ``(key, manifest)``,
-    oldest first by ``(finished, run_id)``.
+    """Every money-path run manifest in ``store`` as ``(key, manifest)``, oldest first by
+    ``(finished, run_id)``. Every ADMITTED document is validated.
 
-    Every ADMITTED document is validated, like everywhere else a manifest is
-    read: a chain assembled out of documents nobody checked is a chain nobody
-    should act on, and a malformed money-path manifest is a predecessor the
-    chain cannot honestly be extended over.
+    **Membership is decided before validation.** This runs on the WRITE path, so validating
+    everything under `runs/` would let one malformed document veto an unrelated run's manifest.
 
-    **Membership is decided before validation, and that ordering is
-    load-bearing.** This function runs on the WRITE path
-    (:func:`write_manifest`), so validating every manifest under `runs/`
-    would let one malformed document anywhere in the store veto the write of
-    an unrelated run's manifest — inverting `AGENTS.md` rule 1
-    (manifest-or-it-didn't-happen) for a document the chain makes no claim
-    about. It is the same failure `alpha-engine-config-I9900` recorded from
-    the other side, where one stray file beside a run manifest took the whole
-    board down. So a document is read, asked whether it claims a money-path
-    OUTPUT, and only then held to the schema.
-
-    ``run_id`` breaks a `finished` tie. Two manifests can share a
-    whole-second timestamp, and a tie broken by dict order would give the same
-    store two different chains on two reads — the verifier would then call one
-    of them broken at random.
+    ``run_id`` breaks a `finished` tie, or one store could give two chains on two reads.
     """
     found: list[tuple[str, dict[str, Any]]] = []
     for candidate in store.list_keys(RUNS_ROOT):
@@ -427,14 +286,10 @@ def money_path_manifests(store: Store) -> list[tuple[str, dict[str, Any]]]:
 def digest_of_stored(store: Store, key: str) -> str:
     """The sha256 of what ``store`` actually holds at ``key``.
 
-    **The whole chain rests on this being a content digest and nothing else.**
-    `nous-ergon-ops-I1145`: a backend version token — `Store.etag`, whose own
-    docstring calls itself opaque — was written into a field named `sha256`.
-    It agreed with every local test, because the local backend's token happens
-    to be a content hash, and it was wrong on S3 the moment an object was
-    uploaded multipart. So this function reads the bytes and hashes them, and
-    `tests/test_money_path_chain.py` asserts that no chain code path calls
-    `Store.etag` at all.
+    **The chain rests on this being a content digest and nothing else.** `Store.etag` is an
+    opaque version token that matches a content hash only on the local backend and on S3
+    objects not uploaded in parts (`nous-ergon-ops-I1145`). `tests/test_money_path_chain.py`
+    asserts that no chain code calls it.
     """
     return sha256_hex(store.get_bytes(key))
 
@@ -445,10 +300,8 @@ def _next_link(
     """The link ``manifest`` would carry against the chain as it reads NOW,
     and the head manifest it chains to (``None`` for the genesis)."""
     chain = money_path_manifests(store)
-    # A rerun of the same job on the same trading day writes the SAME key, so
-    # a predecessor that is this very manifest's key would be chaining a
-    # record to the bytes it is about to overwrite. Drop it: this run replaces
-    # that record rather than following it.
+    # A rerun of the same job and day writes the SAME key and replaces that record, so it must
+    # not chain to the bytes it is about to overwrite.
     key = manifest_key(
         manifest["job"], manifest["trading_day"], discriminator=manifest.get("discriminator")
     )
@@ -483,40 +336,27 @@ def _next_link(
 
 # ── Index claims: one writer per chain index (alpha-engine-config-I12020) ───
 #
-# Measured 2026-10-07: two `promote` runs (slots m and s) dispatched ~3 s
-# apart both read head index 10 and both wrote index 11, forking the chain;
-# `verify_money_path_chain` correctly failed and the trader refused its
-# session. Reading the head and then writing `head.index + 1` is a
-# read-modify-write with no concurrency control, and the manifests themselves
-# live at DIFFERENT keys, so no conditional write on the manifest can see the
-# collision. The collision is on the INDEX, so the index is what gets a key:
-# before a money-path manifest is written, its writer creates
-# `money_path_claim_key(index)` with create-if-absent
-# (`Store.compare_and_swap(..., ETAG_ABSENT, ...)`: `IfNoneMatch='*'` on S3,
-# an `os.link` exclusive create locally). Exactly one writer can create it.
-# The loser re-reads the head — which by then is, or is about to be, the
-# winner — and claims the next index, a bounded number of times.
+# Reading the head and writing `head.index + 1` is a read-modify-write, and the manifests
+# live at DIFFERENT keys, so two concurrent writers could take one index and fork the chain.
+# So before a money-path manifest is written, its writer creates
+# `money_path_claim_key(index)` with create-if-absent. Exactly one can. The loser re-reads
+# the head and claims the next index, a bounded number of times.
 
-#: How many times :func:`write_manifest` reads the head and tries to claim the
-#: next index before it gives up. A winner's claim is followed by its manifest
-#: write within the same call — validation is done BEFORE the claim — so the
-#: window a loser waits through is milliseconds, and six attempts over the
-#: backoff below (~7.75 s of sleeping) absorbs a burst of several concurrent
-#: money-path writers, not just two.
+#: How many times :func:`write_manifest` tries to claim the next index. A winner writes its
+#: manifest within milliseconds of its claim, so six attempts (about 7.75 s of backoff)
+#: absorb several concurrent writers.
 MONEY_PATH_CLAIM_ATTEMPTS = 6
 
 #: The first retry's sleep; each later one doubles it.
 MONEY_PATH_CLAIM_BACKOFF_S = 0.25
 
-#: The longest :func:`write_manifest` will wait for the wall clock to pass
-#: the head's `finished` second (see :func:`_ordered_after_head`). A head
-#: stamped further in the future than this is not a race to wait out, it is a
-#: clock or a document to look at, and the write refuses with both named.
+#: The longest :func:`write_manifest` waits for the wall clock to pass the head's `finished`
+#: second (:func:`_ordered_after_head`). A head stamped further ahead is a fault to look at,
+#: so the write refuses.
 MONEY_PATH_ORDER_MAX_WAIT_S = 5.0
 
-#: The claim object's declared shape. Small and self-describing: an operator
-#: looking at `runs/_money_path/claims/` can see which run took which index, and the
-#: exhaustion message below names the holder from it.
+#: The claim object's shape. It says which run took which index, and the exhaustion message
+#: below names the holder from it.
 MONEY_PATH_CLAIM_SCHEMA_VERSION = "money_path_claim.v1"
 
 _FINISHED_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -543,26 +383,15 @@ def _ordered_after_head(
     sleep: Callable[[float], None],
     clock: Callable[[], dt.datetime],
 ) -> dict[str, Any]:
-    """``candidate``, guaranteed to sort strictly after ``head`` by
-    `(finished, run_id)`.
+    """``candidate``, guaranteed to sort strictly after ``head`` by `(finished, run_id)`.
 
-    The verifier — whose rules this change does not touch — orders the chain
-    by `(finished, run_id)` and requires that order to equal index order. A
-    writer that LOST an index race was not necessarily the later finisher:
-    two runs finishing in the same second sort by `run_id`, which is minted at
-    START, so the run that started first and finished last can lose the claim
-    to its sibling and still sort before it. Writing index N+1 under a
-    `(finished, run_id)` that sorts before index N would fork the chain all
-    over again, one step later.
+    The verifier requires that order to equal index order. Two runs finishing in the same
+    second sort by `run_id`, which is minted at START, so the loser of an index race can still
+    sort first and fork the chain.
 
-    So when the record would not sort after its predecessor, `finished` is
-    restamped FORWARD to the wall clock — waiting, at most
-    :data:`MONEY_PATH_ORDER_MAX_WAIT_S`, for the clock to pass the head's
-    second when it has not yet. That is not a fabricated time: `finished` is
-    when the run's manifest lands, and a run that had to wait for a sibling's
-    record to land before its own could did not finish any earlier. It never
-    moves backward, so `started <= finished` holds. A record that already
-    sorts after the head — every sequential write — is returned unchanged.
+    When it would, `finished` is moved FORWARD to the wall clock, waiting at most
+    :data:`MONEY_PATH_ORDER_MAX_WAIT_S`. That is a true time: `finished` is when the manifest
+    lands. A record that already sorts after the head is returned unchanged.
     """
     if (candidate["finished"], candidate["run_id"]) > (head["finished"], head["run_id"]):
         return candidate
@@ -590,19 +419,13 @@ def _ordered_after_head(
 def _claim_index(store: Store, key: str, candidate: dict[str, Any]) -> dict[str, Any] | None:
     """Claim ``candidate``'s chain index for the manifest at ``key``.
 
-    Returns ``None`` when the index is this writer's to write, or the claim
-    document of whoever holds it.
+    Returns ``None`` when the index is this writer's to write, or the claim document of whoever
+    holds it.
 
-    **The rerun case.** A rerun of the same job on the same trading day
-    rewrites the same manifest key and replaces its own record at its own
-    index (:func:`_next_link` drops that key from the chain before reading the
-    head). Its claim already exists — it is the one the first run created —
-    and names this same manifest key, so it is honoured as this writer's own.
-    That is also how an orphaned claim heals: a run that claimed an index and
-    died before its manifest landed is re-run, which writes the same key and
-    takes the same index. Honoured only while no SUCCESSOR has claimed the
-    next index: rewriting a record somebody is already chaining past would
-    change the bytes their `prev_sha256` was computed over.
+    A rerun replaces its own record at its own index, so an existing claim that names this same
+    key is honoured. That also heals a run that claimed an index and died before writing. It is
+    honoured only while no SUCCESSOR has claimed the next index, because `prev_sha256` was
+    computed over these bytes.
     """
     link = candidate["money_path_link"]
     index = link["index"]
@@ -639,22 +462,13 @@ def write_manifest(
 ) -> dict[str, Any]:
     """Attach the money-path chain link, validate, and write. The single writer.
 
-    `crucible.runner._write_manifest` assembles the document and calls this;
-    nothing else writes a run manifest. Validation happens AFTER the link is
-    attached, so the bytes that land in the store are the bytes that were
-    checked — a link attached after validation would be an unvalidated field
-    on the one document the whole system's trust rests on.
+    Validation comes AFTER the link is attached, so the bytes stored are the bytes checked.
 
     **A money-path manifest claims its index before it is written**
-    (`alpha-engine-config-I12020`; see the section comment above
-    :data:`MONEY_PATH_CLAIM_ATTEMPTS`). The document is linked, ordered after
-    its predecessor (:func:`_ordered_after_head`) and VALIDATED first, so a
-    manifest that would be refused never takes an index it cannot fill. A lost
-    claim re-reads the head and tries the next index, up to
-    :data:`MONEY_PATH_CLAIM_ATTEMPTS` times, then raises
-    :class:`MoneyPathChainError` — never writes a record whose index somebody
-    else owns. ``sleep`` and ``clock`` exist for the tests that drive that
-    interleaving deterministically.
+    (`alpha-engine-config-I12020`), and is linked, ordered and VALIDATED before that, so a
+    refused manifest never takes an index. A lost claim tries the next index, up to
+    :data:`MONEY_PATH_CLAIM_ATTEMPTS` times, then raises :class:`MoneyPathChainError`.
+    ``sleep`` and ``clock`` are for the tests of that interleaving.
 
     Returns the manifest as written, link included.
     """
@@ -672,17 +486,10 @@ def _refuse_overwrite_of_chained_record(store: Store, key: str, run_id: str) -> 
     """Refuse a write over a record a successor has already chained past
     (`alpha-engine-config-I15039`).
 
-    A rerun of the same job, day and slot writes the SAME key. :func:`_next_link`
-    drops that key from the chain and takes the next index at the head, so when
-    the old record at ``key`` sits mid-chain the rerun claims a fresh index and
-    then overwrites the old record's bytes: the verifier reads a gap at the old
-    index and a `prev_sha256` mismatch at its successor, and the trader refuses
-    its session. The writer allowed what the verifier is built to refuse.
-
-    The record is chained past when the claim for the NEXT index exists, the
-    same test :func:`_claim_index` applies to a rerun of the head. Refusing
-    leaves the original bytes untouched; the verifier is unchanged. A rerun of
-    the head, or of a key holding no money-path record, is not affected.
+    A rerun writes the SAME key. When the old record sits mid-chain, overwriting it leaves a gap
+    at its index and a `prev_sha256` mismatch at its successor, and the trader then refuses its
+    session. "Chained past" means the claim for the NEXT index exists. A rerun of the head, or
+    of a key holding no money-path record, is not affected.
     """
     if not store.exists(key):
         return

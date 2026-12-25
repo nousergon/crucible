@@ -1,22 +1,8 @@
-"""Producer/consumer contract for the run manifest's live-or-replay field.
+"""The run manifest says whether a run was live or a replay, and the gate counts only live ones.
 
-Normative source: plan §6 row 2 and §6.1; alpha-engine-config-I9918.
-
-Three parties have to agree, and each half is asserted against the OTHER
-half's real artifact rather than against a restatement of it:
-
-* the CONTRACT — `run_manifest.v2` requires `run_mode`, with a closed
-  vocabulary and no default;
-* the PRODUCER — `crucible.runner.run_job` writes the mode the INVOCATION
-  declared, and refuses to run when no invocation declared one;
-* the CONSUMER — `crucible.gate._clause_live_saturdays_first_attempt_ok`
-  counts a live Saturday and refuses to count a replay.
-
-Every assertion below is one the system must REFUSE something, or one where
-the two halves are compared to each other. A test that only showed a valid
-manifest validating would not have caught the defect this field exists for:
-the old contract accepted every manifest ever written and could not express
-the fact phase 2's gate needs.
+The schema requires `run_mode` with no default, `run_job` writes what the invocation declared or
+refuses to run, and the gate does not count a replay as a live Saturday. Each part is tested
+against the others' real output.
 """
 
 from __future__ import annotations
@@ -48,14 +34,11 @@ from crucible.runmode import (
 from crucible.runner import run_job
 from crucible.store import LocalStore
 
-#: A real NYSE session, fixed. Never `today` arithmetic: a test whose subject
-#: moves with the clock stops testing the same thing.
+#: A real NYSE session, fixed so the subject does not move with the clock.
 FRIDAY = dt.date(2026, 8, 28)
 
 
-# ---------------------------------------------------------------------------
-# the contract
-# ---------------------------------------------------------------------------
+# The contract.
 
 
 class TestTheSchemaCanExpressLiveOrReplayAndRefusesSilence:
@@ -63,14 +46,11 @@ class TestTheSchemaCanExpressLiveOrReplayAndRefusesSilence:
         assert "run_mode" in load_schema()["required"]
 
     def test_run_mode_has_no_default(self) -> None:
-        """The defect the field exists for, one level up: a default is what
-        makes a replay indistinguishable from a live run the first time a
-        producer forgets to set it."""
+        """With a default, a producer that forgot the field would make a replay look live."""
         assert "default" not in load_schema()["properties"]["run_mode"]
 
     def test_the_vocabulary_is_closed_and_is_the_producers_own(self) -> None:
-        """Compared against `crucible.runmode`, not restated: two spellings of
-        one vocabulary is how they drift apart."""
+        """Compared with `crucible.runmode`, so the two cannot drift apart."""
         assert tuple(load_schema()["properties"]["run_mode"]["enum"]) == RUN_MODES
 
     def test_a_manifest_with_no_run_mode_is_refused(self) -> None:
@@ -85,9 +65,9 @@ class TestTheSchemaCanExpressLiveOrReplayAndRefusesSilence:
             validate(_manifest(run_mode=mode))
 
     def test_the_field_is_not_derivable_from_either_date(self) -> None:
-        """The gotcha, asserted rather than trusted: the SAME trading day and
-        the SAME calendar date carry both modes, so nothing downstream can
-        recover the mode from a date."""
+        """The same trading day and calendar date can carry both modes, so no date reveals the
+        mode.
+        """
         live = _manifest(run_mode=RUN_MODE_LIVE)
         replay = _manifest(run_mode=RUN_MODE_REPLAY)
         validate(live)
@@ -97,15 +77,9 @@ class TestTheSchemaCanExpressLiveOrReplayAndRefusesSilence:
 
 
 class TestManifestsWrittenBeforeTheFieldStayReadable:
-    """The grandfathering half of the design note.
+    """Each manifest is checked against the version it declares, so older ones stay readable.
 
-    A required field added to `run_manifest.v1` would have retroactively
-    invalidated every object already in the store, and `read_manifest`
-    validates on READ — so the board, the morning report and the alert sweep
-    would all have started refusing documents that were correct when they were
-    written. Each document is instead checked against the version it declares.
-    Nothing is backfilled: inventing a `run_mode` for a run nobody observed is
-    the false liveness claim the field exists to prevent.
+    They are not backfilled: that would claim a mode nobody observed.
     """
 
     def test_a_v1_document_still_validates(self) -> None:
@@ -118,8 +92,7 @@ class TestManifestsWrittenBeforeTheFieldStayReadable:
         assert "run_mode" not in load_schema_for(PREDECESSOR_SCHEMA_VERSION)["properties"]
 
     def test_a_v1_document_is_still_held_to_v1s_own_rules(self) -> None:
-        """Grandfathered by VERSION, not waved through: v1 is checked
-        strictly, so an old document that was always invalid stays invalid."""
+        """An old document that was always invalid stays invalid."""
         document = _manifest()
         del document["run_mode"]
         document["schema_version"] = PREDECESSOR_SCHEMA_VERSION
@@ -138,9 +111,7 @@ class TestManifestsWrittenBeforeTheFieldStayReadable:
             validate(document)
 
 
-# ---------------------------------------------------------------------------
-# the producer
-# ---------------------------------------------------------------------------
+# The producer.
 
 
 class TestTheProducerWritesWhatTheInvocationDeclared:
@@ -150,9 +121,7 @@ class TestTheProducerWritesWhatTheInvocationDeclared:
         assert _written(store, "smoke")["run_mode"] == mode
 
     def test_the_same_day_produces_both_modes(self, store: LocalStore) -> None:
-        """The gotcha again, at the producer: one trading day, two
-        invocations, two different recorded modes. Nothing about the date
-        moved, so nothing about the date can be what decided."""
+        """One trading day, two invocations, two recorded modes, so the date cannot have decided."""
         run_job("smoke", lambda ctx: None, store=store, trading_day=FRIDAY, run_mode=RUN_MODE_LIVE)
         first = _written(store, "smoke")["run_mode"]
         run_job(
@@ -162,9 +131,7 @@ class TestTheProducerWritesWhatTheInvocationDeclared:
         assert (first, second) == (RUN_MODE_LIVE, RUN_MODE_REPLAY)
 
     def test_a_failed_run_still_records_its_mode(self, store: LocalStore) -> None:
-        """The manifest guarantee holds on the failure path, and so does this
-        field — a replay that failed must not read as a failed live Saturday.
-        """
+        """A failed replay must not read as a failed live Saturday."""
 
         def boom(ctx: object) -> None:
             raise ValueError("deliberate")
@@ -185,11 +152,8 @@ class TestTheProducerWritesWhatTheInvocationDeclared:
     def test_an_invocation_that_declares_nothing_is_refused(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The refusal that makes the requirement real, shown firing.
-
-        The suite's own `declared_run_mode` fixture is cleared here on
-        purpose: without this case, every test above would pass against a
-        `resolve_run_mode` that had quietly grown a default.
+        """Clears the suite's `declared_run_mode` fixture, so a default added to `resolve_run_mode`
+        would fail here.
         """
         monkeypatch.delenv(RUN_MODE_ENV, raising=False)
         with pytest.raises(RunModeError):
@@ -231,9 +195,9 @@ class TestResolutionOrderIsExplicitThenEnvironmentThenRefusal:
     def test_a_junk_environment_value_is_refused_not_ignored(
         self, monkeypatch: pytest.MonkeyPatch, value: str
     ) -> None:
-        """Refused, never silently treated as unset: falling back to a
-        refusal would be right, but falling THROUGH to a default would make a
-        typo in a workflow read as a live Saturday."""
+        """A typo in a workflow must be refused, never fall through to a default and read as
+        live.
+        """
         monkeypatch.setenv(RUN_MODE_ENV, value)
         with pytest.raises(RunModeError):
             resolve_run_mode()
@@ -251,18 +215,11 @@ class TestResolutionOrderIsExplicitThenEnvironmentThenRefusal:
         assert RUN_MODE_ENV in message
 
 
-# ---------------------------------------------------------------------------
-# the consumer
-# ---------------------------------------------------------------------------
+# The consumer.
 
 
 class TestTheGateReadsWhatTheProducerWrote:
-    """End to end, over the REAL producer output — not a hand-built fixture.
-
-    The two halves were previously only ever tested against each other's
-    restatements, which is how a field can exist in a schema, be written by
-    nobody, and read as met by a clause.
-    """
+    """The gate reads manifests the real producer wrote, not hand-built ones."""
 
     def test_a_live_run_is_counted_and_a_replay_is_not(self, store: LocalStore) -> None:
         anchors = [gate_module.weekly_anchor(day) for day in _render_window()]
@@ -282,14 +239,13 @@ class TestTheGateReadsWhatTheProducerWrote:
         assert "not live" in replayed.detail
 
 
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
+# Helpers.
 
 
 def _render_window() -> list[dt.date]:
-    """Two consecutive weeks ending on a WEDNESDAY — the ladder renders daily,
-    and the weekly manifests are filed at the Friday anchors."""
+    """Two consecutive weeks ending on a Wednesday: the ladder renders daily, but the weekly
+    manifests are filed on Fridays.
+    """
     wednesday = dt.date(2026, 9, 9)
     return [wednesday - dt.timedelta(weeks=n) for n in reversed(range(2))]
 
@@ -299,8 +255,9 @@ def _written(store: LocalStore, job: str) -> dict:
 
 
 def _manifest(**overrides: object) -> dict:
-    """A conformant `run_manifest.v2`, at the floor: every required field and
-    nothing optional, so a test that removes one is testing a requirement."""
+    """A valid `run_manifest.v2` with only the required fields, so removing one tests a
+    requirement.
+    """
     document = {
         "schema_version": RUN_MANIFEST_SCHEMA_VERSION,
         "run_id": "01JG0000000000000000000000",
@@ -312,8 +269,7 @@ def _manifest(**overrides: object) -> dict:
         "reason": "",
         "started": "2026-08-29T13:00:00Z",
         "finished": "2026-08-29T13:04:11Z",
-        # Not "0" * 40 — alpha-engine-config-I10454 refuses the all-zero
-        # placeholder at the schema level.
+        # The schema refuses the all-zero placeholder sha.
         "code_sha": "2" * 40,
         "release_sha": "1" * 40,
         "seed": 20260828,
@@ -340,8 +296,6 @@ def _manifest(**overrides: object) -> dict:
 
 
 def test_the_floor_fixture_is_actually_conformant() -> None:
-    """The precondition every refusal case above rests on. If this fixture
-    stopped validating, every `pytest.raises` here would pass for the wrong
-    reason."""
+    """If this fixture stopped validating, every refusal above would pass for the wrong reason."""
     Draft202012Validator.check_schema(load_schema())
     validate(_manifest())

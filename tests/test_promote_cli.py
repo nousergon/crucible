@@ -1,11 +1,5 @@
-"""`crucible promote --slot <s>` end to end, through the runner.
-
-Normative sources: plan §4.1 (one entry point), §4.2 (every job writes a
-manifest), §4.4; `champion-challenger-policy.md` §5, §6, §11.
-
-The CLI test is where the three artifacts are asserted together — the
-`arena_cycle`, the pointer and the retirement log — because the failure mode
-they exist against is a job that writes one of them and reports success.
+"""`crucible promote --slot <s>` end to end, through the runner. The cycle, the pointer and the
+retirement log are checked together, because a job can write one and still report success.
 """
 
 from __future__ import annotations
@@ -34,21 +28,8 @@ from tests.support.servable import m_recipe, seed_arm_predictions, seed_m_recipe
 DAY = "2026-08-28"
 
 
-#: The arms every fixture below registers. `control_null_m` is §10.1's null
-#: control, registered like any other arm.
-#:
-#: `alpha-engine-config-I9759` gave a slot with no champion a first
-#: promotion won on evidence, by substituting the null control as the
-#: baseline incumbent BEFORE calling `run_cycle` — that substitution lived
-#: inside `crucible.promote.run_promotion`, which called `run_cycle` itself.
-#: `alpha-engine-config-I10679` removed that call (`promote` now acts on the
-#: cycle `experiment.grade` already computed) and `experiment.grade`
-#: (`crucible/slots/cycle.py::run_grade`) does not (yet) apply the
-#: substitution — see `alpha-engine-config-I10687`, filed to move it there.
-#: So `control_null_m` is still registered here (grade still scores and
-#: ladders it every cycle, per §10.1), but it no longer changes what a
-#: cold slot's `grade()` decides: a slot with no seated champion grades as a
-#: raw §9.1 bootstrap either way until I10687 lands.
+#: The arms every fixture registers. `control_null_m` is the null control: it is graded every cycle
+#: but does not stand in as the incumbent, so a slot with no champion still grades as a bootstrap.
 _ARMS: tuple[tuple[str, float], ...] = (
     ("champ", 0.0),
     ("chal", 0.045),
@@ -58,10 +39,9 @@ _ARMS: tuple[tuple[str, float], ...] = (
 
 
 def _seed(tmp_path, arms: tuple[tuple[str, float], ...]):
-    """Register every arm and its series. Does NOT grade — a real slot's
-    champion pointer (or absence of one) exists BEFORE grade runs, and
-    `grade()` below must read whatever `seat()` did, exactly as
-    `crucible.slots.cycle._incumbent` does in production."""
+    """Register every arm and its series without grading, because `grade()` must read the champion
+    pointer that `seat()` did or did not write.
+    """
     store = LocalStore(tmp_path)
     dates = trading_days(40, dt.date.fromisoformat(DAY))
     register = ArmRegister()
@@ -70,8 +50,7 @@ def _seed(tmp_path, arms: tuple[tuple[str, float], ...]):
         register, record = register.register(
             slot="m",
             name=name,
-            # The recipe's own spec, and the recipe filed: seating an M arm
-            # reads its recipe's target (`alpha-engine-config-I12121`).
+            # The recipe's own spec: seating an M arm reads its recipe's target.
             spec=m_recipe(name).spec,
             created_date=dates[0],
             filed_on=dates[0],
@@ -91,24 +70,12 @@ def _seed(tmp_path, arms: tuple[tuple[str, float], ...]):
 
 
 def grade(store, register, ids, dates, *, preconditions: dict | None = None) -> None:
-    """The `arena_cycle` (plus its OWN run manifest) `experiment.grade[m]`
-    writes an hour before promote.
+    """Write the `arena_cycle` and the claiming manifest `experiment.grade[m]` files before promote.
 
-    `crucible.promote.read_graded_cycle` (`alpha-engine-config-I10679`) acts
-    on this cycle's WHOLE decision, computed here through the same
-    `run_cycle` call `run_grade` makes — never hand-patched after the fact,
-    since a decision recomputed from a real `preconditions` map is what
-    `run_grade` actually produces, and a surgically-edited `ineligible` field
-    on an unrelated decision was already the wrong fixture shape before this
-    issue. `read_graded_cycle` also refuses unless `experiment.grade`'s own
-    manifest claims the cycle, so this fixture writes both, exactly as the
-    real job does (`crucible/slots/cycle.py::run_grade` via
-    `ctx.record_output`, `crucible/runner.py::run_job` for the manifest).
-
-    Reads the CURRENT champion pointer as the incumbent, mirroring
-    `crucible.slots.cycle._incumbent` — so a test that calls `seat()` before
-    `grade()` gets a cycle decided against that incumbent, and a test that
-    does not gets the slot's genuine cold-start.
+    The decision comes from the real `run_cycle`, never a hand-edited document, and the manifest
+    is needed because `read_graded_cycle` refuses a cycle no grade run claims. The current
+    champion pointer is the incumbent, so call `seat()` first for a seated slot, or not at all
+    for a cold one.
     """
     import json as _json
 
@@ -144,24 +111,19 @@ def grade(store, register, ids, dates, *, preconditions: dict | None = None) -> 
 
 @pytest.fixture
 def seeded(tmp_path):
-    """A slot with three registered arms plus the null control, 40 paired
-    trading days each — NOT yet graded; a test grades after seating (or not)
-    its own incumbent."""
+    """Three arms plus the null control, 40 paired trading days each, not yet graded."""
     return _seed(tmp_path, _ARMS)
 
 
 @pytest.fixture
 def seeded_without_control(tmp_path):
-    """The same slot with §10.1's null control absent — the cold-start case."""
+    """The same slot without the null control: the cold-start case."""
     return _seed(tmp_path, tuple(a for a in _ARMS if not a[0].startswith("control_")))
 
 
 def seat(store, ids, dates, arm: str = "champ") -> None:
-    """Seat an incumbent, as `migrate.history` will for the real slots.
-
-    Deliberately `operator_bootstrap`: that is R's real state since
-    2026-07-13, and starting the tests from it means the first evidence-won
-    promotion is exercised as the transition it actually is.
+    """Seat an incumbent as `operator_bootstrap`, so the first promotion won on evidence is tested
+    as the transition it is.
     """
     from crucible.champion import ChampionPointer, read_champion_etag, write_champion
 
@@ -197,9 +159,7 @@ class TestLoadSlotInputs:
 
     def test_a_registered_arm_with_no_series_is_refused(self, seeded) -> None:
         store, _, ids, _ = seeded
-        # Remove one series: the engine's own contract is that a missing
-        # series is a defect, not an omission, and the loader must not
-        # quietly present a smaller cohort to it.
+        # A missing series is a defect; the loader must not quietly pass a smaller cohort.
         (store.root / arm_series_key("m", ids["laggard"])).unlink()
         with pytest.raises(KeyError, match="laggard"):
             load_slot_inputs(store, "m")
@@ -228,10 +188,8 @@ class TestPromoteCommand:
         log = store.get_bytes(retirement_log_key("m")).decode().splitlines()
         assert len(log) == len(_ARMS), "every ACTIVE arm gets a verdict, survivors included"
 
-        # Discriminated by slot (`alpha-engine-config-I9759`): four slots,
-        # one job name, one trading day, four writers — and once promote is
-        # an arc stage all four run every Saturday, so the bare key would
-        # mean the last slot to finish erased the other three.
+        # Keyed by slot: with one shared key, the last slot to finish would erase the others'
+        # manifests.
         manifest = json.loads(store.get_bytes(f"runs/promote/{DAY}/m/run.json"))
         assert manifest["status"] == "ok"
         assert any(o["key"] == champion_key("m") for o in manifest["outputs"])
@@ -239,10 +197,9 @@ class TestPromoteCommand:
     def test_a_day_older_than_the_live_pointer_decides_but_writes_nothing(
         self, seeded, monkeypatch
     ) -> None:
-        """`alpha-engine-config-I11084`: replaying a past arc must not move
-        today's pointer backwards. The cycle for ``DAY`` would promote
-        ``chal``; a pointer already dated after ``DAY`` keeps ``champ``, the
-        retirement log stays empty, and the manifest is `ok` and says why."""
+        """Replaying a past arc must not move today's pointer backwards. The cycle would promote
+        ``chal``, but a pointer dated after ``DAY`` keeps ``champ`` and the manifest says why.
+        """
         store, register, ids, dates = seeded
         seat(store, ids, dates)
         pointer_bytes = store.get_bytes(champion_key("m"))
@@ -264,17 +221,8 @@ class TestPromoteCommand:
         assert "pointer_moved" not in names
 
     def test_a_cold_slot_bootstrap_cycle_is_refused_not_seated(self, seeded, monkeypatch) -> None:
-        """`alpha-engine-config-I9759` gave a cold slot (no incumbent) a
-        first champion won on evidence, by substituting §10.1's null control
-        as the baseline incumbent inside `crucible.promote.run_promotion`'s
-        own (now-removed) `run_cycle` call. `alpha-engine-config-I10679`
-        removed that call — `promote` now acts on the cycle
-        `experiment.grade` already computed, and grade does not (yet) apply
-        the substitution (`alpha-engine-config-I10687`, filed to move it
-        there). So a cold slot's graded cycle is a raw §9.1 bootstrap, and
-        `promote` refuses it rather than silently reintroducing the
-        un-evidenced `promotion_source: bootstrap` pointer I9759 exists to
-        prevent — a real, documented regression until I10687 lands.
+        """With no incumbent the graded cycle is a bootstrap, and `promote` must refuse it because
+        it would seat a champion on no evidence.
         """
         store, register, ids, dates = seeded
         grade(store, register, ids, dates)
@@ -286,11 +234,8 @@ class TestPromoteCommand:
     def test_a_cold_slot_with_no_null_control_refuses_rather_than_bootstrapping(
         self, seeded_without_control, monkeypatch
     ) -> None:
-        """The one path that would seat a champion on no evidence is a raise.
-
-        Not a `return None`: a writer that quietly declined would leave the
-        slot with no pointer and an `ok` manifest, which is indistinguishable
-        from a legitimate verdict-backed non-promotion.
+        """It must raise: declining quietly would leave no pointer and an `ok` manifest, which looks
+        like a legitimate non-promotion.
         """
         store, register, ids, dates = seeded_without_control
         grade(store, register, ids, dates)
@@ -302,13 +247,9 @@ class TestPromoteCommand:
     def test_an_arm_grade_refused_to_serve_is_not_promoted_by_promote(
         self, seeded, monkeypatch
     ) -> None:
-        """`alpha-engine-config-I9759`/`-I10679`: `promote` acts on the
-        eligibility `experiment.grade` evaluated — the M slot's §5.3
-        behavioural veto and the S slot's contamination attestation, both
-        evaluated inside `experiment.grade` and expressible nowhere else.
-        Seeded with a REAL incumbent (`champ`) so this test exercises the
-        eligibility veto on its own, decoupled from the currently-refused
-        cold-start path (`alpha-engine-config-I10687`)."""
+        """`promote` must honour the eligibility `experiment.grade` decided. A real incumbent is
+        seated so the veto is tested apart from the cold-start refusal.
+        """
         from nousergon_lib.arena import ServingPrecondition
 
         store, register, ids, dates = seeded
@@ -330,33 +271,20 @@ class TestPromoteCommand:
         )
         monkeypatch.setenv("CRUCIBLE_STORE", str(store.root))
         assert main(["promote", "--slot", "m", "--date", DAY]) == 0
-        # `chal` is the only arm that leads `champ`, so a veto grade
-        # evaluated on it leaves the incumbent HELD — not the verdict-backed
-        # non-promotion this used to test as "no champion at all" (which,
-        # under the OLD architecture, meant a cold slot; see the class
-        # docstring for why that path is decoupled here).
+        # `chal` is the only arm that leads `champ`, so vetoing it leaves the incumbent held.
         assert read_champion(store, "m").arm_id == ids["champ"]
 
     def test_promote_refuses_when_the_graded_cycle_is_absent(self, seeded, monkeypatch) -> None:
-        """The arc runs grade at 14:00 and promote at 15:00. An absent
-        manifest means grade did not run or did not finish, and a promotion
-        decided without it is decided on an artifact nothing vouches for.
-        `seeded` no longer grades on its own (`alpha-engine-config-I10679`
-        made grading incumbent-dependent, so a test decides when to grade
-        relative to `seat()`) — this test simply never calls `grade()`."""
+        """Without grade's manifest nothing vouches for the cycle. This test simply never calls
+        `grade()`.
+        """
         store, _, _, _ = seeded
         monkeypatch.setenv("CRUCIBLE_STORE", str(store.root))
         with pytest.raises(PromotionRefused, match="experiment.grade` run manifest"):
             main(["promote", "--slot", "m", "--date", DAY])
 
     def test_a_dry_run_decides_and_writes_nothing(self, seeded, monkeypatch) -> None:
-        """alpha-engine-config-I9922: before `run_job` gained `dry_run`, this
-        call still filed an `ok` run manifest for a promotion that never
-        happened — "writes nothing" was true of the pointer and the arena
-        cycle but false of `runs/promote/{DAY}/run.json`. Covered here
-        alongside the pointer/cycle assertions rather than as a bare
-        "no manifest" check, since a dry run that decided nothing writing no
-        manifest is a vacuous pass."""
+        """A dry run must reach a decision and still write no pointer, cycle or run manifest."""
         from crucible.manifest import manifest_key
 
         store, register, ids, dates = seeded
@@ -366,8 +294,7 @@ class TestPromoteCommand:
         graded = store.get_bytes(arena_cycle_key("m", DAY))
         assert main(["promote", "--slot", "m", "--date", DAY, "--dry-run"]) == 0
         assert read_champion(store, "m").arm_id == ids["champ"], "the SEATED pointer, untouched"
-        # The cycle promote READS is untouched; the one it would have written
-        # over it was not written (`run_promotion(store=None)`).
+        # The cycle promote reads is untouched, and no manifest was filed.
         assert store.get_bytes(arena_cycle_key("m", DAY)) == graded
         assert not store.exists(manifest_key("promote", DAY, discriminator="m"))
 
@@ -397,9 +324,9 @@ class TestPromoteCommand:
         assert pointer["evidence"]["reason"] == "challenger degraded live"
 
     def test_a_revert_does_not_need_score_series(self, seeded, monkeypatch) -> None:
-        """2026-09-23: reverting R off an unservable champion was refused with
-        a KeyError because no R series existed yet. A revert reads only the
-        register; the series are the grading contract, not the operator's."""
+        """A revert reads only the register, so an operator can leave a bad champion before any
+        series exists.
+        """
         store, _, ids, dates = seeded
         seat(store, ids, dates, arm="chal")
         for arm_id in ids.values():
@@ -426,15 +353,9 @@ class TestPromoteCommand:
     def test_a_revert_under_dry_run_refuses_rather_than_reverting_for_real(
         self, seeded, monkeypatch
     ) -> None:
-        """alpha-engine-config-I9922 N1 / I9935. Before this fix,
-        `--revert-to --dry-run` silently performed the revert for real —
-        `--dry-run` had no effect on that path at all (`cli.py::_promote`'s
-        `job()` called `revert_champion(store=store, ...)` unconditionally).
-        The interim guarantee (I9922) refused the pointer write at the
-        read-only store; I9935 closes the gap properly: the combination is
-        refused UP FRONT, with a message naming both flags, before the store
-        is opened at all. `_resolve_store` is patched to blow up so the test
-        proves "before touching the store" rather than inferring it."""
+        """The combination is refused with both flags named, before the store is opened;
+        `_resolve_store` is patched to raise to prove it.
+        """
         import crucible.cli as cli_module
 
         store, _, ids, dates = seeded
@@ -464,9 +385,7 @@ class TestPromoteCommand:
         # A refusal is non-zero: `SystemExit(str)` carries exit status 1.
         assert excinfo.value.code != 0
         assert "--dry-run" in str(excinfo.value)
-        # `seat()` already pointed the champion at "chal"; the assertion that
-        # matters is that the REVERT to `ids["champ"]` never landed — the
-        # pointer document is byte-identical to what `seat()` wrote.
+        # The pointer is byte-identical to what `seat()` wrote, so the revert never landed.
         assert json.loads(store.get_bytes(champion_key("m"))) == before
 
     def test_a_revert_without_a_reason_is_refused(self, seeded, monkeypatch) -> None:
@@ -477,12 +396,9 @@ class TestPromoteCommand:
 
 
 class TestABenchedSlotHoldsItsPointerWithAReason:
-    """`alpha-engine-config-I12024`: while M is benched by ruling, `promote[m]`
-    still reads the graded cycle and decides — so the verdict is on the record
-    — but writes nothing, and files `pointer_moved = 0` with a reason naming
-    the bench. That freezes the pointer the trader's served-day clock counts
-    on, and is the row the phase-3 `m_promotion_or_verdict_backed_non_promotion`
-    clause reads as a verdict-backed non-promotion."""
+    """While M is benched, `promote[m]` still decides and records the verdict, but holds the pointer
+    and files `pointer_moved = 0` naming the bench. The phase-3 gate clause reads that row.
+    """
 
     def test_a_cycle_that_would_promote_is_held_and_names_the_bench(
         self, seeded, monkeypatch

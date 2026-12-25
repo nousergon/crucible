@@ -1,17 +1,8 @@
-"""`serve.daily --slot m` — the champion's feed on every trading day.
+"""`serve.daily --slot m` publishes the champion's feed on every trading day.
 
-`alpha-engine-config-I12047` (Brian's ruling: a daily M job). The trader's
-session binds to the last closed trading day and requires
-`predictions/{that day}.json`, refusing an older feed by design; the only
-producer of that key was `experiment.run[m]` on the weekly arc, so only the
-session after the arc could be served.
-
-The job scores the CURRENT champion on the session's features from the
-champion's fit of record — re-derived through the fitting path's own calls
-and PROVEN against the cross-section that fit published — and publishes
-through the one serving path. Every test drives the real path: a real feature
-layer on disk, the real recipe loader, the real `run_job` wrapper and a real
-manifest. Dates are fixed literals off a pinned session axis.
+The trader requires `predictions/{last closed day}.json`, and the weekly arc covers only one
+session. The job refits the current champion, proves the fit against its published cross-section,
+and scores the session. The tests run the real path on fixed dates.
 """
 
 from __future__ import annotations
@@ -79,12 +70,11 @@ def _sessions(start: dt.date, count: int) -> tuple[str, ...]:
 
 
 SESSIONS = _sessions(dt.date(2026, 6, 1), 60)
-#: The weekly arc's fit day (a Wednesday on this axis; the weekday does not
-#: matter to the job, only the session count after it).
+#: The weekly arc's fit day; only the session count after it matters, not the weekday.
 FIT_DAY = SESSIONS[45]
 #: Two sessions after the fit: the trader's next session needs this feed.
 SERVE_DAY = SESSIONS[47]
-#: Six sessions after the fit — past the recipe's `refit_cadence_trading_days: 5`.
+#: Six sessions after the fit, past the recipe's `refit_cadence_trading_days: 5`.
 TOO_LATE = SESSIONS[51]
 SATURDAY = "2026-08-08"
 
@@ -197,9 +187,9 @@ def _manifest(store, day: str = SERVE_DAY) -> dict:
 
 
 def _trader_resolves(store, day: str):
-    """The trader's contract check (`crucible_trader.contract.resolve`), the
-    two halves it compares: the pointer through `read_champion`, the feed
-    through `read_predictions_feed`, and `champion == pointer.arm_id`."""
+    """The trader's contract check (`crucible_trader.contract.resolve`): `champion ==
+    pointer.arm_id`.
+    """
     pointer = read_champion(store, SLOT)
     feed = read_predictions_feed(store, day)
     assert feed.champion == pointer.arm_id, (feed.champion, pointer.arm_id)
@@ -238,8 +228,9 @@ class TestTheTraderContractRoundTrips:
         assert all(v > 0 for v in raw["predicted_alpha_std"].values())
 
     def test_the_weights_are_the_arc_fit_never_a_refit(self, store, settings) -> None:
-        """The served cross-section is the FIT DAY's weights applied to the
-        serve day's features — and differs from a fit as of the serve day."""
+        """The feed applies the fit day's weights to the serve day's features, which differs from a
+        refit.
+        """
         _fit_on_the_arc(store, settings)
         base = _recipes(settings)["base"]
         _seat(store, base.arm_id)
@@ -335,11 +326,9 @@ class TestEveryOtherFailureIsLoudAndServesNothing:
         self._assert_failed_without_a_feed(store)
 
     def test_a_champion_fitted_to_an_unsigned_target_is_refused(self, store, settings) -> None:
-        """`alpha-engine-config-I12121`, the live 2026-10-07 shape: the pointer
-        names a magnitude head (`target: abs_forward_return`) that has a fit
-        of record and features for the session — everything a feed needs but
-        a signed target. The run fails naming the arm and its target, before
-        any scoring, and writes neither the feed nor a cross-section."""
+        """A magnitude head (`target: abs_forward_return`) has a fit and features but no signed
+        target. The run fails before scoring, naming the arm and its target, and writes nothing.
+        """
         _write_recipe(
             settings.strategy_dir / "arms" / SLOT,
             "vol_head",
@@ -389,9 +378,9 @@ class TestEveryOtherFailureIsLoudAndServesNothing:
     def test_a_fit_that_does_not_reproduce_its_published_cross_section_is_refused(
         self, store, settings
     ) -> None:
-        """The inputs under the fit changed after it was graded (a healed
-        feature day inside its window): the weights that would be served are
-        not the weights that were graded."""
+        """A healed feature day changed the inputs, so these are not the weights that were
+        graded.
+        """
         _fit_on_the_arc(store, settings)
         base = _recipes(settings)["base"]
         _seat(store, base.arm_id)
@@ -422,8 +411,9 @@ class _NonTradingDayCtx:
 
 class TestTheJobSurface:
     def test_m_u_and_s_are_the_slots_with_a_daily_serving_entry_point(self) -> None:
-        """M's feed (I12047), then U's cut and S's construction inputs, which
-        need it (I12021). R has none: nothing reads an R feed between arcs."""
+        """U's cut and S's construction inputs need M's feed. R has none: nothing reads it between
+        arcs.
+        """
         assert set(daily_servers()) == {"m", "u", "s"}
 
     def _args(self, tmp_path, **over) -> argparse.Namespace:
@@ -460,16 +450,15 @@ class TestTheJobSurface:
 
 
 class TestStackBasesAreScoredEverySession:
-    """`alpha-engine-config-I12539`. `experiment.run[m]` refuses a stacked arm
-    at registration on ONE missing base session, and the weekly arc writes one
-    base session per week. Scoring only the champion's closure therefore left
-    every non-champion stack refused every week. After the feed, the job also
-    scores each registered stack's bases — best-effort, never the run's
-    failure, never a change to the feed."""
+    """A stacked arm is refused if any session of a base is missing, so the job also scores every
+    registered stack's bases. That step is best effort: it never fails the run or changes the
+    feed.
+    """
 
     def _seat_an_unstacked_champion(self, store, settings) -> dict:
-        """`other` holds the pointer and stacks on nothing, so `base` — read
-        by the registered `stacked` — is outside the champion's closure."""
+        """`other` is champion and stacks on nothing, so `base` is outside the champion's
+        closure.
+        """
         _write_recipe(settings.strategy_dir / "arms" / SLOT, "other", features=[SECOND_COLUMN])
         recipes = _recipes(settings)
         _fit_on_the_arc(store, settings, arm="other")

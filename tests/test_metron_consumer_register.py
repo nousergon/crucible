@@ -1,9 +1,4 @@
-"""The Metron consumer register and its phase-4 guard — `alpha-engine-config-I10739`.
-
-Every test here was seen failing before the code that makes it pass, and most
-of them show the guard REFUSING something: a detector nobody has made fail is
-a detector nobody knows works (`AGENTS.md`, "Test discipline").
-"""
+"""The Metron consumer register and its phase-4 guard, mostly shown by what the guard refuses."""
 
 from __future__ import annotations
 
@@ -67,8 +62,7 @@ class TestShippedRegister:
         assert register.reads
 
     def test_it_names_the_inventory_it_is_the_machine_readable_half_of(self) -> None:
-        # Without this the register is a table with no analysis behind it, and
-        # a later reader has no way back to WHY a row says what it says.
+        # Without the document, a reader cannot find out why a row says what it says.
         assert load_register().inventory_doc.endswith(".md")
 
     def test_every_row_cites_a_metron_reader(self) -> None:
@@ -77,15 +71,13 @@ class TestShippedRegister:
             assert ":" in row.reader, row.object_key
 
     def test_no_row_names_a_bucket(self) -> None:
-        # This repository is public at phase-1 exit and forbids infrastructure
-        # identifiers (`AGENTS.md`). A key is relative; a bucket is not.
+        # This repository is public: a key is relative, a bucket is not.
         text = METRON_CONSUMER_REGISTER_PATH.read_text(encoding="utf-8")
         assert "s3://" not in text
         assert "arn:aws" not in text
 
     def test_every_unresolved_or_retired_row_explains_itself(self) -> None:
-        # A bare `unresolved` row tells the next reader nothing about what
-        # would resolve it, and a bare retirement is unverifiable.
+        # An `unresolved` row must say what would resolve it, and a retirement must be verifiable.
         for row in load_register().reads:
             if row.phase4_disposition == "unresolved":
                 assert row.note.strip(), row.object_key
@@ -93,9 +85,8 @@ class TestShippedRegister:
                 assert row.ruling.strip(), row.object_key
 
     def test_the_intraday_reads_are_the_ones_that_survive_untouched(self) -> None:
-        # Measured 2026-09-14 and re-swept 2026-09-17: the two intraday files
-        # are produced by a host timer outside every stack. If a later edit
-        # moves them under a stack this pins the change to a deliberate diff.
+        # A host timer outside every stack produces the two intraday files; moving them must be
+        # deliberate.
         survivors = {
             row.object_key
             for row in load_register().reads
@@ -114,9 +105,8 @@ class TestShippedRegister:
 
 class TestModelRefusals:
     def test_a_retirement_must_name_its_ruling(self) -> None:
-        # `architecture.d/146` rule 4 reserves retiring a Metron feature to
-        # Brian. This is the check that stops an agent clearing the gate by
-        # deciding a product feature is expendable.
+        # Retiring a Metron feature needs a ruling, so an agent cannot clear the gate by declaring
+        # one expendable.
         with pytest.raises(ValidationError, match="retired_by_ruling"):
             _document(
                 _row(schedule_owner="v1_orchestration", phase4_disposition="retired_by_ruling")
@@ -135,9 +125,7 @@ class TestModelRefusals:
             _document(_row(schedule_owner="v1_orchestration", phase4_disposition="survives"))
 
     def test_an_empty_register_is_refused(self) -> None:
-        # The vacuous-truth trap, refused at the document rather than left for
-        # the clause: a property over an empty set is true, and this guard
-        # exists precisely for the case where the set was not empty.
+        # Any property holds over an empty set, so an empty register is refused at the document.
         with pytest.raises(ValidationError, match="empty"):
             _document()
 
@@ -169,8 +157,7 @@ class TestOrphanDetection:
         ]
 
     def test_unresolved_is_orphaned_whatever_the_owner(self) -> None:
-        # The clause that survives the class: a Metron read added later lands
-        # here by DEFAULT, without an edit to the detector.
+        # A Metron read added later is caught by default, with no edit to the detector.
         register = _document(
             _row(schedule_owner="data_collection_stack", phase4_disposition="unresolved")
         )
@@ -194,9 +181,8 @@ class TestOrphanDetection:
         assert [r.object_key for r in paused_rows(register)] == ["market_data/example/latest.json"]
 
     def test_the_retired_owner_set_is_exactly_the_v1_orchestration_stack(self) -> None:
-        # Phase 4 disables the three v1 pipelines and nothing else. If that
-        # ever widens, this constant is the one edit — and this test is the
-        # thing that makes widening it deliberate.
+        # Phase 4 disables the three v1 pipelines and nothing else; widening that must be
+        # deliberate.
         assert PHASE4_RETIRED_SCHEDULE_OWNERS == frozenset({"v1_orchestration"})
 
 
@@ -228,9 +214,8 @@ class TestClause:
         monkeypatch.setattr("crucible.gate.load_metron_consumer_register", lambda: register)
         clause = _clause_metron_reads_have_surviving_producer()
         assert clause.met is True
-        # A green reading still carries the age of what it read: a register
-        # swept a year ago is not the same evidence as one swept today, and
-        # the two must not render identically.
+        # A green reading states when the register was last swept, so an old one does not look
+        # current.
         assert "2026-09-17" in clause.detail
         assert "0123456789ab" in clause.detail
 
@@ -265,11 +250,8 @@ class TestClause:
         assert "malformed" in clause.detail
 
     def test_the_live_register_reads_through_the_clause(self) -> None:
-        # Not an assertion about the CURRENT verdict — that verdict is
-        # supposed to change when the trader rehomes its write. What is pinned
-        # is that the shipped file produces a real reading rather than an
-        # UNMEASURABLE one, which is how a register that stopped parsing would
-        # otherwise hide.
+        # The verdict itself may change. What is pinned is that the shipped file parses and gives a
+        # real reading rather than an UNMEASURABLE one.
         clause = _clause_metron_reads_have_surviving_producer()
         assert clause.unmeasurable is False
         assert str(len(load_register().reads)) in clause.detail
@@ -286,8 +268,7 @@ class TestRegistration:
         assert row.graded_by == _CLAUSE
 
     def test_the_clause_is_actually_assembled_into_phase_4(self) -> None:
-        # A clause defined and never assembled grades nothing while looking
-        # exactly like one that does.
+        # A clause that is defined but never registered grades nothing and looks as if it does.
         from crucible import gate
 
         source = gate._phase4.__code__.co_names

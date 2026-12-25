@@ -1,76 +1,33 @@
-"""The PUBLIC surface — one static render, from v2 artifacts, with no alpha on it.
+"""The PUBLIC surface: one static render from v2 artifacts, with no alpha on it
+(`alpha-engine-config-I10223`).
 
-Normative sources: `alpha-engine-config-I10223` (this module's tracker),
-`alpha-engine-config-I10215` (Brian's 2026-09-09 ruling: `/live`'s default page
-is the Promotion view), `repository-tiering-policy.md` (publish-by-purpose),
-`console-policy` (the row contract and the JSON twin),
-`private-docs/architecture.d/069` (the audience split).
+**A second render, not a flag on the operator console**, so the public boundary is a
+**projection** and not a branch inside a renderer. No document is copied through: every field on
+:class:`PublicPage` is built by name, so a field a producer adds reaches this page only when
+someone writes the line for it.
 
-**Why this is a second render and not a flag on the first one.**
-:mod:`crucible.console.render` builds the OPERATOR console: fourteen-state
-component rows, `log_location`, `absence_watched_by`, week cost, deploy SHAs,
-the unreadable-artifact list. Every one of those is tier-2 under
-`repository-tiering-policy.md` §2 — it names live infrastructure — and the
-attribution table it renders carries the graded `value` of
-`portfolio_excess_return_s_ratio`, which is the alpha figure `I10215` ruled
-off the public surface. A `public=True` parameter threaded through that
-builder would make the public/private boundary a branch inside a renderer,
-which is exactly the "enforced by frontend discipline" shape `I10223` names
-as unacceptable. The boundary is instead the **projection**: this module
-never copies a document through. Every field on :class:`PublicPage` is
-constructed by name from a named source field, so a field a producer adds
-tomorrow reaches the public page only when someone writes the line that puts
-it there.
+**What it reads, and nothing else:**
 
-**What it reads, and nothing else.** Five v2 artifacts the runtime already
-publishes:
+* `gates/ladder.json`: the phase ladder, through :func:`crucible.console.render._read_ladder`, so
+  the two surfaces agree on staleness.
+* `board/current.json`: its `standing` rows only.
+* `arena/{slot}/{trading_day}/arena_cycle.json`: the slots' arms and the cycle's verdict.
+* `champions/{slot}/current.json`: who is serving.
+* `report/{trading_day}/attribution.json`: the STATUS of each graded layer, never its value.
+* the morning report's delivered headline, filtered (:func:`_read_headline`).
 
-* `gates/ladder.json` — the plan §6 phase ladder, READ (never recomputed:
-  `alpha-engine-config-I10575`), through
-  :func:`crucible.console.render._read_ladder` so the two surfaces cannot
-  disagree about whether a ladder is stale.
-* `board/current.json` — for its `standing` rows only. Brian's 2026-09-13
-  ruling took three calendar-floored readings off phase 2's exit gate and
-  made them standing SLOs; they are the rows that say whether the system is
-  running itself, which is the public claim this surface actually makes.
-* `arena/{slot}/{trading_day}/arena_cycle.json` — the four slots' arms and
-  the cycle's verdict.
-* `champions/{slot}/current.json` — who is serving.
-* `report/{trading_day}/attribution.json` — for the STATUS of each graded
-  layer, never its value. "Measurement integrity leads, performance is not a
-  grade" (`architecture.d/069` §1): that a layer was graded at all, and
-  whether the grade breached, is a statement about the instrument. The number
-  is the experiment's, and it is not published.
+**Three things are structurally absent:**
 
-Plus the morning report's delivered headline
-(:func:`crucible.keys.morning_report_key`), filtered — see
-:func:`_read_headline`.
+1. **No figure with a magnitude**: no value, cost, score, ratio, return, p-value or n.
+  `tests/test_console_public.py` plants a distinctive figure in every source and asserts that
+  none reaches the output.
+2. **No free-text `reason` or `detail` from a producer**, because such text often quotes the
+  score. A static legend is shown instead, so a red row here says *what*, not *why*.
+3. **No infrastructure identifier.** The evidence column is the artifact's own bucket-relative
+  store key.
 
-**Three things are structurally absent, not merely omitted:**
-
-1. **No figure with a magnitude.** No `value`, no `cost_usd`, no score, no
-   ratio, no return, no p-value, no n. :data:`FORBIDDEN_SOURCE_FIELDS` names
-   the fields this module refuses to read even when they sit in a document it
-   opens, and `tests/test_console_public.py` feeds every source artifact a
-   distinctive figure and asserts none of them reaches either output.
-2. **No free-text `reason`/`detail` from a producer.** An arena cycle's
-   `decision.reason` and a gate clause's `detail` are English written for an
-   operator; they routinely quote the score that decided the comparison. The
-   page renders the declared verdict vocabulary instead, plus a static legend
-   this module owns. The cost is real — a public red row here says *what*,
-   not *why* — and it is the right trade for a surface whose failure mode is
-   publishing a number, not under-explaining one.
-3. **No infrastructure identifier.** No `tracker_url` (the tracker is
-   private), no `log_location`, no bucket, no role, no run id. The evidence
-   column is the artifact's own STORE KEY — a bucket-relative path, which is
-   what `console-policy`'s row contract asks for and carries nothing an
-   outside reader can use.
-
-**Absence is rendered, never skipped.** Every section that could not be read
-says so in the page's own red, with the key named — principle 7, and the same
-posture the operator console takes. A public page that quietly drops a
-section it could not read is the false-green this repository has already paid
-for twice.
+**Absence is rendered, never skipped**: a section that could not be read says so in red, with the
+key named.
 """
 
 from __future__ import annotations
@@ -112,23 +69,12 @@ __all__ = [
     "write_public_page",
 ]
 
-#: Fields this module refuses to carry onto the public surface even when they
-#: sit in a document it legitimately opens. Not a scrubber — nothing here is
-#: stripped out of a value at render time, because a scrubber that mutates
-#: text is a control nobody can audit and one that silently changes what a
-#: figure says. It is a REGISTER: `tests/test_console_public.py` asserts that
-#: no name in this set appears as a key anywhere in the published JSON, so a
-#: future edit that reaches for `row["value"]` fails a test rather than
-#: shipping a number.
+#: Fields that must never reach the public surface even when they sit in a document it opens. A
+#: REGISTER, not a scrubber: `tests/test_console_public.py` asserts that no name here is a key
+#: anywhere in the published JSON.
 #:
-#: `value`/`unit` are the attribution row's graded figure (the alpha).
-#: `cost_usd` is spend. `score`, `metric`, `ic`, `sharpe`, `ratio`, `n`,
-#: `p_value`, `returns`, `excess_return`, `nav`, `pnl` are the arena's and the
-#: report's own magnitudes. `reason`, `detail`, `status_reason` and
-#: `means_when_red` are producer free text that routinely quotes one of the
-#: above. `tracker_url`, `log_location`, `run_id`, `release_sha` and
-#: `source_path` are infrastructure identifiers under
-#: `repository-tiering-policy.md` §2 step 2.
+#: They are the graded figures and other magnitudes, producer free text that may quote one, and
+#: infrastructure identifiers.
 FORBIDDEN_SOURCE_FIELDS: frozenset[str] = frozenset(
     {
         "cost_usd",
@@ -157,25 +103,15 @@ FORBIDDEN_SOURCE_FIELDS: frozenset[str] = frozenset(
     }
 )
 
-#: The board source whose rows this page renders. `crucible.board.SOURCES`
-#: carries seven; six of them are internal build state (objectives, phases,
-#: schedule milestones, component health, cutover predicates, producer
-#: liveness) and belong on the operator console. `standing` is the one that
-#: answers the public question — is this thing running itself — which is the
-#: system property Brian's 2026-09-13 statement of intent is about.
+#: The board source whose rows this page renders. The others are internal build state; `standing`
+#: answers the public question, whether the system is running itself.
 STANDING_SOURCE = "standing"
 
-#: The component whose delivered message carries the headline. Named rather
-#: than spelled at the call site so `morning_report_key`'s prefix and this
-#: constant cannot disagree about which job wrote the file.
+#: The component whose delivered message carries the headline.
 HEADLINE_JOB = "report.morning"
 
-#: What each `arena_cycle.decision.status` means, in this module's own words.
-#: A static legend rather than the producer's `reason` field: see the module
-#: docstring, point 2. Keyed by the library contract's own enum
-#: (`nousergon_lib/contracts/arena_cycle.schema.json`), and
-#: :func:`_verdict_label` raises on a status absent from it, so a sixth status
-#: reaches this page as a failing test rather than as a blank cell.
+#: What each `arena_cycle.decision.status` means, in this module's own words rather than the
+#: producer's `reason`. :func:`_verdict_label` raises on a status that is not here.
 VERDICT_LEGEND: dict[str, str] = {
     "decided": "a comparison ran and chose the serving arm",
     "held": "a comparison ran and the incumbent kept the pointer",
@@ -184,11 +120,8 @@ VERDICT_LEGEND: dict[str, str] = {
     "bootstrap": "the slot's first cycle; there was no incumbent to beat",
 }
 
-#: How a verdict renders. `unmeasurable`/`unservable` are RED for the same
-#: reason `UNMEASURED` is on the operator console: nothing trustworthy was
-#: produced, and a calm colour over no data is the failure mode principle 7
-#: names. `held` and `bootstrap` are grey — a true statement about a cycle
-#: that ran and did not move the pointer.
+#: How a verdict renders. `unmeasurable` and `unservable` are RED because nothing trustworthy was
+#: produced; `held` and `bootstrap` are grey because a cycle ran and did not move the pointer.
 VERDICT_STATE: dict[str, str] = {
     "decided": "HEALTHY",
     "held": "RUNNING",
@@ -197,39 +130,25 @@ VERDICT_STATE: dict[str, str] = {
     "unservable": "FAILED",
 }
 
-#: A line of the delivered headline is dropped when it matches this: a link
-#: line (the tracker permalink and the presigned board URL), or the pending
-#: operator action (an instruction to Brian, which is internal ops and not a
-#: public claim). Matched on the RAW line before tags are stripped, so an
-#: `<a href>` cannot survive by being formatted differently.
+#: A headline line is dropped when it is a link line or the pending operator action. Matched on the
+#: RAW line before tags are stripped, so an `<a href>` cannot survive.
 _HEADLINE_DROP = re.compile(r"<a\s|https?://|^\s*pending operator action", re.IGNORECASE)
 
 _TAG = re.compile(r"<[^>]+>")
 
-#: A trading day used ONLY to ask `crucible.keys.morning_report_key` what it
-#: names the delivered file, so the basename below is derived from the key
-#: builder rather than restated as a literal here (`tests/test_no_inline_store
-#: _keys.py`, and the repo rule that a key shape has exactly one owner). Any
-#: trading day answers the question; 2026-01-02 is a Friday session.
+#: A trading day used ONLY to ask `crucible.keys.morning_report_key` what it names the delivered
+#: file, so the basename is not restated here.
 _BASENAME_PROBE_DAY = "2026-01-02"
 
 #: What `report.morning` calls the delivered message, derived not restated.
 _MESSAGE_BASENAME = morning_report_key(_BASENAME_PROBE_DAY, _BASENAME_PROBE_DAY).rsplit("/", 1)[-1]
 
-#: How many sessions BEFORE the page's trading day `_read_headline` looks back
-#: for the latest delivered headline (alpha-engine-config-I13017). The page is
-#: rendered by the weekly arc's `console` stage on Saturday morning UTC, and
-#: `report.morning` delivers the Friday session's report about twenty minutes
-#: LATER (measured: `console@2026-10-30` written 2026-10-31T11:58:37Z, the
-#: Friday report filed 12:18:58Z), so the page's own trading day has, by
-#: construction, nothing delivered yet. Five sessions is one trading week:
-#: further back than that a headline is no longer "the latest report" in any
-#: sense a reader would accept, and the fault says so instead.
+#: How many earlier sessions `_read_headline` looks back for the latest delivered headline. The page
+#: is rendered before that morning's report is delivered, so its own trading day has none yet. One
+#: trading week; further back is no longer "the latest report".
 HEADLINE_LOOKBACK_SESSIONS = 5
 
-#: Refused outright rather than dropped line-by-line: any character sequence
-#: that still looks like a URL after the drop filter and tag strip has run.
-#: Belt and braces on the one field of this page that carries producer prose.
+#: Refused outright: anything that still looks like a URL after the drop filter and tag strip.
 _URL = re.compile(r"https?://|www\.", re.IGNORECASE)
 
 
@@ -248,43 +167,32 @@ def _is_list(value: object) -> TypeGuard[list[object]]:
 
 @dataclass
 class PublicPage:
-    """Everything the public page shows, as data.
-
-    Every field is a projection built by name. No source document is carried
-    through, and `faults` is a first-class published field for the same reason
-    :class:`crucible.console.render.ConsolePage` publishes `unreadable`: a
-    section that could not be read must say so on the surface itself, with the
-    key named, rather than vanishing.
+    """Everything the public page shows, as data. Every field is a projection built by name, and
+    `faults` is published so an unreadable section says so on the page.
     """
 
     trading_day: str
     generated_utc: str
-    #: The morning report's headline, filtered to the lines that carry no
-    #: link and no operator instruction. Empty when it could not be read;
-    #: ``headline_fault`` then says why.
+    #: The filtered morning headline. Empty when it could not be read; ``headline_fault`` says why.
     headline: list[str] = field(default_factory=list)
     headline_fault: str | None = None
-    #: The trading day the rendered headline reports on. Equal to
-    #: ``trading_day`` when that day's report was already delivered; an
-    #: EARLIER session when it was not (see :data:`HEADLINE_LOOKBACK_SESSIONS`),
-    #: and the page says so in words. ``None`` when there is no headline.
+    #: The trading day the headline reports on. May be EARLIER than ``trading_day``
+    #: (:data:`HEADLINE_LOOKBACK_SESSIONS`), and the page then says so. ``None`` when there is no
+    #: headline.
     headline_trading_day: str | None = None
-    #: One row per plan §6 phase, from `gates/ladder.json`: number, title,
-    #: state, clauses met of total. No `detail`, no `tracker_url`.
+    #: One row per plan §6 phase: number, title, state, clauses met of total.
     phases: list[_Row] = field(default_factory=list)
     phase_ladder_fault: str | None = None
-    #: One row per slot in `crucible.slots.SLOTS` order: the serving arm, the
-    #: cycle's verdict, and how many arms were active and scored.
+    #: One row per slot in `crucible.slots.SLOTS` order: the serving arm, the cycle's verdict, and
+    #: how many arms were active and scored.
     slots: list[_Row] = field(default_factory=list)
     #: The `standing` rows of `board/current.json`: title, state, last read.
     slo: list[_Row] = field(default_factory=list)
     slo_fault: str | None = None
-    #: One row per graded attribution layer: its name and its STATUS. Never
-    #: its value.
+    #: One row per graded attribution layer: its name and its STATUS, never its value.
     integrity: list[_Row] = field(default_factory=list)
     integrity_fault: str | None = None
-    #: `{"key": ..., "fault": ...}` for every artifact this page tried to read
-    #: and could not, deduplicated by key.
+    #: `{"key": ..., "fault": ...}` for every artifact that could not be read, once per key.
     faults: list[dict[str, str]] = field(default_factory=list)
 
     def to_json(self) -> bytes:
@@ -292,14 +200,8 @@ class PublicPage:
 
 
 def _record(faults: list[dict[str, str]], key: str, fault: str) -> str:
-    """Record ``fault`` against ``key`` once, and hand it back for a section field.
-
-    The returned sentence always NAMES the key, even when the fault it was
-    handed does not: `DocumentRead.require` reports "required field 'rows' is
-    str, not list", which is true and actionable only if you already know
-    which artifact it is about — and a section field is rendered on its own,
-    away from the faults table. Naming it here rather than at each call site
-    means one answer instead of four.
+    """Record ``fault`` against ``key`` once, and return it for a section field. The sentence always
+    NAMES the key, because a section field is rendered away from the faults table.
     """
     named = fault if key in fault else f"{key}: {fault}"
     if not any(entry["key"] == key for entry in faults):
@@ -310,18 +212,8 @@ def _record(faults: list[dict[str, str]], key: str, fault: str) -> str:
 def _read_text(store: Store, key: str) -> tuple[str | None, str | None]:
     """``(text, None)`` or ``(None, why)`` for one store key holding plain text.
 
-    The key arrives from a LISTING, so it is a parameter here rather than a
-    subscript at the call site: `crucible.keys` owns every key SHAPE, and a
-    shape it already owns must not be re-spelled at the point of the read
-    (`tests/test_no_inline_store_keys.py`).
-
-    The broad `except` is deliberate and is not a swallow — the same argument
-    `crucible.documents.read_document` makes for the JSON path, which this
-    cannot reuse because the delivered headline is text, not a document. The
-    failure mode caught is "this artifact cannot be read"; the primary
-    deliverable (every other section of the page) survives; and the recording
-    surface is the returned sentence, which the caller publishes as
-    ``headline_fault`` AND as a row in ``faults``.
+    The broad `except` is not a swallow: the returned sentence is published as ``headline_fault``
+    and in ``faults``. `crucible.documents.read_document` does the same for JSON.
     """
     try:
         return store.get_bytes(key).decode("utf-8"), None
@@ -341,34 +233,17 @@ def _sessions_back_from(trading_day: str, count: int) -> list[str]:
 
 
 def _read_headline(store: Store, trading_day: str) -> tuple[list[str], str | None, str | None]:
-    """The latest delivered morning headline, filtered, or why there is none.
+    """The latest delivered morning headline, filtered, or why there is none: ``(lines, fault,
+    reported_trading_day)``.
 
-    Returns ``(lines, fault, reported_trading_day)``.
+    The delivered message is written for the operator and carries private links and instructions.
+    Whole LINES are dropped before tags are stripped (:data:`_HEADLINE_DROP`); if anything that
+    looks like a URL survives, the headline is refused and the fault says so.
 
-    The delivered artifact is Telegram HTML written for Brian: it carries a
-    permalink to the PRIVATE tracker comment, a link to the rolling issue, and
-    (when there is one) a pending operator action. Those are tier-2 and tier-5
-    under `repository-tiering-policy.md` and none of them has a public job.
-
-    So the filter is a drop list on whole LINES, applied before tags are
-    stripped (:data:`_HEADLINE_DROP`), followed by a refusal: if anything that
-    still looks like a URL survives, the headline is not rendered at all and
-    the fault says so. A partial render of a document whose shape changed
-    under us is how a link ends up on a public page; refusing is the honest
-    outcome and it is visible, because ``headline_fault`` is published.
-
-    The day's calendar-dated file is found by listing the job's own manifest
-    prefix rather than by guessing today's calendar date: the report is
-    delivered on a CALENDAR morning against a TRADING day (§4.12), and on a
-    Monday those differ by three days.
-
-    When the page's own trading day has nothing delivered yet, the latest
-    EARLIER session's delivery is used and its trading day is returned, so the
-    page states which report it is showing (alpha-engine-config-I13017: the
-    weekly render runs before that morning's delivery, every week). A listing
-    that FAILS on any prefix stops the walk and is the fault: an unreadable
-    prefix is not an empty one, and walking past it would show an older
-    report as if the newer one did not exist.
+    The file is found by listing the job's prefix, because a report is delivered on a CALENDAR
+    morning against a TRADING day. When the page's own day has none, the latest EARLIER session's
+    is used and its day returned. A listing that FAILS stops the walk: showing an older report
+    would hide that the newer one could not be read.
     """
     sessions = _sessions_back_from(trading_day, HEADLINE_LOOKBACK_SESSIONS)
     candidates: list[str] = []
@@ -380,11 +255,8 @@ def _read_headline(store: Store, trading_day: str) -> tuple[list[str], str | Non
                 k for k in store.list_keys(prefix) if k.rsplit("/", 1)[-1] == _MESSAGE_BASENAME
             )
         except Exception as exc:  # noqa: BLE001 - reported, never swallowed; see below
-            # Not a swallow: the failure mode is "we could not LIST the morning
-            # job's prefix", the primary deliverable (the rest of the page)
-            # survives because a headline is one section, and the recording
-            # surface is `headline_fault` plus the published `faults` list, both
-            # of which name the prefix and the cause.
+            # Not a swallow: `headline_fault` and the published `faults` name the prefix and the
+            # cause.
             return [], f"{prefix} could not be listed: {type(exc).__name__}: {exc}", None
         if candidates:
             reported = session
@@ -428,11 +300,8 @@ def _read_headline(store: Store, trading_day: str) -> tuple[list[str], str | Non
 
 
 def _phase_rows(ladder: dict[str, object]) -> list[_Row]:
-    """The ladder's phases, projected by name.
-
-    `number`, `title`, `state` and the two clause counts. `detail` and
-    `tracker_url` are deliberately absent — the first is operator prose that
-    quotes gate readings, the second points at a private repository.
+    """The ladder's phases, projected by name. `detail` and `tracker_url` are deliberately
+    absent.
     """
     rows: list[_Row] = []
     for phase in cast("list[object]", ladder.get("phases", [])):
@@ -452,13 +321,8 @@ def _phase_rows(ladder: dict[str, object]) -> list[_Row]:
 
 
 def _verdict_label(status: object) -> str:
-    """:data:`VERDICT_LEGEND`'s sentence for ``status``, refusing an unknown one.
-
-    The same posture :func:`crucible.console.render._state_class` takes: a
-    verdict with no declared public meaning is refused rather than rendered
-    blank, because a blank cell beside a slot name reads as "nothing
-    happened" and the truth would be "something happened that this page has
-    never been taught to describe".
+    """:data:`VERDICT_LEGEND`'s sentence for ``status``, refusing an unknown one: a blank cell would
+    read as "nothing happened".
     """
     if status not in VERDICT_LEGEND:
         raise KeyError(
@@ -471,11 +335,8 @@ def _verdict_label(status: object) -> str:
 def _slot_rows(store: Store, trading_day: str, faults: list[dict[str, str]]) -> list[_Row]:
     """One row per slot: who serves it, and what this cycle decided.
 
-    Two artifacts per slot, each read independently, because they fail
-    independently: a slot can hold a valid champion pointer and have produced
-    no cycle today (the ordinary state between cadences), and it can produce a
-    cycle whose pointer has never been written (bootstrap). Collapsing them
-    would render one absence as the other.
+    The pointer and the cycle are read independently, because each can be absent without the
+    other.
     """
     rows: list[_Row] = []
     for slot in SLOTS:
@@ -498,9 +359,7 @@ def _slot_rows(store: Store, trading_day: str, faults: list[dict[str, str]]) -> 
         if pointer.problem is not None:
             row["fault"] = _record(faults, pointer_key, f"{pointer_key}: {pointer.problem}")
         elif pointer.document is not None:
-            # Projected field by field. The pointer also carries provenance
-            # (`decided_at`, `release_sha`, the producing `run_id`) that is
-            # infrastructure, not a public claim.
+            # Projected field by field: the pointer also carries infrastructure provenance.
             row["serving_arm"] = pointer.document.get("arm_id")
             row["serving_as_of"] = pointer.document.get("as_of")
         cycle = read_store_document(store, cycle_key)
@@ -531,13 +390,8 @@ def _slot_rows(store: Store, trading_day: str, faults: list[dict[str, str]]) -> 
 
 
 def _slo_rows(store: Store, faults: list[dict[str, str]]) -> tuple[list[_Row], str | None]:
-    """The board's `standing` rows, projected to title, state and last read.
-
-    `detail` and `means_when_red` are board free text: the first quotes the
-    reading (a count of operator actions, a date), the second is a sentence
-    about what an operator should do. Neither has a public job, and the row's
-    own `artifact` — a bucket-relative store key — is what `console-policy`'s
-    row contract asks the evidence column to carry.
+    """The board's `standing` rows, projected to title, state, last read and artifact key. `detail`
+    and `means_when_red` are operator free text and are left out.
     """
     read = read_store_document(store, BOARD_CURRENT_KEY)
     if read.absent:
@@ -562,9 +416,7 @@ def _slo_rows(store: Store, faults: list[dict[str, str]]) -> tuple[list[_Row], s
         if _is_object(row) and row.get("source") == STANDING_SOURCE
     ]
     if not rows:
-        # Honestly empty, and said so: a board with no standing rows is a
-        # board published before the 2026-09-13 ruling landed, not a system
-        # with no standing obligations.
+        # Honestly empty, and said so: this is a board older than the standing rows.
         return [], _record(
             faults,
             BOARD_CURRENT_KEY,
@@ -577,13 +429,8 @@ def _slo_rows(store: Store, faults: list[dict[str, str]]) -> tuple[list[_Row], s
 def _integrity_rows(
     store: Store, trading_day: str, faults: list[dict[str, str]]
 ) -> tuple[list[_Row], str | None]:
-    """Each graded layer's NAME and STATUS from the attribution artifact.
-
-    Never its `value` and never its `unit`. The distinction is the whole
-    audience split (`architecture.d/069` §1): that a layer was graded, and
-    whether the grade breached, is a statement about the INSTRUMENT and is the
-    claim this surface exists to make. The magnitude is the experiment's
-    result, which `alpha-engine-config-I10215` ruled off the public surface.
+    """Each graded layer's NAME and STATUS from the attribution artifact, never its `value` or
+    `unit`. The status is about the instrument; the magnitude is the experiment's result.
     """
     key = attribution_key(trading_day)
     read = read_store_document(store, key)
@@ -605,15 +452,7 @@ def _integrity_rows(
 
 
 def build_public_page(store: Store, *, now: dt.datetime | None = None) -> PublicPage:
-    """Assemble the public page from the store. Reads artifacts; computes no state.
-
-    Deliberately shares :func:`crucible.console.render._read_ladder` with the
-    operator console rather than re-reading `gates/ladder.json` its own way.
-    Two surfaces with two staleness rules for one artifact is the drift this
-    repository has already paid for on the ladder itself
-    (`alpha-engine-config-I10575`), and a PUBLIC surface rendering a stale
-    ladder the operator console refuses would be the worse half of that pair.
-    """
+    """Assemble the public page from the store. Reads artifacts; computes no state."""
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     trading_day = resolve_trading_day(moment)
     day = trading_day.isoformat()
@@ -673,10 +512,8 @@ pre.headline { font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap;
 """
 )
 
-#: The page's own statement of what it is and what it deliberately does not
-#: show. Rendered, not a comment: a reader who cannot tell that alpha is
-#: absent ON PURPOSE reads its absence as the system having none
-#: (`alpha-engine-config-I10215`, `architecture.d/069` §1).
+#: The page's own statement of what it is and what it leaves out. Rendered, so a reader knows that
+#: alpha is absent ON PURPOSE.
 _PREAMBLE = (
     "Crucible is an experiment harness. It runs concurrent experiments across four "
     "slots — universe, research, model and strategy — and grades each one against its "
@@ -701,13 +538,7 @@ def _fault_note(fault: str | None) -> str:
 
 
 def render_public_html(page: PublicPage) -> str:
-    """One page, no JavaScript, no polling, no third-party request.
-
-    Everything is inline: a public page that fetched a font or a script from
-    a CDN would put a third party between this system's claims and whoever is
-    reading them, and would make the surface's availability depend on a vendor
-    nobody chose.
-    """
+    """One page, no JavaScript, no polling, no third-party request."""
     parts = [
         "<title>Crucible — experiment harness</title>",
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -845,12 +676,8 @@ def render_public_html(page: PublicPage) -> str:
 
 
 def write_public_page(store: Store, page: PublicPage) -> tuple[str, ...]:
-    """Write the public HTML and its JSON twin. Returns the keys.
-
-    The JSON is not an extra: `console-policy` §3.8 makes an agent a
-    first-class reader of every view, and a public page whose numbers can only
-    be scraped out of markup is a page the next automated reader re-derives
-    incorrectly.
+    """Write the public HTML and its JSON twin. Returns the keys. The JSON is for automated readers
+    (`console-policy` §3.8).
     """
     store.put_bytes(PUBLIC_KEY, render_public_html(page).encode("utf-8"))
     store.put_bytes(PUBLIC_JSON_KEY, page.to_json())

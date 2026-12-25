@@ -1,25 +1,8 @@
-"""The phase gate reads the integration tier's most recent result
-(`alpha-engine-config-I10460`, from `-I10419`).
+"""The phase gate reads the integration tier's most recent result.
 
-The tier (`tests/integration`, run nightly against the real store and the real
-ArcticDB, filed as the registered `test.integration` job by
-`alpha-engine-config-I10459`) was the one reading no gate could see. It could
-have failed every night for a month without a phase gate being a shade
-different, which is the detection blindness the clause closes.
-
-Four readings are asserted here and they are deliberately four, not two:
-a fresh `ok` is MET; a fresh non-`ok` is UNMET; a reading older than the gate's
-own window is UNMET however green it was; and NO reading at all is UNMET —
-never UNMEASURABLE, because a prefix we listed successfully and found empty is
-an answer about the system. Only a failed READING (a listing we could not take,
-manifests we could not parse) is UNMEASURABLE.
-
-**`alpha-engine-config-I10706`.** The tier writes through
-`CRUCIBLE_INTEGRATION_STORE_URI`, the production root plus
-`crucible.keys.INTEGRATION_STORE_SUBPREFIX` — never the bare production
-prefix. `_seed` below writes where the real writer writes; a dedicated
-mutation test below shows a manifest at the OLD bare-prefix location does
-not satisfy this clause.
+A fresh `ok` is MET. A failed, stale or missing result is UNMET, since an empty listing is an
+answer. Only a listing or manifest that cannot be read is UNMEASURABLE. The tier writes under
+`crucible.keys.INTEGRATION_STORE_SUBPREFIX`, never the bare production prefix.
 """
 
 from __future__ import annotations
@@ -80,9 +63,9 @@ def _seed(store: LocalStore, day: dt.date, *, status: str = "ok", reason: str = 
 def _seed_bare_production_prefix(
     store: LocalStore, day: dt.date, *, status: str = "ok", reason: str = ""
 ) -> str:
-    """Write a manifest at the OLD, WRONG location — the bare production
-    `runs/test.integration/...` prefix the tier never writes to. Used only to
-    prove this location no longer satisfies the clause."""
+    """Write a manifest at the bare production prefix, which the tier never uses and the clause
+    ignores.
+    """
     key = manifest_key(INTEGRATION_JOB, day.isoformat())
     store.put_bytes(key, _manifest(day, status=status, reason=reason))
     return key
@@ -123,9 +106,9 @@ class TestAFreshOkReadingIsTheOnlyThingThatPasses:
 
 
 class TestSeveralReadingsOnOneDay:
-    """`alpha-engine-config-I11033`: `test.integration` files one manifest
-    per invocation, so a trading day can hold several. The latest `finished`
-    that day is the reading — not whichever key happens to list last."""
+    """With several manifests on one day, the latest `finished` is the reading, not the last key
+    listed.
+    """
 
     def _seed_run(
         self, store: LocalStore, day: dt.date, *, discriminator, finished, status="ok"
@@ -154,9 +137,9 @@ class TestSeveralReadingsOnOneDay:
     def test_a_legacy_bare_key_does_not_outrank_a_later_discriminated_run(
         self, tmp_path: object
     ) -> None:
-        """`{day}/run.json` lists AFTER `{day}/2026-...-{run_id}/run.json`
-        ('r' > '2'), so "the last key listed" would grade the older bare run
-        on the day the new key shape lands."""
+        """`{day}/run.json` sorts after `{day}/2026-...-{run_id}/run.json` ('r' > '2') though it is
+        older.
+        """
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         day = _window()[-1]
         self._seed_run(store, day, discriminator=None, finished="2026-08-28T06:00:00Z")
@@ -174,9 +157,7 @@ class TestSeveralReadingsOnOneDay:
 
 class TestStalenessIsThisGatesOwnWindow:
     def test_a_green_reading_older_than_the_window_is_unmet(self, tmp_path: object) -> None:
-        """The staleness rule, and the whole reason `-I10419` asked for the
-        clause: "the phase gate reads the most recent integration result and
-        refuses a stale one"."""
+        """An old pass says nothing about the system now."""
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         stale_day = _window()[0] - dt.timedelta(weeks=1)
         _seed(store, stale_day)
@@ -226,10 +207,7 @@ class TestAbsenceIsUnmetAndUnreadabilityIsUnmeasurable:
 
 
 class TestTheDedicatedSubprefixIsTheOnlyLocationThatCounts:
-    """`alpha-engine-config-I10706`. The tier writes under
-    `INTEGRATION_STORE_SUBPREFIX` of the production store; a manifest at the
-    old bare production prefix was never written by the real tier and must
-    not satisfy this clause — the mutation this fix exists to catch."""
+    """A manifest at the bare production prefix was not written by the tier and must not count."""
 
     def test_a_manifest_at_the_old_bare_prefix_does_not_satisfy_the_clause(
         self, tmp_path: object
@@ -244,8 +222,7 @@ class TestTheDedicatedSubprefixIsTheOnlyLocationThatCounts:
     def test_the_dedicated_prefix_reading_ignores_a_bare_prefix_decoy(
         self, tmp_path: object
     ) -> None:
-        """A manifest at BOTH locations reads MET off the dedicated one only —
-        the bare-prefix decoy is not evidence and is not consulted."""
+        """With manifests at both locations, only the dedicated one is read."""
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         _seed_bare_production_prefix(store, _window()[-1], status="failed", reason="decoy")
         key = _seed(store, _window()[-1])
@@ -256,15 +233,9 @@ class TestTheDedicatedSubprefixIsTheOnlyLocationThatCounts:
 
 
 def test_the_dedicated_subprefix_constant_matches_the_workflows_variable_shape() -> None:
-    """`alpha-engine-config-I10706`. `CRUCIBLE_INTEGRATION_STORE_URI`
-    (`.github/workflows/integration-nightly.yml`) is the production store's
-    root plus this sub-prefix — `tests/integration/conftest.py::
-    integration_store_uri` independently refuses any URI whose path does not
-    carry an `integration` segment, since this repo forbids naming the
-    production prefix literally to compare against. Both guards describe the
-    SAME shape; this asserts `crucible.keys.INTEGRATION_STORE_SUBPREFIX` is
-    that shape, so a future change to the separator has one place to change
-    rather than two independently-derived checks silently drifting apart."""
+    """`integration_store_uri` in `tests/integration/conftest.py` requires an `integration` path
+    segment; the constant must have that shape too, or the two guards drift apart.
+    """
     production_root = "s3://EXAMPLE-BUCKET/crucible"
     dedicated_uri = f"{production_root}/{INTEGRATION_STORE_SUBPREFIX}".rstrip("/")
     assert dedicated_uri.endswith(f"/{INTEGRATION_STORE_SUBPREFIX.rstrip('/')}")
@@ -277,9 +248,7 @@ def test_the_dedicated_subprefix_constant_matches_the_workflows_variable_shape()
 
 @pytest.mark.parametrize("status", ["ok", "failed"])
 def test_the_clause_never_raises_into_the_ladder(tmp_path: object, status: str) -> None:
-    """Every clause is wrapped by `_contain_clause_exceptions`; asserted here
-    against a store whose reads raise, because a clause that raised would take
-    every other phase row down with it (`alpha-engine-config-I10328`)."""
+    """A clause that raised would take every other phase row down with it."""
 
     class _Exploding(LocalStore):
         def get_bytes(self, key: str) -> bytes:

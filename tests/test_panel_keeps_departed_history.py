@@ -1,21 +1,8 @@
 """A name that leaves the universe keeps its price history in the panel.
 
-`alpha-engine-config-I12287`: the 2026-10-09 v2 panel carried no row at all
-for three names that had left the declared universe that day — not just no
-row after they stopped trading, but none of their history either. Two
-things dropped it, and each is pinned here:
-
-* `run_daily` only ever asked the source for TODAY's declared universe, so a
-  name absent from it was never requested;
-* the production source only ever read the LIVE price library, and a name
-  the data layer prunes on delisting has its whole history MOVED to a
-  retention library, so even a request for it would have found nothing.
-
-What these tests assert is the survivorship property itself: a name that
-delists mid-window has a close on every session up to its last trading day
-and on none after, it never enters the coverage denominator or the feature
-cross-section, and a departed name with no stored history anywhere is named
-in the coverage record rather than silently missing.
+Otherwise the panel has survivorship bias. A delisted name has a close up to its last trading day
+and none after, never enters the coverage denominator or the features, and is named in the
+coverage record if no history exists.
 """
 
 from __future__ import annotations
@@ -91,9 +78,9 @@ def _compile(store, source, *, cycle_date, expected):
 
 
 class TestADelistedNameKeepsItsHistory:
-    """The shape the data layer produces on a delisting: the name left the
-    universe, and its stored history moved out of the live library into the
-    retention store (`FramePriceSource(retained=...)`)."""
+    """The name left the universe and its history moved to the retention store
+    (`FramePriceSource(retained=...)`).
+    """
 
     def test_it_has_a_close_on_every_session_before_it_delisted_and_none_after(
         self, store, frames, benchmark_frames, cycle_date
@@ -134,9 +121,8 @@ class TestADelistedNameKeepsItsHistory:
         assert metric["value"] == 1.0
         assert "GONE" in metric["status_reason"]
 
-        # The feature layer is the tradeable cross-section M scores and U
-        # selects from: a departed name's history must not change one byte of
-        # it. Compiled again without the departed name, the features match.
+        # Models score the feature layer, so a departed name's history must not change a byte of it.
+        # Compiled again without that name, the features match.
         bare_store = LocalStore(tmp_path / "bare")
         _compile(
             bare_store,
@@ -164,10 +150,7 @@ class TestADelistedNameKeepsItsHistory:
 
 
 class TestANameThatLeftTheDeclaredUniverseKeepsItsHistory:
-    """The window between leaving the universe and being pruned: the name is
-    no longer in today's declared universe, but its history still sits in
-    the LIVE library. The 2026-10-09 compile was exactly this case for all
-    three names it dropped."""
+    """The name is no longer declared, but its history is still in the live library."""
 
     def test_a_name_declared_earlier_in_the_window_is_carried_up_to_its_last_day(
         self, store, frames, benchmark_frames, cycle_date
@@ -188,10 +171,7 @@ class TestANameThatLeftTheDeclaredUniverseKeepsItsHistory:
     def test_a_declared_name_with_no_stored_history_anywhere_is_named_not_dropped(
         self, store, frames, benchmark_frames, cycle_date
     ) -> None:
-        """Issue item 4's case: history that was never written. The compile
-        cannot invent it, and must not lose the fact that it is missing — the
-        S grade reads this list to tell a name with genuinely no data from a
-        panel that dropped one."""
+        """The S grade reads this list to tell a name with no data from one the panel dropped."""
         days = _sessions(frames)
         _declare(store, days[-20], [*sorted(frames), "NEVERWRITTEN"])
 
@@ -213,8 +193,7 @@ class TestANameThatLeftTheDeclaredUniverseKeepsItsHistory:
     def test_a_declared_universe_recorded_after_the_day_is_not_read(
         self, store, frames, benchmark_frames, cycle_date
     ) -> None:
-        """A record for a LATER session is not membership this panel could
-        have known — reading it would make a recompile depend on when it ran."""
+        """Reading a later session's universe would make a recompile depend on when it ran."""
         _declare(store, cycle_date + dt.timedelta(days=3), [*sorted(frames), "LATER"])
 
         _compile(
@@ -254,9 +233,7 @@ class _Lib:
 
 
 class TestArcticPriceSourceReadsTheRetentionLibrary:
-    """`ArcticPriceSource` resolves a departed name from the live library
-    first and the retention library second — the production half of the
-    drop, faked only at the library boundary."""
+    """`ArcticPriceSource` looks in the live library first, then in the retention library."""
 
     @pytest.fixture
     def libs(self, frames, cycle_date, monkeypatch):
@@ -316,8 +293,7 @@ class TestArcticPriceSourceReadsTheRetentionLibrary:
     def test_a_departed_name_whose_window_read_comes_back_empty_is_an_outage(
         self, libs, cycle_date, monkeypatch
     ) -> None:
-        """Stored history overlapping the window that the read still dropped
-        is a partial outage, exactly as it is for a universe name."""
+        """Stored history that the read dropped is a partial outage, as for any universe name."""
         monkeypatch.setattr("nousergon_lib.arcticdb._load_arctic_frames", lambda *a, **k: {})
         source = ArcticPriceSource("test-bucket")
         with pytest.raises(MissingSourceError, match="GONE"):

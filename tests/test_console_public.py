@@ -1,14 +1,7 @@
-"""The PUBLIC surface: what it shows, and — mostly — what it refuses to show.
+"""The public console page, and mostly what it refuses to show.
 
-Normative sources: `alpha-engine-config-I10223`, `alpha-engine-config-I10215`
-(no alpha on a public surface), `repository-tiering-policy.md`.
-
-The interesting assertions here are all refusals. A test that shows the page
-rendering a champion pointer has shown nothing about the property this module
-exists for; the property is that a store FULL of return figures,
-infrastructure identifiers and private links produces a page carrying none of
-them, and that is what :class:`TestNothingLeaks` asserts against artifacts
-deliberately stuffed with all three.
+:class:`TestNothingLeaks` renders a store full of return figures, infrastructure identifiers and
+private links, and asserts that none of them reach the page.
 """
 
 from __future__ import annotations
@@ -46,9 +39,8 @@ FRIDAY = dt.date(2026, 8, 28)
 DAY = FRIDAY.isoformat()
 SATURDAY_NIGHT = dt.datetime(2026, 8, 29, 23, 30, tzinfo=dt.UTC)
 
-#: Every figure planted in the fixture store below. None of these strings may
-#: appear in either published output. Distinctive on purpose: `0.0731` is not
-#: a number that turns up by accident in a date, a count or a schema version.
+#: Figures planted in the fixture store. They are distinctive, so none can appear in the output by
+#: accident.
 PLANTED_FIGURES = (
     "0.0731",
     "1.9982",
@@ -60,10 +52,7 @@ PLANTED_FIGURES = (
 )
 
 
-#: The phase this fixture's ladder row describes, read off `crucible.gate.PHASES`
-#: rather than spelled as a number and a tracker id. A renumbered phase must not
-#: leave this fixture asserting against an issue that no longer names it
-#: (`tests/test_no_stale_tracker_literals.py`, alpha-engine-config-I9839).
+#: Read from `crucible.gate.PHASES`, so a renumbered phase cannot leave a stale tracker id here.
 _PHASE = PHASES[2]
 
 
@@ -235,9 +224,7 @@ class TestNothingLeaks:
         assert figure not in page.to_json().decode()
 
     def test_no_forbidden_field_name_is_a_key_in_the_published_json(self, store) -> None:
-        # Structural, not textual: a future edit that reaches for `row["value"]`
-        # puts the KEY `value` somewhere in this document, and that is what
-        # fails here — before anyone has to notice the number it carried.
+        # Checks for the key `value`, so an edit that publishes it fails whatever number it holds.
         document = json.loads(_page(store).to_json())
 
         def keys(node) -> set[str]:
@@ -250,19 +237,15 @@ class TestNothingLeaks:
         assert keys(document) & FORBIDDEN_SOURCE_FIELDS == set()
 
     def test_the_page_carries_no_link_at_all(self, store) -> None:
-        # Not "no private link": no link. The page is self-contained, so there
-        # is no allowlist to get wrong and no third party between this
-        # system's claims and its reader.
+        # No link at all, so there is no allowlist to get wrong.
         assert "<a " not in render_public_html(_page(store))
         assert "http" not in render_public_html(_page(store))
 
     def test_a_headline_whose_link_filter_fails_is_withheld_not_trimmed(
         self, store, tmp_path
     ) -> None:
-        # The drop filter matches `<a ` and `https?://`; a scheme-less link
-        # (`www.…`, which Telegram autolinks) passes it and is caught by the
-        # refusal instead. That is the backstop firing, and it is visible on
-        # the page rather than silently trimmed.
+        # The drop filter matches `<a ` and `https?://`. A link with no scheme passes it and must be
+        # caught by the refusal, visibly on the page.
         store.put_bytes(
             morning_report_key(DAY, "2026-08-29"),
             b"CRUCIBLE V2 2026-08-28 see www.nousergon.ai/board",
@@ -390,15 +373,13 @@ class TestAbsenceIsRendered:
 
 
 class TestTheHeadlineIsTheLatestDelivered:
-    """alpha-engine-config-I13017. The weekly `console` stage renders on
-    Saturday morning UTC, and `report.morning` delivers the Friday session's
-    report about twenty minutes LATER (`console@2026-10-30` written
-    2026-10-31T11:58:37Z, the report filed 12:18:58Z). Reading only the page's
-    own trading day therefore found nothing every week and published "has
-    delivered nothing" about a job that had delivered every morning."""
+    """The page shows the latest delivered report, not only its own trading day's.
 
-    #: Thursday 2026-08-27, delivered Friday morning — the report that exists
-    #: when the Saturday render runs.
+    The weekly render runs shortly before Friday's report is delivered, so reading only that day
+    would publish "has delivered nothing" every week.
+    """
+
+    #: Delivered Friday morning: the newest report when the Saturday render runs.
     THURSDAY = "2026-08-27"
 
     def _store_with_only_the_previous_delivery(self, tmp_path) -> LocalStore:
@@ -464,9 +445,7 @@ class TestTheHeadlineIsTheLatestDelivered:
 
 class TestVerdictVocabularyIsClosed:
     def test_every_contract_status_has_a_public_wording_and_a_colour(self) -> None:
-        # Read off the LIBRARY's own schema rather than restated here: a sixth
-        # status added there must fail this test, which is the whole point of
-        # asking the contract instead of a local tuple.
+        # Read from the library's schema, so a status added there fails this test.
         from crucible.arena_io import load_arena_cycle_schema
 
         statuses = set(
@@ -482,15 +461,12 @@ class TestVerdictVocabularyIsClosed:
 
 
 class TestReadFailuresAreReportedNotSwallowed:
-    """The store itself failing, not the documents being wrong.
-
-    Every branch here is a deliberate broad `except` in `crucible.console
-    .public`, and a swallow nobody has made fire is a swallow nobody knows
-    reports anything.
+    """The store itself fails here, and each broad `except` in `crucible.console.public` must report
+    it.
     """
 
     class _Exploding(LocalStore):
-        """A store whose LISTING raises — the shape of an access failure."""
+        """A store whose listing raises, like an access failure."""
 
         def list_keys(self, prefix: str = ""):
             raise PermissionError(f"AccessDenied listing {prefix}")

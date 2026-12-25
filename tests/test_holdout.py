@@ -1,18 +1,7 @@
-"""The sealed holdout: the seal, the reader that withholds it, the ruled unseal.
+"""The sealed holdout: the seal, the reader that withholds it, and the unseal that needs a ruling.
 
-`alpha-engine-config-I10502`, phase-3 deliverable `sealed_holdout`.
-
-**Every test here was seen failing before the code that makes it pass**
-(AGENTS.md "Test discipline"), and the balance of the module is deliberate:
-plan §11 risk 1 is "v2 passes its gates because its tests were written to
-pass", and the holdout is the principal defence against it, so the REFUSALS
-are the subject — an unseal with no ruling, a malformed ruling, a payload
-edited after sealing, a document that is not sealed at all. A suite that only
-showed a valid holdout being read would have demonstrated nothing about what
-the mechanism constrains.
-
-Fixed date literals throughout, never `today` arithmetic. Every store is a
-`LocalStore` under `tmp_path`: nothing here touches the live v2 store.
+Mostly refusals: an unseal with no ruling or a malformed one, a payload edited after sealing, and
+a document that was never sealed. Reading a valid holdout would prove little.
 """
 
 from __future__ import annotations
@@ -20,6 +9,7 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -50,14 +40,10 @@ from crucible.keys import holdout_unseal_key, holdout_unseal_prefix, strategy_ho
 from crucible.store import LocalStore
 from tests.support.manifests import only_manifest
 
-#: A closed weekday two sessions before `FRIDAY`'s week — a fixed literal, so
-#: what this suite tests does not move with the clock.
+#: A fixed trading day, so the tests do not move with the clock.
 FRIDAY = dt.date(2026, 8, 28)
 NOW = dt.datetime(2026, 8, 28, 21, 5, tzinfo=dt.UTC)
-#: This suite's own tracker, as a plain `int` assembled into the reference at
-#: use — `tests/test_no_stale_tracker_literals.py` (alpha-engine-config-I9839)
-#: refuses a hardcoded `I<N>` string anywhere in the package, and the same
-#: shape is what `crucible.cli._EPIC_ISSUE` already uses.
+#: An `int`, because `tests/test_no_stale_tracker_literals.py` refuses a hardcoded `I<N>` string.
 _RULING_ISSUE = 10502
 RULING = f"alpha-engine-config-I{_RULING_ISSUE}"
 
@@ -79,9 +65,9 @@ def _sealed(**overrides) -> dict:
 
 
 def _candidate(tmp_path: Path) -> Path:
-    """A plaintext candidate payload OUTSIDE the store root — a file written
-    into the store root would be listed as a store key and every
-    "wrote nothing" assertion below would read it as a write."""
+    """A plaintext payload outside the store root, where it would be listed as a key and read as a
+    write.
+    """
     path = tmp_path / "authoring" / "candidate.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(PAYLOAD), encoding="utf-8")
@@ -126,9 +112,9 @@ class TestTheSealRoundTrips:
             assert session not in rendered
 
     def test_formatting_is_not_part_of_the_holdouts_identity(self, store: LocalStore) -> None:
-        """The digest is over CANONICAL JSON, so a re-indent of the published
-        file is not a re-seal — otherwise every reformat would read as
-        tampering and the real signal would be trained away."""
+        """The digest is over canonical JSON, so reformatting the file does not read as
+        tampering.
+        """
         document = _sealed()
         store.put_bytes(
             strategy_holdout_key(),
@@ -154,9 +140,7 @@ class TestTheReaderRefuses:
             read_sealed_holdout(store)
 
     def test_a_plain_unsealed_document_is_refused(self, store: LocalStore) -> None:
-        """A holdout published without a seal is not a holdout that happens to
-        be readable — it is a document at the holdout's key, and reading it as
-        the reservation would grade against data nobody sealed."""
+        """Reading it would grade against data nobody sealed."""
         store.put_bytes(strategy_holdout_key(), json.dumps(PAYLOAD).encode("utf-8"))
 
         with pytest.raises(HoldoutUnsealedError, match=SEALED_HOLDOUT_SCHEMA_VERSION):
@@ -284,9 +268,7 @@ class TestAnUnsealIsRecorded:
         assert records[0].store_key.startswith(holdout_unseal_prefix())
 
     def test_a_malformed_record_is_a_problem_never_a_dropped_row(self, store: LocalStore) -> None:
-        """The prefix exists so an unseal cannot happen unobserved; a reader
-        that skipped what it could not parse would reintroduce exactly the
-        blindness the prefix removes."""
+        """Skipping a record that does not parse would let an unseal go unseen."""
         store.put_bytes(
             holdout_unseal_key(FRIDAY.isoformat(), RULING),
             json.dumps({"schema_version": UNSEAL_RECORD_SCHEMA_VERSION}).encode("utf-8"),
@@ -499,10 +481,7 @@ class TestThePhase3Clause:
             assert session not in clause.detail
 
     def test_a_tampered_holdout_reads_unmet_not_unmeasurable(self, store: LocalStore) -> None:
-        """A document that exists and does not satisfy its own seal is a real
-        reading of a real document — the opposite answer from 'nothing is
-        published', and a clause conflating the two would grade a broken seal
-        as a gap in the data."""
+        """A broken seal is a real reading, not a gap in the data."""
         document = _sealed()
         document["payload"]["reserved_sessions"] = ["2026-07-07"]
         _publish(store, document)
@@ -562,10 +541,7 @@ class TestThePhase3Clause:
 
 class TestTheMechanismHasOnlyOneDoor:
     def test_only_the_holdout_module_names_the_holdout_key(self) -> None:
-        """The deliverable's own words: the grading path reads the holdout
-        "only through the sealed reader". That is only true while nothing else
-        in the package opens a second door, so this walks the tree rather than
-        trusting the convention."""
+        """Walks the tree, so no other module can read the holdout around the sealed reader."""
         package = Path(crucible.__file__).parent
         allowed = set(holdout_key_readers())
         offenders = []
@@ -580,42 +556,47 @@ class TestTheMechanismHasOnlyOneDoor:
                         offenders.append(f"{relative}:{node.lineno}")
         assert offenders == [], offenders
 
-    def test_the_guard_fires_on_a_second_door(self, tmp_path) -> None:
-        """A guard nobody has seen fail is a guard nobody knows works."""
-        source = "from crucible.keys import strategy_holdout_key\nx = strategy_holdout_key()\n"
-        tree = ast.parse(source)
-        hits = [
-            node.lineno
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "strategy_holdout_key"
-        ]
-        assert hits == [2]
+    def test_no_other_module_reaches_the_key_through_an_alias_or_an_attribute(self) -> None:
+        """`keys.strategy_holdout_key()` and `import strategy_holdout_key as k` open the same second
+        door, and the walk above sees only a call by the plain name.
+        """
+        package = Path(crucible.__file__).parent
+        allowed = set(holdout_key_readers())
+        offenders = []
+        for path in sorted(package.rglob("*.py")):
+            relative = str(path.relative_to(package.parent))
+            if relative in allowed:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if (isinstance(node, ast.Attribute) and node.attr == "strategy_holdout_key") or (
+                    isinstance(node, ast.alias)
+                    and node.name == "strategy_holdout_key"
+                    and node.asname is not None
+                ):
+                    offenders.append(f"{relative}:{node.lineno}")
+        assert offenders == [], offenders
 
     def test_the_module_declares_no_parallel_reserved_event_list(self) -> None:
-        """`alpha-engine-config-I10416` §11 row 9 already declares ONE config
-        surface for reserved actions — `Settings.autonomy_reserved_events`. A
-        second list here would be a second thing to widen, in a repository that
-        goes public, out of sight of the operator who audits the first."""
+        """Reserved actions have one config surface, `Settings.autonomy_reserved_events`; a second
+        list could be widened unseen.
+        """
         source = (Path(crucible.__file__).parent / "holdout.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
-        docstrings = {
-            # `clean=False`: the cleaned form strips indentation and would not
-            # compare equal to the raw `ast.Constant` value below, so every
-            # docstring would count as a string literal.
-            ast.get_docstring(node, clean=False)
+        lists = [
+            node.id
             for node in ast.walk(tree)
-            if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef))
-        }
-        literals = [
+            if isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Store)
+            and re.search(r"reserved|events?\b|actions?\b", node.id.lower().replace("_", " "))
+        ]
+        # An API event such as `PutRolePolicy`, under whatever name the list is given.
+        events = [
             node.value
             for node in ast.walk(tree)
             if isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and node.value not in docstrings
+            and re.fullmatch(
+                r"(?:Add|Attach|Create|Delete|Detach|Put|Set|Update)[A-Z]\w+", node.value
+            )
         ]
-        assert not [text for text in literals if text.startswith("PutRolePolicy")]
-        assert "autonomy_reserved_events" not in "".join(
-            text for text in literals if "reserved_events" in text
-        )
+        assert (lists, events) == ([], [])

@@ -1,30 +1,16 @@
-"""Two page conditions, one heartbeat, and nothing else.
+"""Two page conditions, one heartbeat, and nothing else (plan §4.6, §9.3).
 
-Normative source: plan §4.6, §9.3.
+1. **Absence**: a scheduled job's manifest does not exist by its deadline.
+2. **Failure**: a manifest exists with `status: failed`.
 
-    1. **Absence** — a scheduled job's manifest does not exist by its deadline.
-    2. **Failure** — a manifest exists with `status: failed`.
+Everything else is a console row that pages nobody.
 
-That is the exhaustive list. Everything else is a row on a page nobody is
-paged to. The v1 system carried 185 alert rules and 153 alarms and still
-missed three consecutive Saturday failures, because the signal was buried in
-the ones that fire for nothing.
+Deadlines are declared in `components.yaml` and read from there. They follow the trading
+calendar (§4.12), so a holiday raises no page. The number of pages is a metric with a
+ceiling, and exceeding it is a defect here, never a reason to add a suppression (§11.1).
 
-**The deadline table is declarative and lives in `components.yaml`**, ≈6 rows
-rather than 185, and it is read from there rather than restated here — a
-contract restated in two places has already drifted.
-
-**Deadlines are trading-calendar-relative** (§4.12): "present by *T* after the
-close of trading day *d*". A Monday holiday therefore raises no page, and
-nobody has to mute anything to get that.
-
-**Alert count is itself a metric with a ceiling.** Exceeding it is a defect in
-this module, never a reason to add a suppression — and this repository carries
-no suppression collection at all (§11.1).
-
-**The heartbeat is not a third page condition.** It is the answer to "is the
-alerting path itself alive": a component emitting nothing is unobserved, not
-healthy, and that includes the thing whose job is to notice silence.
+The heartbeat is not a third condition. It answers whether the alerting path itself is
+alive.
 """
 
 from __future__ import annotations
@@ -176,21 +162,14 @@ __all__ = [
     "topic_arn",
 ]
 
-#: Exhaustive. Adding a third member is a design change, and it is visible in
-#: a diff as one — which is the point of writing it down as a closed set
-#: rather than as prose in a runbook.
+#: Exhaustive. A third member is a design change.
 PageCondition = Literal["absence", "failure"]
 PAGE_CONDITIONS: tuple[str, ...] = ("absence", "failure")
 
 
 @dataclass(frozen=True)
 class Page:
-    """One page. Carries its correlation identity, or it is unactionable.
-
-    ``run_id`` is None only for an ABSENCE page — there was no run, so there
-    is no id. That is the one legitimate case, and it is why the field is
-    optional rather than why it is often missing.
-    """
+    """One page. ``run_id`` is None only for an absence page, because there was no run."""
 
     condition: PageCondition
     job: str
@@ -198,12 +177,8 @@ class Page:
     reason: str
     run_id: str | None = None
 
-    #: Non-None when the RUN this page is about declared itself synthetic —
-    #: a replay, a fault-injection, or both (`crucible.synthetic`). It is the
-    #: descriptor, not a flag, because "replay" and "fault-injected:
-    #: chaos_probe" call for different amounts of not-worrying. Derived from
-    #: what the invocation declared, never from recognising a sentinel
-    #: ticker or a job name — see `crucible/synthetic.py`.
+    #: What the run declared itself to be when it was synthetic: a replay, a fault injection, or
+    #: both (`crucible.synthetic`). Taken from the invocation, never guessed from a name.
     synthetic: str | None = None
 
     def __post_init__(self) -> None:
@@ -227,34 +202,18 @@ class Page:
 
 
 def dedup_key(condition: str, subject: str, trading_day: dt.date) -> str:
-    """One key per (condition, incident SUBJECT, trading day). §4.6.
+    """One key per condition, incident subject and trading day (§4.6).
 
-    Not per attempt and not per condition-instance: a job that fails, is
-    retried by the declared transient class and fails again is ONE incident,
-    and paging twice for it is how a two-page-per-month ceiling is blown by a
-    single bad Saturday.
-
-    ``subject`` is what the incident is ABOUT — the cause its members share
-    (:func:`incident_key` supplies it from the group's own cause key), never
-    one member's job. The defect this parameter's name records: the key was
-    built from ``group.members[0].job``, the alphabetically-first member, so
-    it CHANGED as membership changed. One absent Friday artifact observed by
-    three consecutive nightly sweeps produced two different keys — the
-    forever-dedup window never engaged, and one incident paged three times
-    against a ceiling of two a month.
+    ``subject`` is the cause the members share (:func:`incident_key`), never one member's job:
+    that would change with the membership, and one incident would page again.
     """
     return f"{condition}:{subject}:{trading_day.isoformat()}"
 
 
 @dataclass(frozen=True)
 class PageGroup:
-    """One page, N members, one cause.
-
-    §9.3: "five arms failing on one data outage is one page naming five
-    members". The group is the unit that is delivered and the unit that is
-    counted against the ceiling — counting members instead would make one
-    outage look like five incidents and would blow a two-page-a-month target
-    on a single bad Saturday.
+    """One page, N members, one cause (§9.3). The unit that is delivered and that is counted
+    against the ceiling.
     """
 
     cause_key: str
@@ -274,36 +233,21 @@ class PageGroup:
 
     @property
     def severity(self) -> str:
-        """Both conditions are incident-tier.
-
-        There is no warning tier here: a condition that does not warrant a
-        push is a console row, and §4.6 says everything that is not one of
-        the two conditions IS a console row. A third severity would be a
-        third page condition wearing a different field name.
-        """
+        """Both conditions are incidents. Anything less is a console row (§4.6)."""
         return "error"
 
     @property
     def synthetic(self) -> str | None:
-        """The synthetic descriptor this incident's members share, or None.
+        """The synthetic descriptors this incident's members carry, joined, or None.
 
-        `cause_key` carries `SYNTHETIC_SUBJECT_PREFIX`, so a group is either
-        wholly synthetic or wholly real and this can never be a mixture. The
-        distinct member descriptors are joined rather than taking the first:
-        an incident whose members are one replay and one fault-injection
-        should say both.
+        :func:`cause_key` keeps synthetic and real pages apart, so a group is never a mixture.
         """
         markers = sorted({m.synthetic for m in self.members if m.synthetic})
         return "; ".join(markers) if markers else None
 
     def render(self) -> str:
         jobs = ", ".join(sorted({m.job for m in self.members}))
-        # The banner leads. A reader who is going to decide "this is an
-        # exercise, go back to sleep" must be able to decide it from the
-        # first six characters of the notification, before any subject line
-        # is truncated by a transport — measured 2026-09-09, when a
-        # deliberately-induced `data.weekly` replay paged `operator_chat` in
-        # a form byte-identical to a real production data outage.
+        # The banner leads, so that a reader sees it before anything is cut off.
         banner = f"SYNTHETIC ({self.synthetic}) " if self.synthetic else ""
         head = (
             f"[crucible-v2] {banner}{self.condition.upper()} on "
@@ -326,12 +270,9 @@ class PageGroup:
 
 # ── The causal grouping key ───────────────────────────────────────────────
 #
-# What "one cause" means, stated as data rather than as prose in a runbook.
-# Exhaustive and ordered: the first matcher whose substring appears in the
-# reason claims the page. A reason matching nothing groups on the job itself,
-# which degrades to one page per job — the pre-grouping behaviour — rather
-# than to one page for everything, because collapsing unrelated failures into
-# a single page would hide N-1 of them.
+# Ordered: the first matcher whose substring is in the reason claims the page. A reason that
+# matches nothing groups on its own job, because one page for unrelated failures would hide
+# all but one of them.
 CAUSE_MATCHERS: tuple[tuple[str, str], ...] = (
     ("data_source_unavailable", "data source"),
     ("data_source_unavailable", "yfinance"),
@@ -348,40 +289,22 @@ CAUSE_MATCHERS: tuple[tuple[str, str], ...] = (
 def cause_key(page: Page) -> str:
     """The key N members share when they failed for one reason.
 
-    An ABSENCE page groups on the deadline it missed, not on a reason: every
-    absent manifest for one trading day is the same operator action — go and
-    find out why nothing ran — and paging separately for six of them on a
-    morning when the scheduler was down is the noise that buries the signal.
-
-    A SYNTHETIC page (`crucible.synthetic`) carries
-    :data:`~crucible.synthetic.SYNTHETIC_SUBJECT_PREFIX` on its subject, so a
-    deliberate probe and a real failure on the same trading day, for the same
-    cause, are two incidents with two dedup keys and two bus rows. Grouping
-    them would produce a page banner-marked SYNTHETIC that also carried a real
-    production failure as a member — an incident an operator has just been
-    taught to skim past.
+    An absence groups on the trading day alone: every missing manifest of one day asks for
+    the same action. A synthetic page has a prefix on its subject, so that an exercise and a
+    real failure are never one incident.
     """
     prefix = SYNTHETIC_SUBJECT_PREFIX if page.synthetic else ""
     if page.condition == "absence":
         return f"{prefix}absence:{page.trading_day.isoformat()}"
     haystack = page.reason.lower()
     if page.job == BACK_OFFICE_JOB:
-        # Secondary evidence diagnostics do not change the primary break
-        # cause; otherwise a temporary read fault re-keys an unchanged queue.
+        # A failed read of secondary evidence must not change the cause.
         haystack = haystack.split("\n    queue evidence unavailable:", 1)[0]
     for key, needle in CAUSE_MATCHERS:
         if needle.lower() in haystack:
             return f"{prefix}{key}:{page.trading_day.isoformat()}"
-    # The weekly ARC failing because one of its stages failed is that stage's
-    # incident, not a second one. The stage files its own failed manifest and
-    # the arc files another whose reason names it (`ArcStageFailed: weekly arc
-    # stage experiment.grade[s] raised for …`), and grading them on their own
-    # job names put two rows on the bus for one cause: measured on
-    # 2026-09-04 (data.weekly), 2026-09-18 (experiment.run[r]) and 2026-10-02
-    # (experiment.grade[s]). Keyed on the STAGE's job, the arc's page joins
-    # the stage's group as a second member. The arc's reason embeds the
-    # stage's own error text, so a stage failure a CAUSE_MATCHER claims is
-    # claimed identically above and never reaches this line.
+    # A weekly arc that failed because of a stage is that stage's incident, not a second one.
+    # Keyed on the stage's job, the arc's page joins the stage's group.
     subject = page.job
     if page.job == ARC_JOB:
         subject = failed_stage_job(page.reason) or subject
@@ -401,56 +324,33 @@ def group_pages(pages: Sequence[Page]) -> list[PageGroup]:
 
 # ── Incident identity ─────────────────────────────────────────────────────
 #
-# One INCIDENT, not one observation of it. The sweep runs nightly; a wrongness
-# that persists is observed by every sweep until it clears, and §2 row 6
-# ("alerts only when wrong") means a persistent, unchanged wrongness is ONE
-# alert. Everything downstream — the transport dedup key, the bus key, and
-# therefore the ceiling metric — is derived from this identity rather than
-# from the observation that happened to notice it.
+# One incident, not one observation of it: the sweep runs nightly and sees a persistent
+# fault every time. The dedup key, the bus key and the ceiling metric derive from this.
 
-#: A store-key segment. Deliberately narrow: an incident id becomes a path
-#: component, and a subject carrying `/`, `:` or a date would either break
-#: the key or smuggle a second date past
-#: :meth:`Store.assert_keys_bind_to_trading_days`.
+#: One store-key segment. Narrow, because a `/`, a `:` or a second date would break the key.
 INCIDENT_ID_RE = re.compile(r"[A-Za-z0-9_.]+")
 
 
 def _incident_subject(group: PageGroup) -> str:
-    """The cause half of ``group.cause_key`` — what the incident is about.
-
-    :func:`cause_key` renders ``"{subject}:{trading_day}"``. The trading day
-    is carried separately by every consumer here, so it is split off rather
-    than repeated. A cause key with no separator at all (a hand-built group
-    in a test) is its own subject; that is a defined answer rather than a
-    raise, because the subject is only ever an identity component and a
-    hand-built one is still stable.
+    """The cause half of ``group.cause_key``: what the incident is about, without the trading
+    day.
     """
     subject, separator, _day = group.cause_key.rpartition(":")
     return subject if separator else group.cause_key
 
 
 def incident_key(group: PageGroup) -> str:
-    """The stable identity of one incident. §4.6, §2 row 6.
-
-    Stable across SWEEPS — the same absence seen on Friday, Saturday and
-    Sunday nights yields one key — and stable across MEMBERSHIP changes,
-    because it is derived from the shared cause rather than from whichever
-    member happens to sort first. Those are the two properties the previous
-    key lacked, and between them they are why one absent artifact could page
-    three times.
+    """The stable identity of one incident (§4.6, §2 row 6): the same across sweeps and when
+    members come and go.
     """
     return dedup_key(group.condition, _incident_subject(group), group.trading_day)
 
 
 def incident_id(group: PageGroup) -> str:
-    """:func:`incident_key` as ONE store-key segment.
+    """:func:`incident_key` as one store-key segment, without the trading day, which the bus key
+    already carries.
 
-    The trading day is dropped because the bus key already carries it, and a
-    second date inside the segment would be a second date in the key.
-
-    Raises rather than sanitising an unexpected subject: silently rewriting
-    two distinct subjects into one id would merge two incidents into one bus
-    row, which is the failure this whole identity exists to prevent.
+    Raises on an unexpected subject. Rewriting it could merge two incidents into one row.
     """
     subject = _incident_subject(group)
     if not INCIDENT_ID_RE.fullmatch(subject):
@@ -464,66 +364,30 @@ def incident_id(group: PageGroup) -> str:
 
 # ── The days a sweep is answerable for ────────────────────────────────────
 
-#: The name of the sweep's own registry row. Used to read the sweep's own
-#: manifests — which is how the sweep knows which days it did not run.
+#: The sweep's own registry row. Its manifests tell on which days the sweep ran.
 SWEEP_JOB = "alerts.sweep"
 
 #: The job whose manifest is the info heartbeat's console surface (`-I10593`).
 HEARTBEAT_JOB = "heartbeat"
 
-#: How far back a sweep looks for days it did not run. One trading week.
-#:
-#: Both page conditions used to evaluate ONLY ``resolve_trading_day(now)``, so
-#: a failed or absent artifact on a day the sweep did not run was never paged
-#: once the trading day advanced past it — a permanent blind spot, not a
-#: delayed page. A gap longer than a week is the sweep itself being down,
-#: which is the heartbeat's row to raise (§9.3), not something a longer
-#: window here would fix.
+#: How far back a sweep looks again: one trading week. A longer gap means that the sweep
+#: itself was down, which the heartbeat reports (§9.3).
 CATCH_UP_TRADING_DAYS = TRADING_DAYS_PER_WEEK
 
-#: The clock hour :func:`parse_now_override` anchors an override to. Matches
-#: the real sweep's own firing cadence (`track_c.sweep_handler`'s docstring:
-#: "the sweep fires every calendar day at 21:00 ET") so an overridden sweep
-#: evaluates the same catch-up window a natural sweep at that close would
-#: have seen — not some other hour of the same day that happens to see a
-#: different set of deadlines as already due.
+#: The hour :func:`parse_now_override` anchors an override to: when the real sweep fires.
 _OVERRIDE_ANCHOR_HOUR_ET = 21
 
 
 def parse_now_override(raw: str, *, actual_now: dt.datetime | None = None) -> dt.datetime:
-    """``--now`` on `crucible alerts.sweep`: an OPERATOR OVERRIDE of the
-    instant :func:`sweep` evaluates against, in place of the real wall clock.
+    """``--now`` on `crucible alerts.sweep`: evaluate at another instant than the real clock.
 
-    `alpha-engine-config-I10125`. Both page conditions' catch-up window
-    (:func:`days_to_evaluate`) and :func:`pages_in_window`'s ceiling window
-    are anchored to wall-clock ``now`` by construction — which makes them
-    structurally coincident with `crucible.gate._clause_pages_within_ceiling`'s
-    own live grading window, itself anchored to the real wall clock. A fault
-    injected on a day close enough to `now` for a real sweep to observe it is,
-    by construction, also inside the window that clause is currently grading.
-    This lets an operator sweep a HISTORICAL trading day for real — proving
-    the alerting path end to end — without landing inside a window that is
-    live-graded right now.
+    The sweep's windows and the gate's live grading window both end at the real clock, so a
+    fault could not be exercised for real without being graded. This lets an operator sweep a
+    past trading day (`alpha-engine-config-I10125`).
 
-    ``raw`` is a trading day (``YYYY-MM-DD``), not an arbitrary timestamp:
-    rule 3 (`crucible/AGENTS.md`) refuses an explicitly passed non-trading
-    day rather than silently resolving it, same as `run_job`'s own
-    ``trading_day`` — and an override is exactly that, an explicit day
-    handed in by an operator, not a value this function resolves. Malformed
-    input and a non-trading day both raise :class:`ValueError`
-    (:class:`crucible.calendar.NonTradingDayKeyError` is one) — no silent
-    clamping to the nearest session.
-
-    Resolved to that day's close at :data:`_OVERRIDE_ANCHOR_HOUR_ET` ET
-    (`crucible.components.NYSE_TZ`) and converted to UTC, so the evaluated
-    catch-up window matches what a natural sweep at that close would have
-    seen — not some other hour of the same day.
-
-    **Refuses a future override.** ``actual_now`` is the real wall clock
-    (injectable for tests; defaults to ``dt.datetime.now(dt.UTC)``) — the
-    resolved moment must not be later than it. A future override would let a
-    sweep page for a trading day that has not happened yet, which is not a
-    historical replay of anything.
+    ``raw`` is a trading day, resolved to :data:`_OVERRIDE_ANCHOR_HOUR_ET` in New York that
+    day. A malformed day, a day without a session and a future instant all raise
+    :class:`ValueError`. ``actual_now`` is for tests.
     """
     try:
         day = dt.date.fromisoformat(raw)
@@ -549,28 +413,16 @@ def days_to_evaluate(
     *,
     window_trading_days: int = CATCH_UP_TRADING_DAYS,
 ) -> list[dt.date]:
-    """Today's trading day, plus every day in the window since the sweep's
-    first observed run — whether or not it ran on them.
+    """Today's trading day, plus every day in the window since the sweep's first run in it,
+    whether or not the sweep ran on them.
 
-    The sweep writes its own ``run.json`` like every other job, so the day it
-    first existed is readable from the store rather than inferred. Everything
-    at or after that day is re-evaluated on every pass, because a pass over
-    day *d* is a reading taken at one instant and not a verdict on *d*: a
-    manifest written after it, and a deadline that had not yet arrived when
-    it looked, are both facts about *d* that the pass could not have seen.
-    Restricting this to the days the sweep MISSED made those facts
-    permanently invisible (alpha-engine-config-I9960; see the body).
+    A pass over a day is a reading at one instant, not a verdict: a late manifest, or a
+    deadline that had not arrived yet, is only visible to a later pass
+    (`alpha-engine-config-I9960`). Days before the first observed run are left out, because
+    no sweep was there to watch them.
 
-    **Bounded below by the sweep's own first observed run in the window.**
-    The sweep was not blind on a day before it existed; claiming otherwise
-    would make a cold start report a week of absences it was never there to
-    watch, and a first run that BREACHES the ceiling is a false reading of
-    the one metric §11 risk 2 holds this module to.
-
-    Re-paging is impossible by construction, not by luck: a caught-up day
-    resolves to the same :func:`incident_key` the missed sweep would have
-    produced, and :func:`emit` records a second observation of an open
-    incident rather than sending again.
+    This cannot page twice: the day gives the same :func:`incident_key`, and :func:`emit`
+    records another observation of the open incident.
     """
     today = resolve_trading_day(moment)
     candidates: list[dt.date] = []
@@ -578,15 +430,8 @@ def days_to_evaluate(
     for _ in range(window_trading_days):
         day = previous_trading_day(day)
         candidates.append(day)
-    # `alerts.sweep` now discriminates its own manifest by `calendar_date`
-    # (alpha-engine-config-I9781), so a trading day can carry several — this
-    # only needs to know whether ANY exist, hence a prefix listing rather
-    # than an exact-key check.
-    # `is_manifest_key`, not `any(...)` over the raw listing: a manifest prefix
-    # is a namespace and a job may file its own evidence beside its manifest
-    # (`report.morning` writes `message.txt` there). Counting a non-manifest
-    # object as "the sweep ran" would delete a real missed day from the backlog
-    # (alpha-engine-config-I9900).
+    # Any manifest of that day counts, whatever its discriminator. Manifests only: a job may
+    # file other evidence under the same prefix.
     ran = {
         d
         for d in candidates
@@ -595,51 +440,20 @@ def days_to_evaluate(
         )
     }
     if not ran:
-        # No evidence the sweep ran on any day in the window: either it is a
-        # cold start or the sweep has been down for longer than the window,
-        # and the second is the heartbeat's finding (§9.3) rather than a
-        # backlog this run should invent.
+        # A cold start, or a sweep that was down for longer than the window, which is the
+        # heartbeat's finding.
         return [today]
-    # EVERY candidate at or after the first observed run — not only the ones
-    # the sweep missed. "The sweep ran on day d" is not "day d was fully
-    # evaluated": both conditions are evaluated against `moment`, and a row
-    # whose deadline is anchored `next_calendar_day_at` is ALWAYS still in
-    # the future when the 21:00 ET sweep looks at its own trading day. Those
-    # rows were therefore never absence-checked by any sweep, ever — the day
-    # they came due was the one day the old set excluded, precisely because
-    # the sweep had run on it (alpha-engine-config-I9960).
-    #
-    # MEASURED 2026-09-04: `report.morning`'s 13:00Z occurrence for trading
-    # day 2026-09-03 did not deliver; `runs/report.morning/2026-09-03/` was
-    # empty and `runs/alerts.sweep/2026-09-03/2026-09-04/run.json` existed,
-    # so the missed report was structurally unreachable by every future
-    # sweep. `data.weekly` (`next_calendar_day_at 09:00`) carries the same
-    # shape. This is the class, not the instance: any fact about day d that
-    # becomes true after the sweep's own pass over d — a late manifest, a
-    # deadline that had not yet arrived — was invisible forever.
-    #
-    # Re-paging is still impossible by construction: a re-evaluated day
-    # resolves to the same :func:`incident_key`, and :func:`emit` records a
-    # second observation of an open incident rather than sending again.
+    # Not only the missed days: a deadline on the next calendar day is always still ahead when
+    # the sweep looks at its own trading day.
     first_seen = min(ran)
     return sorted({today, *(d for d in candidates if d >= first_seen)})
 
 
 class StoreAccessError(RuntimeError):
-    """One or more manifest prefixes could not be LISTED at all.
+    """One or more manifest prefixes could not be listed at all.
 
-    Distinct from "listed, and nothing was there", which is an absence page.
-    A listing that fails is a statement about our access, not about the
-    system being measured — the same distinction
-    :func:`crucible.gate._list_store_keys` draws, mirrored here rather than
-    collapsed: an absence page raised on a permissions error would name a job
-    that may well have delivered, and an operator who acts on it twice stops
-    reading the third one.
-
-    It is raised, never returned as a page: §4.6 admits exactly two page
-    conditions, and "we could not tell" is neither. The sweep's own manifest
-    is where it lands, `status: failed` with this as the reason, which the
-    FAILURE condition then pages on — one surface, the declared one.
+    That says something about our access and nothing about the job, so it is neither an
+    absence nor a page. It is raised, and the sweep's own `failed` manifest carries it.
     """
 
 
@@ -667,30 +481,16 @@ def _list_manifest_keys(store: Store, prefix: str) -> _KeysRead:
 def _arc_declared_members(
     store: Store, trading_day: dt.date, access_faults: list[str] | None
 ) -> frozenset[str] | None:
-    """The jobs the arc that RAN for ``trading_day`` declared, or ``None``
-    when the store holds no evidence of that declaration.
+    """The jobs that the arc which ran for ``trading_day`` declared, or ``None`` without
+    evidence.
 
-    `alpha-engine-config-I10711`: `promote` joined the arc on 2026-09-13, a
-    day AFTER the arc for 2026-09-11 had run under a registry that declared
-    it on-demand, and the sweep graded that day against the CURRENT registry
-    — an absence page for a stage no dispatcher in force that day was ever
-    going to start. The arc's manifest is the dispatcher's own record: an
-    `ok` arc completed every stage it planned (`crucible.weekly.run_arc`
-    raises on the first that does not) and records each one as an input, so
-    its input jobs ARE its declared set.
+    A job that joined the arc after that day was never going to start then, so today's
+    registry must not grade it (`alpha-engine-config-I10711`). An `ok` arc records every stage
+    it planned as an input, so its inputs are its declared set.
 
-    Returns ``None`` — grade the member against the current registry, as
-    before — for every shape that is not that evidence: no arc manifest (not
-    run yet, or its own absence page), a `failed` arc (its inputs are the
-    stages that finished, not the ones planned), an unparseable one, or one
-    with no well-formed `inputs` list. Failing toward the page is the rule-5
-    direction; a narrowing that guessed would be a suppression.
-
-    A read that RAISES is an access fault, handled exactly as
-    :func:`evaluate_absence` handles an unlistable prefix: raised when the
-    caller collects none, otherwise carried out while the member is still
-    graded. Not a swallow — the recording surface is the sweep's own
-    `failed` manifest, which the FAILURE condition pages on.
+    A missing, failed or malformed arc manifest gives ``None``, and the member is graded
+    against the current registry: when unsure, page. A read that raises is an access fault, as
+    in :func:`evaluate_absence`.
     """
     key = manifest_key(ARC_JOB, trading_day.isoformat())
     read = read_store_document(store, key)
@@ -710,9 +510,7 @@ def _arc_declared_members(
     for entry in inputs:
         parsed = parse_manifest_key(entry.get("key", "")) if isinstance(entry, dict) else None
         if parsed is None:
-            # One malformed input means the declared set cannot be read
-            # whole; a partial set would narrow a member it merely failed to
-            # parse. Grade against the current registry instead.
+            # A partial set could leave out a member it merely failed to parse.
             return None
         members.add(parsed[0])
     return frozenset(members)
@@ -721,10 +519,8 @@ def _arc_declared_members(
 def _absence_subject(
     name: str, trading_day: dt.date, missing_slots: Sequence[str], delivered: set[str | None]
 ) -> str:
-    """What an ABSENCE page says is missing: the whole job, or the owed slots.
-
-    A per-slot reason names the delivered slots too, so "S never fired" and
-    "nothing fired" read differently on the page that carries them.
+    """What an absence page says is missing: the whole job, or the owed slots. The delivered
+    slots are named too.
     """
     prefix = manifest_prefix(name, trading_day.isoformat())
     if not missing_slots:
@@ -750,94 +546,48 @@ def evaluate_absence(
 ) -> list[Page]:
     """Page for every scheduled job whose manifest is missing past its deadline.
 
-    ``release_history``: which release was in force at a deadline, and what
-    it declared (:mod:`crucible.release_history`). Defaults to the store's
-    own pointer history; a backend with none grades every row against the
-    current registry.
+    Deadlines come from `components.yaml` and move with the trading calendar. Only past
+    deadlines are evaluated, over every day of :func:`days_to_evaluate`.
 
-    Reads the deadline table from `components.yaml` through
-    :mod:`crucible.components` — never a second copy — and resolves each
-    deadline against the trading calendar, so a market holiday moves the
-    deadline rather than producing a page that has to be dismissed.
+    ``watched_by`` selects the rows by the registry's `absence_watched_by`: the sweep takes
+    the default, and :func:`heartbeat` watches the sweep itself.
 
-    **Only past deadlines are evaluated.** A job whose deadline is still in
-    the future is not absent, it is not due; reporting it would make the
-    absence condition fire every time the sweep ran early.
+    ``release_history`` tells which release was in force at a deadline and what it declared
+    (:mod:`crucible.release_history`). It defaults to the store's own pointer history; a
+    backend without one grades every row against the current registry.
 
-    **Only the rows this watcher owns are evaluated, by declaration.**
-    ``watched_by`` is matched against the registry's `absence_watched_by`, so
-    the split is read from the file rather than being a name embedded in this
-    function. The sweep passes the default and therefore never evaluates
-    `alerts.sweep` itself; :func:`heartbeat` passes ``"heartbeat"`` and
-    evaluates exactly that row, which is what makes the registry's declared
-    watcher a real one rather than a claim.
-
-    **Every day the sweep is answerable for**, not only today's — see
-    :func:`days_to_evaluate`. A missed sweep day used to be a permanent
-    blind spot; it is now a caught-up page carrying the day it belongs to.
-
-    ``access_faults``: pass a list to collect "could not ask" problems and
-    keep evaluating; leave it ``None`` and the first one raises
-    :class:`StoreAccessError`. A caller that pages (:func:`sweep`,
-    :func:`heartbeat`) passes the list, so one unreadable prefix cannot
-    withhold the pages the same pass already found, and then raises once it
-    has emitted them. A caller that only wants the reading gets the loud
-    default.
+    ``access_faults``: with a list, prefixes that could not be read are collected there and
+    the evaluation goes on, so that the caller can page what it found and then raise. With
+    ``None`` the first one raises :class:`StoreAccessError`.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     reg = scheduled_components(registry)
     pages: list[Page] = []
     history: ReleaseInForce | None = None
     for trading_day in days_to_evaluate(store, moment):
-        # The arc's own record of what it declared for this day, read at most
-        # once and only when an arc row is due (`_arc_declared_members`).
+        # Read at most once, and only when an arc row is due.
         arc_declared: frozenset[str] | None = None
         arc_read = False
         for name, component in sorted(reg.items()):
             if component.absence_watched_by != watched_by:
                 continue
             assert component.deadline is not None  # Component.__post_init__ guarantees it
-            # WHICH DAYS FIRST, then "by when". A weekly row is not late on a
-            # Tuesday, it is not due — and grading it as though it were is
-            # what put seven weekly rows on the 2026-09-08 ABSENCE page as
-            # members, on a day none of them was ever going to write. The
-            # cadence is read from the registry (`deadline.cadence`), never
-            # inferred from the prose `schedule` string.
+            # Which days first, then by when: a weekly row is not late on a Tuesday.
             if not component.deadline.applies_on(trading_day):
                 continue
             due = component.deadline.due_at(trading_day)
             if moment < due:
                 continue
-            # WHICH DECLARATION. An arc member is due on a day only if the arc
-            # that ran that day declared it (alpha-engine-config-I10711):
-            # `promote` joined the arc a day after the 2026-09-11 arc ran, and
-            # grading that day against today's registry paged a stage no
-            # dispatcher in force was ever going to start. No evidence of the
-            # arc's declaration leaves the current registry in charge.
+            # An arc member is due only if the arc that ran that day declared it.
             if component.dispatch == "arc":
                 if not arc_read:
                     arc_declared = _arc_declared_members(store, trading_day, access_faults)
                     arc_read = True
                 if arc_declared is not None and name not in arc_declared:
                     continue
-            # A prefix listing, not an exact-key check: a job that carries a
-            # discriminator (experiment.run/grade by slot, alerts.sweep by
-            # calendar_date) writes ANY number of manifests under this
-            # trading day, and absence means none of them exist — not that
-            # the one bare key is missing (alpha-engine-config-I9781).
-            # Narrowed to MANIFEST keys: a job's own evidence filed beside its
-            # manifest (`report.morning`'s `message.txt`) is not a manifest,
-            # and letting it satisfy this check would suppress a real absence
-            # page for the one job that files evidence (alpha-engine-config-I9900).
-            #
-            # Guarded, and the guard is the point (alpha-engine-config-I9960):
-            # a listing that RAISES used to abort the whole pass, so one
-            # unreadable prefix withheld every real page the same run had
-            # already found. The access problem is now carried out to the
-            # caller — which pages what it found, then fails loudly naming
-            # every prefix it could not read — while a prefix we could not
-            # ask about produces no page, because we did not observe an
-            # absence there.
+            # A listing and not one key, because a job with a discriminator writes several manifests
+            # per day. Manifests only: other evidence under the prefix must not hide an absence. A
+            # prefix that cannot be listed gives no page and is carried out to the caller.
             prefix = manifest_prefix(name, trading_day.isoformat())
             read = _list_manifest_keys(store, prefix)
             if read.problem is not None:
@@ -846,14 +596,9 @@ def evaluate_absence(
                 access_faults.append(read.problem)
                 continue
             delivered = {parsed[2] for parsed in map(parse_manifest_key, read.keys or ()) if parsed}
-            # WHICH SLOTS (alpha-engine-config-I12054). A job that owes one
-            # manifest per slot — `serve.daily`, one schedule per slot under
-            # one job name — is absent for every owed slot with no manifest of
-            # its own, whatever the other slots delivered. Before this, M's
-            # manifest cleared a day on which `serve-daily-s` never fired and
-            # the S link the daily shadow books read went unpaged. The owed
-            # set is the job's own declaration (`owed_slot_manifests`), so one
-            # page per job and day still names every missing slot.
+            # A job that owes one manifest per slot is absent for each slot without its own,
+            # whatever the other slots delivered (`alpha-engine-config-I12054`). One page names them
+            # all.
             owed = owed_slot_manifests(name)
             missing_slots: list[str] = []
             if owed is None:
@@ -863,17 +608,9 @@ def evaluate_absence(
                 missing_slots = sorted(owed - delivered)
                 if not missing_slots:
                     continue
-            # WHICH RELEASE. A `scheduler` / `github-actions` row is due on a
-            # day only if the release in force at its deadline declared it
-            # (alpha-engine-config-I10718): `gate.close` paged for 2026-09-03
-            # though its starter was declared 2026-09-06. Consulted only once
-            # the manifest is known missing, so a delivering row costs no
-            # read. Anything short of a readable declaration grades the row
-            # against the current registry, as before.
-            # `box-timer` too (alpha-engine-config-I12353): the trader's
-            # session row gained its starter on 2026-10-17, and a day before
-            # the release declaring it was in force is graded as UNDECLARED
-            # rather than paged after the fact.
+            # Due only if the release in force at the deadline declared the row
+            # (`alpha-engine-config-I10718`). Checked last, so that a job that delivered costs no
+            # read.
             if component.dispatch in ("scheduler", "github-actions", "box-timer"):
                 if history is None:
                     history = release_history or ReleaseInForce.for_store(store)
@@ -901,64 +638,22 @@ def evaluate_absence(
     return pages
 
 
-#: How long a dispatch that has NOT recorded its own end is given to land a
-#: manifest before its absence pages. `alpha-engine-config-I10134` stated it
-#: at three hours, measured on `data.heal` alone. `alpha-engine-config-I11032`
-#: re-set it from a measurement over every dispatchable job, because once
-#: `alpha-engine-config-I10981` made a manifest clear only ITS OWN dispatch,
-#: this number became the thing that decides.
+#: How long a dispatch that has not recorded its own end may take before its missing
+#: manifest pages. The slowest run measured over all dispatchable jobs took about five
+#: hours; this is 1.5 times that (`alpha-engine-config-I11032`).
 #:
-#: **Measured 2026-09-24**, read-only over all live `runs/_dispatch/` records.
-#: Each record was paired with the first manifest at its target key whose
-#: `started` is at or after the dispatch, within 45 minutes of it (boot).
-#: Records a LATER run cleared were excluded, because they time the next
-#: dispatch and not this one. Dispatch to `finished`, per job:
-#:
-#: * `experiment.backfill`: n=8, p50 0.08h, **max 5.09h** (the 2026-09-17
-#:   01:57Z replay chunk of M `residual_momentum`: 3 min boot, 5.04h run).
-#:   It is the slowest dispatchable job and it exceeds the old 3h, so a
-#:   healthy chunk still running when a sweep read it more than three hours
-#:   after its dispatch paged. The issue named this case.
-#: * `data.heal`: n=16, p50 1.80h, max 1.94h (seven-month EDGAR re-heals).
-#: * every other job (`weekly`, `experiment.run/grade`, `promote`,
-#:   `iac.conformance`, `alerts.sweep`, `data.daily/weekly`, `fault.probe`,
-#:   `heartbeat`, `migrate.history`): max 0.74h, almost all of it boot. The
-#:   live `weekly` arc runs every stage in-process, and both of its 2026-09
-#:   live firings finished inside 4 minutes of starting.
-#:
-#: Eight hours is the slowest measured legitimate run with about 1.5x
-#: headroom, for a slow box or a longer backfill chunk. It is ONE number and
-#: not a per-job table. The measurement answers that argument: every job
-#: except one sits under 2h, and a table of eleven rows where ten would say
-#: "2h" is the second per-job table §4.6 argues against.
-#:
-#: **A wider horizon does not delay the pages that matter**, because it is no
-#: longer the only end condition. A box writes its exit record
-#: (`crucible.keys.dispatch_exit_key`) from its EXIT trap, so a dispatch
-#: that has one has ENDED, and it is graded on the first sweep after that
-#: whatever its age (:func:`_dispatch_has_ended`). That is the real end
-#: condition `nous-ergon-ops/scripts/lib/crucible_manifest_wait.sh` uses
-#: (termination, not a clock). It reads the store and needs no
-#: `ec2:DescribeInstances`, which purges a terminated box in about an hour.
-#: The horizon now governs only a box that recorded no end: one still
-#: running, or one that died too hard to run its trap (a spot reclaim, a
-#: kernel panic). A dispatch past it with no manifest still pages, and the
-#: page still names the horizon.
+#: It does not delay the usual page: a box writes an exit record when it ends, and such a
+#: dispatch is graded on the next sweep (:func:`_dispatch_has_ended`). This only governs a
+#: box that recorded no end, because it still runs or died too hard.
 DISPATCH_ABSENCE_HORIZON = dt.timedelta(hours=8)
 
 
 @dataclass(frozen=True)
 class InstanceReading:
-    """What `ec2:DescribeInstances` actually said about one instance.
+    """What `ec2:DescribeInstances` said about one instance.
 
-    **Two facts, not one** (`alpha-engine-config-I11049`). The old return
-    type was `str | None`, and `None` meant BOTH "EC2 described the instance
-    and recorded no reason" and "EC2 does not know this instance any more".
-    Those are different findings with different remediations, and folding
-    them produced the sentence every page on 2026-09-18 ended with — *no
-    termination reason available … investigate the box directly* — for six
-    instances EC2 had simply purged. `known` is the discriminator, and it is
-    a field rather than a sentinel string so a caller cannot read past it.
+    `known` is False when EC2 no longer knows the instance, which is not the same as an
+    instance without a recorded reason (`alpha-engine-config-I11049`).
     """
 
     known: bool
@@ -966,22 +661,11 @@ class InstanceReading:
 
 
 def _default_describe_instance_state_reason(instance_id: str) -> InstanceReading:
-    """`ec2:DescribeInstances`'s `StateReason.Message` for ``instance_id``.
+    """`ec2:DescribeInstances`'s `StateReason.Message` for ``instance_id``. The only place in
+    this module that touches EC2.
 
-    Constructed lazily — same reason as `_default_sns` — and this is the ONLY
-    place in this module that touches EC2.
-
-    **It is the LAST rung of the ladder now, and cannot be the first.**
-    Measured 2026-09-18 under `ne-admin`: all six instances named by that
-    night's pages returned `{"Reservations": []}` — not AccessDenied, not
-    throttled, simply gone. EC2 keeps a terminated instance visible for about
-    an hour; :data:`DISPATCH_ABSENCE_HORIZON` is eight, and the sweep is
-    daily on top of that, so `Server.SpotInstanceTermination` — the marker
-    the classifier was built on — is unreachable for every page this detector
-    can fire. The transport is the defect, not the horizon
-    (`alpha-engine-config-I11032` set the horizon from a runtime measurement,
-    not to chase this window): the durable evidence is the exit record and
-    the CloudWatch stream, and both are read before this.
+    Only useful as a last resort: EC2 forgets a terminated instance after about an hour, long
+    before this detector pages.
     """
     import boto3  # noqa: PLC0415 - lazy on purpose
 
@@ -994,27 +678,15 @@ def _default_describe_instance_state_reason(instance_id: str) -> InstanceReading
     return InstanceReading(False, None)
 
 
-#: The log group a dispatched box ships its console to; the stream is the
-#: instance id. Both are stated in the exit record, and this is the shape to
-#: fall back to when there is no exit record to read them from.
+#: The log group a dispatched box ships its console to, for when no exit record names it. The
+#: stream is the instance id.
 BOX_LOG_GROUP_TEMPLATE = "/crucible/{job}"
 
 
 def _default_read_box_log_tail(job: str, instance_id: str) -> str | None:
     """The tail of the box's CloudWatch stream, or ``None`` if there is none.
 
-    `alpha-engine-config-I11050`'s second rung. Measured 2026-09-18: every
-    one of the six instances named by that night's pages HAD a complete
-    stream at `/crucible/{job}` :: `{instance_id}` stating the real outcome —
-    `SpotInterruptionError: received signal 15`, `unrecognized arguments:
-    --date 2026-09-17`, `ArmPredictionsContractError`, `ArcStageFailed …
-    MissingArtifactError`. The page printed the instance id and told a human
-    to go and read exactly this.
-
-    It is the FALLBACK, never the mechanism: CloudWatch is a second system
-    with its own retention and its own IAM, and the box is the only party
-    that knows its exit code before the process ends. The exit record is read
-    first.
+    The fallback for when there is no exit record (`alpha-engine-config-I11050`).
     """
     import boto3  # noqa: PLC0415 - lazy on purpose
 
@@ -1030,39 +702,21 @@ def _default_read_box_log_tail(job: str, instance_id: str) -> str | None:
     return text or None
 
 
-#: How many trailing console events the CloudWatch fallback reads. The box
-#: ships one event per console line; the last few dozen carry the traceback
-#: and the wrapper's own `exited N`, and reading the whole stream would make
-#: a sweep's cost a function of how noisy the failing box was.
+#: How many trailing console events are read. The last few dozen hold the traceback.
 _BOX_LOG_TAIL_EVENTS = 60
 
 
-#: `ec2:DescribeInstances`' own `StateReason.Message` for a spot-reclaimed
-#: box (measured 2026-09-07 on five of eleven backfill boxes, e.g.
-#: `i-096d52ca7a0c2ff21` and `i-09e13a7f2cb51dd36` at 14:35:41Z, 17 minutes
-#: into a ~2-hour job). A reclaimed box ships no log stream — it never
-#: reaches its EXIT trap — and writes no manifest, so before this it read as
-#: an unclassified absence identical to a box that never started or one that
-#: died mid-run, though the remediation differs (re-dispatch vs. investigate).
+#: `ec2:DescribeInstances`' own `StateReason.Message` for a reclaimed spot box, which is
+#: dispatched again and not investigated.
 _SPOT_RECLAMATION_MARKER = "Server.SpotInstanceTermination"
 
 
 def _read_dispatch_exit_record(store: Store, job: str, dispatch_id: str) -> Any:
-    """The dispatch's own terminal record, or ``None`` when there is none.
-
-    Returns a validated :class:`crucible.models.DispatchExitDocument`, a
-    ``str`` describing why the record could not be used, or ``None`` when the
-    box wrote none. Three outcomes rather than two for the same reason
-    :class:`_ClearingVerdict` has three: "there is no record" and "there is a
-    record I cannot read" are different findings, and the second is a defect
-    in the writer that must not read as the first.
+    """The dispatch's own exit record as a :class:`crucible.models.DispatchExitDocument`, a
+    ``str`` saying why the record could not be used, or ``None`` when there is none.
     """
     key = dispatch_exit_key(job, dispatch_id)
-    # `read_store_document`, never `json.loads(store.get_bytes(...))`: one
-    # reader owns every read of stored JSON in this package
-    # (`alpha-engine-config-I9931`), and it is what separates ABSENT — the
-    # ordinary case here, since most dispatches predate this document — from
-    # UNREADABLE, which is a defect in the writer.
+    # Most often absent. Unreadable is different: it is a defect in the writer.
     read = read_store_document(store, key)
     if read.absent:
         return None
@@ -1085,14 +739,8 @@ def _exit_record_classification(record: Any, successor_present: bool | None) -> 
     if record.log_group and record.log_stream:
         detail += f"; full console {record.log_group} :: {record.log_stream}"
     if record.exit_class == "ok" and not record.manifest_written:
-        # `alpha-engine-config-I11050`, corrected 2026-09-18. The model used
-        # to REFUSE to serialise this combination, on the reasoning that an
-        # exit record must not excuse `crucible/AGENTS.md` rule 1. The effect
-        # was the opposite: the writer raised inside the box's EXIT trap, its
-        # `|| echo` landed in a console already shipped, and the fleet wrote
-        # zero exit records for as long as the mechanism was live. Rule 1 is
-        # enforced HERE instead, where it reaches a human, because a page is
-        # a detection surface and a ValidationError inside a dying box is not.
+        # Reported here, where a person sees it. A refusal inside the dying box would lose the
+        # record (`alpha-engine-config-I11050`).
         detail += (
             " — THE JOB EXITED 0 AND NO MANIFEST IS AT THE KEY IT OWED"
             f"{f' ({record.expected_manifest_key})' if record.expected_manifest_key else ''}"
@@ -1113,13 +761,8 @@ def _exit_record_classification(record: Any, successor_present: bool | None) -> 
                 "grade the successor, not this record"
             )
         elif successor_present is False:
-            # `alpha-engine-config-I11051`. THE finding this ladder exists
-            # for: the reclaimed path suppresses its manifest on the promise
-            # that the dispatcher re-launches the job, and on 2026-09-15 that
-            # promise was not kept for one of eight EDGAR re-heal chunks —
-            # the re-dispatch raised `InvalidParameterValue: User data is
-            # limited to 16384 bytes` — leaving seven months of sessions
-            # un-re-healed with nothing saying so for three days.
+            # A reclaimed attempt writes no manifest on the promise that the dispatcher launches the
+            # job again. This says when that did not happen (`alpha-engine-config-I11051`).
             detail += (
                 f" — RECLAIMED AND THE RE-DISPATCH WAS NOT KEPT: this attempt declared "
                 f"a successor ({record.next_attempt_dispatch_id}) and no dispatch record "
@@ -1143,35 +786,14 @@ def _classify_dispatch_absence(
     read_box_log_tail: Callable[[str, str], str | None],
     successor_present: bool | None = None,
 ) -> str:
-    """The text folded into an absence page's ``reason`` naming WHICH kind of
-    gone the dispatched instance is.
+    """The text of an absence page that says how the dispatched instance ended.
 
-    Deliberately a **string**, not a new field or a third page condition:
-    §4.6's two conditions stand, and this only adds words to the existing
-    ABSENCE page.
+    Text on the existing absence page, not a third condition (§4.6). It asks, in this order:
+    the exit record the box wrote (`crucible.dispatch_exit`), its CloudWatch stream, and
+    `ec2:DescribeInstances` (`alpha-engine-config-I11049`, `-I11050`).
 
-    **A ladder over three sources, durable first**
-    (`alpha-engine-config-I11049`/`-I11050`):
-
-      1. the **exit record** the box wrote from its own EXIT trap
-         (`crucible.dispatch_exit`) — authoritative, because the box is the
-         only party that knows its exit code before the process ends, and
-         durable, because it is an object in the store;
-      2. the **CloudWatch stream** `/crucible/{job}` :: `{instance_id}` —
-         present for every one of the six instances measured on 2026-09-18,
-         and a second system with its own retention, so a fallback rather
-         than the mechanism;
-      3. `ec2:DescribeInstances` — which, measured the same day, knew none of
-         those six instances. It keeps a terminated instance for ~1h and this
-         detector cannot page before 3h, so it is LAST and its silence is
-         reported as what it is.
-
-    Never raises. Every rung's transport failure folds into text, because a
-    classifier that can also silence the page it enriches is worse than no
-    classifier at all (`crucible/AGENTS.md` rule 5: a deliberate swallow,
-    recorded here — the failure mode swallowed is "a rung of the ladder could
-    not be read", the primary deliverable (the page) still fires, and this
-    text is the recording surface).
+    Never raises. A deliberate swallow (`crucible/AGENTS.md` rule 5): the failure mode is "a
+    source could not be read", the page itself still fires, and this text records it.
     """
     record = _read_dispatch_exit_record(store, job, dispatch_id)
     if isinstance(record, DispatchExitDocument):
@@ -1217,10 +839,7 @@ def _classify_dispatch_absence(
                 "running, or it terminated with nothing recorded"
             )
         else:
-            # The production case, and the whole of `alpha-engine-config-
-            # I11049`: EC2 purges a terminated instance after ~1h and this
-            # page cannot fire before 3h. Saying "no reason available" made
-            # that read as "the box died without saying why".
+            # The usual case: EC2 forgets a terminated instance before this page can fire.
             ec2_text = (
                 f"EC2 no longer knows {instance_id} (an instance is purged from "
                 "DescribeInstances roughly an hour after termination, and this page "
@@ -1241,14 +860,10 @@ def _classify_dispatch_absence(
 
 @dataclass(frozen=True)
 class _ClearingVerdict:
-    """Whether a dispatch's own manifest is at the key — and if not, why not.
+    """Whether a dispatch's own manifest is at the key, and if not, why not.
 
-    THREE outcomes, never two. `cleared` is the only one that silences a
-    dispatch; a manifest that exists but is not this dispatch's, and a
-    manifest that cannot be read at all, are both reasons to page, with
-    different text. Folding "unreadable" into "cleared" would reintroduce
-    `alpha-engine-config-I10981` in a new shape — a clearing predicate that
-    is satisfied by something other than evidence of this run.
+    Only `cleared` silences a dispatch. A manifest of another run and one that cannot be read
+    both page, each with its own text.
     """
 
     cleared: bool
@@ -1259,47 +874,14 @@ class _ClearingVerdict:
 def _manifest_clears_dispatch(
     store: Store, prefix: str, dispatched_at: dt.datetime
 ) -> _ClearingVerdict:
-    """Does a manifest under ``prefix`` belong to the dispatch made at
-    ``dispatched_at``?
+    """Does a manifest under ``prefix`` belong to the dispatch made at ``dispatched_at``?
 
-    **The defect this replaces** (`alpha-engine-config-I10981`). The
-    predicate was `any(is_manifest_key(k) for k in listed)` — pure key
-    existence. A crucible manifest key is `runs/{job}/{trading_day}/run.json`
-    and an undiscriminated job overwrites it, so on a RE-DISPATCH of a range
-    that was healed before, an earlier run's `status: ok` manifest already
-    occupies that exact key. Measured 2026-09-17: dispatch
-    `441e55ef…` (`data.heal`, instance `i-02d1de19…`, 2026-09-15T01:20:57Z)
-    wrote six feature objects and died ~4 minutes in, while
-    `runs/data.heal/2026-01-30/run.json` still held the PRIOR heal's success
-    (`run_id 01M2GPZ…`). `alerts/2026-01-30/` is empty and both the
-    2026-09-15→16 and 2026-09-16→17 sweeps report `pages_emitted = 0.0`. And
-    because nothing ever marks a dispatch record satisfied (this module's own
-    docstring: "written once and never rewritten"), every FUTURE sweep skipped
-    it too.
+    That a manifest exists is not enough: a job without a discriminator reuses its key, so an
+    earlier run's success would hide a dispatch that died (`alpha-engine-config-I10981`).
 
-    **The rule is lifted, not invented** (`policy-shared-code`'s
-    second-adoption trigger). `nous-ergon-ops/scripts/lib/crucible_manifest_wait.sh`
-    already grades exactly this: it captures the run_id sitting at the key
-    BEFORE dispatching and waits for a manifest whose run_id DIFFERS — "a
-    manifest already sits at this key … this run is graded only on a manifest
-    whose run_id DIFFERS from it". The identity-based semantics existed in
-    the fleet; this detector was the one consumer still testing existence.
-
-    **Time ordering, not a dispatch id, and why.** The strongest form is for
-    the dispatcher to write its `dispatch_id` into the record and the runner
-    to echo it into the manifest, then match on identity. That needs a
-    producer change on both sides — the dispatcher lives in `nous-ergon-ops`
-    and the echo in `crucible.runner` — so it is not this change. `started`
-    is REQUIRED on every `run_manifest.v2` document, and a manifest whose run
-    began before the dispatch was made cannot be that dispatch's, which is
-    the whole of what the waiter's run_id comparison establishes. A manifest
-    that carries a `dispatch_id` matching the record is honoured first, so
-    the stronger form needs no change here when it lands.
-
-    **`started` absent or unparseable does not clear.** The same posture
-    `check_feature_layer_provenance` takes for UNREADABLE: a manifest we
-    cannot age is a manifest we cannot use to clear anything, and it pages
-    saying so.
+    A manifest that names this dispatch's id clears it. Otherwise a run that started before
+    the dispatch cannot be its own. A manifest without a readable `started` clears nothing and
+    pages.
     """
     read = read_manifests_under(store, prefix)
     if read.listing_problem is not None:
@@ -1338,19 +920,15 @@ def _manifest_clears_dispatch(
     )
 
 
-#: `crucible.migrate.run_migrate_code_sha`/`run_migrate_arm_filed_on` stamp
-#: `migration_run_id` from `dt.datetime.now(dt.UTC)` at the START of the run,
-#: in this exact format — the one thing about a `NON_JOB_HANDLERS` record
-#: that is time-ordered, since it carries no `started` field the way a
-#: `run_manifest.v2` document does.
+#: How `crucible.migrate` stamps `migration_run_id` at the start of a run: the only time a
+#: `NON_JOB_HANDLERS` record carries.
 _MIGRATION_RUN_ID_FORMAT = "%Y%m%dT%H%M%S%fZ"
 
 
 def _parse_migration_run_id(run_id: str) -> dt.datetime | None:
-    """``run_id`` as the UTC instant it encodes, or ``None`` for a shape this
-    does not recognise — e.g. `migrate.history`'s own `ctx.run_id` (a ULID),
-    which shares :data:`crucible.keys.MIGRATIONS_ROOT` but is not a record
-    from either non-job handler."""
+    """``run_id`` as the UTC instant it encodes, or ``None`` for another shape, such as the ULID
+    `migrate.history` files under the same root.
+    """
     try:
         return dt.datetime.strptime(run_id, _MIGRATION_RUN_ID_FORMAT).replace(tzinfo=dt.UTC)
     except ValueError:
@@ -1358,33 +936,14 @@ def _parse_migration_run_id(run_id: str) -> dt.datetime | None:
 
 
 def _migration_clears_dispatch(store: Store, dispatched_at: dt.datetime) -> _ClearingVerdict:
-    """Does ANY migration record under :data:`crucible.keys.MIGRATIONS_ROOT`
-    postdate ``dispatched_at``?
+    """Does any migration record under :data:`crucible.keys.MIGRATIONS_ROOT` postdate
+    ``dispatched_at``?
 
-    `alpha-engine-config-I11022`'s residual finding, posted after the
-    dispatch-script fix landed (`nous-ergon-ops-PR1322`):
-    `evaluate_dispatch_absence` graded every dispatch against
-    `manifest_prefix(job, trading_day)`, which a `crucible.cli.NON_JOB_HANDLERS`
-    member (`migrate.code_sha`, `migrate.arm_filed_on`) never writes — same
-    premise error as the waiter's, one repair layer over. Both handlers file
-    their only durable record at `migrations/{trading_day}/{run_id}.json`,
-    keyed by a `trading_day` the box resolves from ITS OWN CLOCK at run time
-    (see the module comment above `run_migrate_arm_filed_on`), which this
-    sweep cannot predict from the dispatch record alone — so this lists the
-    whole root rather than guessing one day.
+    A `crucible.cli.NON_JOB_HANDLERS` member writes no run manifest, only such a record, under
+    a trading day the box takes from its own clock. So the whole root is listed
+    (`alpha-engine-config-I11022`).
 
-    **The rule is lifted, not invented** (`policy-shared-code`'s
-    second-adoption trigger): identical identity rule to
-    `nous-ergon-ops/scripts/lib/crucible_manifest_wait.sh`'s
-    `crucible_wait_for_new_migration_record` — a record is this dispatch's
-    evidence only if it postdates the dispatch, over the whole prefix rather
-    than one key.
-
-    **Not per-job, and that ambiguity is inherited, not introduced here.** A
-    migration record carries no `job` field — both handlers write the
-    identical document shape to the identical prefix — so a page for
-    `migrate.code_sha` clears on evidence that `migrate.arm_filed_on`
-    produced, and vice versa, exactly as the synchronous shell waiter would.
+    The record names no job, so one of these handlers can clear a dispatch of another.
     """
     listed = _list_manifest_keys(store, MIGRATIONS_ROOT)
     if listed.problem is not None:
@@ -1418,35 +977,13 @@ def indistinguishable_invocation_findings(
     days: Sequence[dt.date],
     registry: dict[str, Component] | None = None,
 ) -> list[IndistinguishableInvocation]:
-    """Every manifest key in the window that N runs of one job overwrite.
+    """Every manifest key in the window that several runs of one job overwrote.
 
-    **The class** (`alpha-engine-config-I10967`, re-scoped on its own
-    measurement). `crucible.keys.manifest_key` writes
-    `runs/{job}/{trading_day}/run.json` when a job passes no
-    ``discriminator``, so a job invoked twice on one trading day records only
-    its LAST invocation and every earlier run becomes indistinguishable from
-    a run that never happened. Measured 2026-09-17:
-    `runs/experiment.new/2026-09-11/run.json` carries SEVEN object versions
-    at 00:23:41–00:24:29Z, matching seven arm-register appends second for
-    second; the surviving version reads `rows_out: 1` and names one register.
-    Six runs' lineage was overwritten by the seventh, and the appends did go
-    through `run_job` — what defeated the record was the key, not a missing
-    manifest.
+    A job without a ``discriminator`` that runs twice on one trading day keeps only its last
+    manifest (`alpha-engine-config-I10967`). The jobs checked are every active row whose
+    `dispatch` is `null`: nothing bounds how often those run.
 
-    **Derived over the whole registry, never an enumerated list.** The domain
-    is every ACTIVE row whose `dispatch` is `null`: a clock-started row is
-    fired once per trading day by its cron or by the arc, so its single key
-    is bounded by the thing that starts it, while nothing bounds how often an
-    on-demand row is invoked. There is no allowlist of jobs exempt from this
-    — a new on-demand row joins the domain the moment it is added to
-    `components.yaml`, which is what `alpha-engine-config-I10969`'s bare
-    `{"deploy"}` literal is the counter-example to.
-
-    **`no data` is not a pass.** A prefix that cannot be listed raises
-    through :class:`StoreAccessError`: a finding here is only honest over a
-    window in which the store was fully readable, and an empty listing taken
-    from a denial would report "nothing overwrites anything" about a store
-    nobody could read.
+    A prefix that cannot be listed raises :class:`StoreAccessError`; no data is not a pass.
     """
     reg = registry if registry is not None else load_registry()
     findings: list[IndistinguishableInvocation] = []
@@ -1487,19 +1024,8 @@ def indistinguishable_invocation_metric(
 ) -> dict[str, Any]:
     """A MetricRecord over :func:`indistinguishable_invocation_findings`.
 
-    `unmeasurable`, not OK and not BREACH, and that is the whole point. A key
-    N runs overwrite does not tell us that anything went wrong — it tells us
-    the record cannot answer the question, which is its own state and is
-    never folded into green (`observability-policy` §8.3; the status value is
-    the arena's own lowercase spelling, forwarded by the manifest schema's
-    closed `metricRecord.status` enum, exactly as
-    `crucible.release_lock_sweep.release_lock_metric` uses it).
-
-    It is deliberately NOT a page. The condition is standing rather than
-    eventful — it holds for as long as those jobs pass no discriminator — and
-    a nightly page for a condition nobody can clear tonight is how a channel
-    gets muted. It renders on the console as `unmeasurable` every night until
-    the producers are discriminated.
+    `unmeasurable`, because an overwritten key says that the record cannot answer, not that
+    something went wrong. Not a page: the condition stands until the job gets a discriminator.
     """
     jobs = sorted({f.job for f in findings})
     if findings:
@@ -1533,12 +1059,8 @@ def indistinguishable_invocation_metric(
 
 
 def on_demand_graded_jobs(registry: dict[str, Component] | None = None) -> list[str]:
-    """The domain of :func:`indistinguishable_invocation_findings`, derived.
-
-    Exposed so the metric's ``n_samples`` is the number of rows really
-    graded rather than a constant that keeps reading as coverage after the
-    registry grows — a component emitting nothing is not healthy, it is
-    unobserved.
+    """The jobs :func:`indistinguishable_invocation_findings` checks, for the metric's
+    ``n_samples``.
     """
     reg = registry if registry is not None else load_registry()
     return sorted(
@@ -1557,86 +1079,25 @@ def evaluate_dispatch_absence(
     describe_instance_state_reason: Callable[[str], InstanceReading] | None = None,
     read_box_log_tail: Callable[[str, str], str | None] | None = None,
 ) -> list[Page]:
-    """Page for every ON-DEMAND dispatch whose manifest never appeared.
+    """Page for every on-demand dispatch whose manifest never appeared.
 
-    `alpha-engine-config-I10134`. This is the third *input* to the absence
-    condition, not a third page condition (§4.6's two conditions stand): a
-    dispatch record older than :data:`DISPATCH_ABSENCE_HORIZON` with no
-    manifest at its expected key is exactly the ABSENCE condition
-    (:func:`evaluate_absence`) applied to a job `components.yaml` cannot
-    grade at all, because an on-demand job (`data.heal`: `deadline: null`)
-    carries no schedule and no deadline for that function to read.
+    The absence condition for jobs without a schedule or a deadline
+    (`alpha-engine-config-I10134`). The dispatcher records each request at
+    `crucible.keys.dispatch_key` before it starts a box. This finds the trading day each run
+    binds to and pages when that dispatch's own manifest (:func:`_manifest_clears_dispatch`)
+    is not there past ``horizon``, or as soon as the box has recorded its end
+    (:func:`_dispatch_has_ended`).
 
-    Every dispatch made by the v2 dispatcher writes a record at
-    `runs/_dispatch/{job}/{dispatch_id}.json` before `RunInstances` returns
-    (`crucible.keys.dispatch_key`) — job, args, instance id, requester,
-    dispatch time. This function lists every one of them, resolves the
-    trading day THAT DISPATCH'S RUN will bind to
-    (:func:`_dispatch_target_trading_day`), and pages when no manifest THIS
-    DISPATCH wrote is there past the horizon.
+    Records older than :data:`CATCH_UP_TRADING_DAYS` are not graded, because they are never
+    removed. Pages group with the scheduled absences of the same trading day.
 
-    **Identity, not existence** (`alpha-engine-config-I10981`). The clearing
-    predicate used to be the mere existence of a manifest key, and an
-    undiscriminated job's key is reused by every run for the same trading
-    day — so a re-dispatch over a range that was healed before was cleared by
-    the PREVIOUS run's `status: ok` manifest, and a chunk that died four
-    minutes in was invisible at precisely the artifact anyone would check.
-    :func:`_manifest_clears_dispatch` is the predicate now, and it has three
-    outcomes rather than two: a manifest that predates the dispatch pages,
-    and a manifest that cannot be read pages, because only evidence of THIS
-    run is a clear.
+    The page says why the box ended (:func:`_classify_dispatch_absence`) and, for one part of
+    a `--gap`, how many of the other parts landed (:func:`_gap_fanout_detail`).
 
-    **Bounded by the same catch-up window as everything else.** A record
-    older than :data:`CATCH_UP_TRADING_DAYS` trading days is not graded: a
-    dispatch record is written once and never rewritten, so an unbounded scan
-    grows for the life of the store and one dispatch that genuinely never
-    landed is re-evaluated every night forever. The manifest is the durable
-    record; this is the sweep's short-lived proof-of-request.
-
-    A dispatch inside the horizon is not yet due and is silently skipped —
-    the same "only past deadlines are evaluated" rule :func:`evaluate_absence`
-    states for scheduled jobs, so a box mid-run does not page for being slow.
-    **Unless the box has recorded its own end** (`alpha-engine-config-I11032`,
-    :func:`_dispatch_has_ended`): a dispatch with an exit record is not
-    mid-run, so it is graded at once whatever its age.
-
-    Grouped by :func:`cause_key` exactly like a scheduled absence: an
-    on-demand dispatch that never lands and a scheduled job absent on the
-    same trading day share `cause_key` `"absence:{trading_day}"`, so an
-    operator reading one incident sees both — the point of §9.3's "one page
-    naming every member", not two pages for one bad day.
-
-    ``access_faults``: the same split :func:`evaluate_absence` uses — pass a
-    list to keep evaluating past an unreadable prefix and let the caller
-    raise after paging what it found; leave it ``None`` for the loud default.
-
-    **The page says WHY, from evidence that still exists**
-    (`alpha-engine-config-I10149` part B, repaired by `-I11049`/`-I11050`).
-    `_classify_dispatch_absence` walks a three-rung ladder — the box's own
-    exit record, then its CloudWatch stream, then `ec2:DescribeInstances` —
-    so the page names the exit code and the failing line instead of ending
-    "investigate the box directly". The EC2 rung is LAST because it is the
-    one that cannot answer: measured 2026-09-18, all six instances named by
-    that night's pages were already purged from `DescribeInstances`, which
-    keeps a terminated instance for ~1h against this detector's 3h horizon.
-
-    This is text added to the existing ABSENCE condition, never a third
-    condition (§4.6's two stand), and it never suppresses the page: a failure
-    on any rung folds into the reason rather than swallowing the page itself.
-    ``describe_instance_state_reason`` and ``read_box_log_tail`` are the
-    injection points for tests — leave them ``None`` for the real
-    `ec2:DescribeInstances` / `logs:GetLogEvents` calls.
-
-    **And the page grades the SET when there is one**
-    (`alpha-engine-config-I11051`): a dispatch carrying `--gap` is one chunk
-    of a fan-out, and :func:`_gap_fanout_detail` says how many of its
-    siblings landed, so seven of eight healing stops being indistinguishable
-    from eight of eight.
+    ``access_faults`` works as in :func:`evaluate_absence`. ``describe_instance_state_reason``
+    and ``read_box_log_tail`` are for tests.
     """
-    # `crucible.cli` imports `crucible.gate`, which imports this module — a
-    # module-level import here would cycle (`alpha-engine-config-I11022`
-    # residual finding). Same handler-shape source of truth the dispatch
-    # script and its lockstep guard already read.
+    # `crucible.cli` imports this module through `crucible.gate`.
     from crucible.cli import NON_JOB_HANDLERS  # noqa: PLC0415 - avoids an import cycle
 
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
@@ -1662,12 +1123,7 @@ def evaluate_dispatch_absence(
                 raise StoreAccessError(problem)
             access_faults.append(problem)
             continue
-        # `alpha-engine-config-I9847` (wave 2): validated through
-        # `DispatchRecordDocument` rather than indexed straight off the raw
-        # dict — see that model's docstring. `extra="allow"` and every field
-        # optional/defaulted means this only ever refuses a field present
-        # with the WRONG TYPE (e.g. `args` written as a list); that used to
-        # reach `args_synthetic_marker`/`_parse_dispatch_time` unnamed.
+        # Refuses only a field of the wrong type.
         try:
             dispatch = DispatchRecordDocument.model_validate(read.document)
         except ValidationError as exc:
@@ -1677,9 +1133,7 @@ def evaluate_dispatch_absence(
             access_faults.append(problem)
             continue
         args = dispatch.args
-        # The dispatch record's argv is the operator statement one layer
-        # above the manifest, and it is all there is: an absence page exists
-        # precisely because no manifest was written to read `run_mode` off.
+        # There is no manifest to read `run_mode` from, so the recorded arguments must tell.
         synthetic = args_synthetic_marker(args)
         dispatched_at = _parse_dispatch_time(dispatch.dispatched_at_utc)
         if dispatched_at is None:
@@ -1701,14 +1155,7 @@ def evaluate_dispatch_absence(
             continue
         if moment - dispatched_at < horizon and not _dispatch_has_ended(store, job, dispatch_id):
             continue
-        # The same window that bounds the other two inputs (`days_to_evaluate`),
-        # applied to the one input that had no bound at all. A dispatch record
-        # is written once and never rewritten, so without this the set of things
-        # the sweep grades grows for the life of the store and a single dispatch
-        # that genuinely never landed is re-evaluated every night forever. The
-        # manifest is the durable record; a dispatch record is the sweep's
-        # short-lived proof-of-request, and it is answerable for it over exactly
-        # the window it is answerable for everything else.
+        # The same window as the other inputs; a dispatch record is never removed.
         if resolve_trading_day(dispatched_at) < oldest_graded_day:
             continue
         trading_day = _dispatch_target_trading_day(job, args, dispatched_at)
@@ -1761,19 +1208,9 @@ def evaluate_dispatch_absence(
 def _dispatch_has_ended(store: Store, job: str, dispatch_id: str) -> bool:
     """Has this dispatch's box recorded its own end?
 
-    `alpha-engine-config-I11032`. The exit record is written from the box's
-    EXIT trap, after the job and its manifest write have both returned, so
-    its presence means the run is over, not slow. That is the end condition
-    the horizon only approximates. A dispatch that has one is graded on the
-    first sweep after it, and :data:`DISPATCH_ABSENCE_HORIZON` governs only a
-    box that recorded no end.
-
-    Only a record that validates counts. An absent record means "no end
-    recorded" and the horizon applies, as it did before. An unreadable or
-    non-conforming one is a defect in the writer, and it is NOT treated as an
-    end: the horizon still applies, and once the dispatch is due
-    :func:`_classify_dispatch_absence` names the defect in the page. Treating
-    it as an end would grade a box that may still be running.
+    The box writes its exit record after the job and its manifest are done, so with one the
+    run is over and not slow (`alpha-engine-config-I11032`). An absent or unreadable record
+    does not count as an end, because the box may still be running.
     """
     return isinstance(_read_dispatch_exit_record(store, job, dispatch_id), DispatchExitDocument)
 
@@ -1781,17 +1218,9 @@ def _dispatch_has_ended(store: Store, job: str, dispatch_id: str) -> bool:
 def _successor_dispatch_present(store: Store, job: str, dispatch_id: str) -> bool | None:
     """Does a re-dispatch record for ``dispatch_id`` exist?
 
-    `alpha-engine-config-I11051`. A reclaimed attempt is re-launched by the
-    dispatcher under `{prior}-r{n}`, and the reclaimed attempt writes NO
-    manifest on the ground that the successor will. Nothing checked that the
-    successor happened, so an unkept promise looked exactly like a kept one:
-    measured 2026-09-15, one of eight EDGAR re-heal chunks was reclaimed, its
-    re-dispatch raised inside the dispatcher Lambda, and ~7 months of
-    sessions went un-re-healed for three days with no surface saying so.
-
-    ``None`` when the store could not be asked — an unanswerable question is
-    reported as unanswered, never as "no successor", which would page a kept
-    re-dispatch as a broken one.
+    A reclaimed attempt writes no manifest because the dispatcher will launch
+    `{prior}-r{n}`; this checks that it did (`alpha-engine-config-I11051`). ``None`` when the
+    store could not be asked.
     """
     for n in range(2, MAX_DISPATCH_ATTEMPTS + 1):
         try:
@@ -1812,22 +1241,11 @@ def _gap_fanout_detail(
     moment: dt.datetime,
     horizon: dt.timedelta,
 ) -> str:
-    """ " — chunk N of M for gap X", or "" when this dispatch is not one of a set.
+    """`— chunk N of M for gap X`, or "" when this dispatch is not one of a set.
 
-    `alpha-engine-config-I11051` deliverable 4: **grade the layer, not the
-    dispatch.** A `--gap` is healed by fanning it out over chunks, and seven
-    of eight succeeding was indistinguishable from eight of eight on every
-    surface — each chunk is its own dispatch, and a page about one box says
-    nothing about the set it belongs to.
-
-    Rendered into the EXISTING absence page rather than emitted as a new
-    condition: §4.6's two conditions stand, and the page that already fires
-    for the missing chunk is the right carrier for the sentence saying the
-    layer is now inconsistent across that boundary.
-
-    Silent (``""``) for anything that is not a gap fan-out, and silent when
-    the store cannot be listed — the page itself is not conditional on this
-    enrichment succeeding.
+    A `--gap` is healed in parts, each its own dispatch, so a page about one box should say
+    how the set stands (`alpha-engine-config-I11051`). Also "" when the store cannot be
+    listed: the page does not depend on this.
     """
     gap = _flag_value(args, "--gap")
     if not gap:
@@ -1844,9 +1262,7 @@ def _gap_fanout_detail(
             continue
         read = read_listed_document(store, key)
         if read.problem is not None or read.document is None:
-            # An unreadable sibling is not a hole in the fan-out and is not
-            # this sentence's business — `evaluate_dispatch_absence` pages on
-            # it in its own right, from the same read, one loop up.
+            # Not this sentence's business; `evaluate_dispatch_absence` pages on it.
             continue
         document = read.document
         sibling_args = document.get("args")
@@ -1871,34 +1287,24 @@ def _gap_fanout_detail(
     )
 
 
-#: How far either side of a dispatch a sibling chunk of the same `--gap` is
-#: taken to belong to the same fan-out. A gap is fanned out in one burst (the
-#: eight EDGAR chunks on 2026-09-15 went out over 55 seconds); a day is
-#: generous headroom for a slow dispatcher without folding a LATER, separate
-#: heal of the same gap into the same set.
+#: How far either side of a dispatch another part of the same `--gap` still belongs to the
+#: same set. They go out within minutes.
 _GAP_FANOUT_WINDOW = dt.timedelta(days=1)
 
-#: `crucible.runner.MAX_ATTEMPTS`, restated to avoid an import cycle
-#: (`crucible.runner` imports this module). The lockstep is asserted by
-#: `tests/test_cli_and_alerts.py`, never left to two constants agreeing.
+#: `crucible.runner.MAX_ATTEMPTS`, restated to avoid an import cycle.
+#: `tests/test_cli_and_alerts.py` holds the two equal.
 MAX_DISPATCH_ATTEMPTS = 2
 
 
-#: `alpha-engine-config-I11050`: lifted to `crucible.dispatch_argv` on its
-#: second adoption (`policy-shared-code`) — `crucible.dispatch_exit` needs the
-#: SAME answer to "which manifest does this dispatch bind to" when the run
-#: left no breadcrumb, and a second private copy of this derivation is exactly
-#: what `alpha-engine-config-I11048` cost. Re-bound here under the private
-#: names this module's callers and tests already use.
+#: The names this module's callers and tests use for what lives in `crucible.dispatch_argv`.
 _dispatch_target_trading_day = dispatch_target_trading_day
 _flag_value = flag_value
 
 
 def _parse_dispatch_time(raw: Any) -> dt.datetime | None:
-    """`dispatched_at_utc` as a timezone-aware datetime, or ``None`` if it
-    is not one — never a raise here, since a corrupt field is exactly the
-    "cannot be graded" case :func:`evaluate_dispatch_absence` folds into a
-    page rather than aborting the whole sweep for one bad record."""
+    """`dispatched_at_utc` as a timezone-aware datetime, or ``None``. Never raises: one bad
+    record becomes a page and does not stop the sweep.
+    """
     if not isinstance(raw, str) or not raw:
         return None
     try:
@@ -1914,21 +1320,10 @@ def evaluate_failure(
     registry: dict[str, Component] | None = None,
     access_faults: list[str] | None = None,
 ) -> list[Page]:
-    """Page for every manifest written with `status: failed`.
+    """Page for every manifest written with `status: failed`, over :func:`days_to_evaluate`.
 
-    The page's reason is the manifest's `reason` VERBATIM. Re-deriving a
-    cause here would let the page and the artifact disagree, and an operator
-    reading two accounts of one failure has to work out which is authoritative
-    before doing anything about it.
-
-    A manifest that will not parse or will not validate is itself a failure
-    page: an unreadable manifest is indistinguishable from a lie, and reading
-    past it would drop the very run most likely to be broken.
-
-    **Every day the sweep is answerable for**, not only today's — see
-    :func:`days_to_evaluate`. A `status: failed` manifest written on a day
-    the sweep did not run used to go unpaged forever once the trading day
-    advanced past it.
+    The page's reason is the manifest's own, word for word. A manifest that does not parse or
+    validate is a failure page too.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     reg = registry if registry is not None else load_registry()
@@ -1937,26 +1332,11 @@ def evaluate_failure(
         for name, component in sorted(reg.items()):
             if component.lifecycle != "ACTIVE":
                 continue
-            # A job that carries a discriminator (experiment.run/grade by
-            # slot, alerts.sweep by calendar_date) can have written several
-            # manifests under this trading day; each is its own writer and
-            # each is checked, rather than the single bare key that used to
-            # be the only place a failure could be recorded — and the only
-            # one four colliding writers could share (alpha-engine-config-I9781).
-            # One guarded prefix reader (`crucible.documents`), never a listing
-            # parsed key by key: it keeps manifests only — `report.morning`'s
-            # delivered `message.txt` is filed under its own manifest prefix
-            # by design and used to page a FAILURE for a job that succeeded,
-            # every night (alpha-engine-config-I9900) — and it turns a manifest
-            # whose body is an array or a string into a fault instead of an
-            # `AttributeError` out of the sweep (alpha-engine-config-I9931).
+            # Every manifest under the prefix, because a job with a discriminator writes several.
+            # One that is not a JSON object is a fault, not an exception.
             listed = read_manifests_under(store, manifest_prefix(name, trading_day.isoformat()))
             if listed.listing_problem is not None:
-                # Same split as the absence condition (I9960): a prefix we
-                # could not LIST tells us nothing about whether a manifest
-                # there says `failed`, and it must not abort the rows we can
-                # still read. Carried out; raised by the caller after it has
-                # paged what it observed.
+                # As in :func:`evaluate_absence`: carried out, and raised after the pages went out.
                 if access_faults is None:
                     raise StoreAccessError(listed.listing_problem)
                 access_faults.append(listed.listing_problem)
@@ -1969,11 +1349,7 @@ def evaluate_failure(
                         trading_day=trading_day,
                         reason=f"manifest at {key} is unreadable: {problem}",
                         run_id=_UNPARSEABLE_RUN_ID,
-                        # No marker: the document could not be read, so
-                        # nothing declared this run synthetic. Erring toward
-                        # "real" is the safe direction — the alternative is a
-                        # corrupt manifest that pages with a "go back to
-                        # sleep" banner on it.
+                        # Unreadable, so nothing declared it synthetic; treat it as real.
                         synthetic=None,
                     )
                 )
@@ -1987,10 +1363,8 @@ def evaluate_failure(
 def failure_page(job: str, trading_day: dt.date, manifest: Mapping[str, object]) -> Page | None:
     """The failure page for one manifest, or None when it did not fail.
 
-    The ONE construction of a failure page, shared by the sweep
-    (:func:`evaluate_failure`) and the at-once page a money-path job files
-    on its own failure (:func:`page_failed_run`), so both derive the same
-    incident identity and :func:`emit` sends it once.
+    Shared by the sweep and by :func:`page_failed_run`, so that both give one incident
+    identity.
     """
     if manifest.get("status") != "failed":
         return None
@@ -2013,19 +1387,12 @@ def page_failed_run(
     transport: Callable[..., object] | None = None,
     now: dt.datetime | None = None,
 ) -> list[str]:
-    """Page one failed run AT ONCE, through the sweep's own page, grouping and bus.
+    """Page one failed run at once, through the sweep's own page, grouping and bus.
 
-    `alpha-engine-config-I16157`. The sweep runs at 21:00 ET, so a
-    `serve.daily` that fails at 22:15 ET -- no feed for the next session --
-    used to page about 23 hours later, after that session had traded without
-    it. The serving job calls this on its own failure. It is not a third page
-    condition: it is the FAILURE condition, evaluated for one manifest when
-    that manifest is written instead of at the next sweep, and the sweep's
-    later observation of the same incident advances the same bus row rather
-    than sending again (:func:`emit`).
-
-    Returns the bus keys written or advanced; ``[]`` when the manifest is
-    absent or did not fail.
+    For a job whose failure cannot wait for the nightly sweep, such as `serve.daily`
+    (`alpha-engine-config-I16157`). Not a third condition; the sweep later advances the same
+    bus row. Returns the bus keys written or advanced, ``[]`` when the manifest is absent or
+    did not fail.
     """
     key = manifest_key(job, trading_day.isoformat(), discriminator=discriminator)
     if not store.exists(key):
@@ -2047,47 +1414,22 @@ def page_failed_run(
     return emit(store, group_pages([page]), sweep_run_id=None, transport=transport, now=now)
 
 
-#: A failure page needs a run_id (Page.__post_init__), and a manifest that
-#: will not parse has none to give. This sentinel is that fact stated, rather
-#: than the check relaxed: relaxing it would let every failure page ship
-#: without correlation identity, to accommodate the rarest case.
+#: The run id of a failure page whose manifest does not parse and so has none to give.
 _UNPARSEABLE_RUN_ID = "0" * 26
 
 
-#: `alpha-engine-config-I10636`: the bound on how far back
-#: :func:`evaluate_min_active_arms` walks to find the INCIDENT's anchor day.
-#: `min_active_arms` is a standing per-slot state, not a per-trading-day
-#: event like absence/failure — the arena grades weekly, so a fresh
-#: `trading_day` every cycle would page every week for an unchanged reading,
-#: which is exactly what the issue this exists for measured against the S
-#: slot. Anchoring the page's `trading_day` at the EARLIEST cycle in this
-#: window that already read BELOW_FLOOR gives it the same `incident_key`
-#: every later sweep would derive, so :func:`emit` advances the existing bus
-#: row instead of sending again (the same "re-paging is impossible by
-#: construction" property :func:`days_to_evaluate` documents for the other
-#: two conditions). Bounded, not unbounded, so a slot stranded below its
-#: floor for a year does not go permanently silent — it re-anchors, and
-#: re-pages, on a roughly quarterly cadence instead.
+#: How far back :func:`evaluate_min_active_arms` looks for the first day of a below-floor
+#: streak. That day anchors the incident, so a standing state pages once and not every week.
+#: Bounded, so that a slot that stays below its floor pages again about once a quarter
+#: (`alpha-engine-config-I10636`).
 MIN_ACTIVE_ARMS_LOOKBACK_TRADING_DAYS = 60
 
 
 def _read_arena_cycle(store: Store, slot: str, day: dt.date) -> dict[str, Any] | None:
     """The `arena_cycle` document for ``slot`` on ``day``, or None if absent.
 
-    A present-but-unreadable document is surfaced through ``read_listed_document``'s
-    fault, not silently treated as absent — see :func:`evaluate_min_active_arms`.
-
-    `alpha-engine-config-I9847` (wave 2): the document is validated through
-    `crucible.models.ArenaCycleDocument` before being handed back — the same
-    model `crucible.arena_io.read_arena_cycle` validates its own caller
-    through — rather than trusted as a raw dict. This function's return
-    shape is UNCHANGED (still the plain dict `evaluate_min_active_arms`
-    already dict-indexes, per that model's own docstring on why manifest-
-    and-arena-cycle consumers keep reading dicts): a cycle that fails the
-    model is folded into the SAME `{"__unreadable__": ...}` sentinel a
-    parse failure already used, rather than raising, because this reader
-    must keep evaluating past one bad cycle the way it already does past an
-    unreadable one.
+    One that cannot be read or does not validate comes back as `{"__unreadable__": ...}`, so
+    that the caller can go on past it.
     """
     key = arena_cycle_key(slot, day.isoformat())
     if not store.exists(key):
@@ -2105,10 +1447,8 @@ def _read_arena_cycle(store: Store, slot: str, day: dt.date) -> dict[str, Any] |
 def _latest_arena_cycle(
     store: Store, slot: str, today: dt.date, *, access_faults: list[str] | None
 ) -> tuple[dt.date, Mapping[str, object]] | None:
-    """``slot``'s most recent graded cycle, or None when it has none to judge.
-
-    No cycle in the window is not a finding here: an absent scheduled job pages
-    through :func:`evaluate_absence`. An unreadable one goes to ``access_faults``.
+    """``slot``'s most recent graded cycle, or None when there is none in the window, which
+    :func:`evaluate_absence` covers. An unreadable one goes to ``access_faults``.
     """
     day = today
     for _ in range(MIN_ACTIVE_ARMS_LOOKBACK_TRADING_DAYS):
@@ -2136,19 +1476,11 @@ def evaluate_min_active_arms(
     now: dt.datetime | None = None,
     access_faults: list[str] | None = None,
 ) -> list[Page]:
-    """§10.1 / `alpha-engine-config-I10636`: page once per slot for a standing
-    below-floor state — never once per trading day it persists.
+    """Page once per slot that stands below its floor of active arms (§10.1).
 
-    Reuses the FAILURE condition rather than adding a third (§4.6 admits
-    exactly two): a slot below `min_active_arms` has failed to do the one
-    thing an arena cycle exists to do — produce a comparison — and `job`
-    names the slot (`slots.{slot}`) rather than a `components.yaml` row,
-    since the finding binds to a slot, not to one scheduled job's run.
-
-    Evaluates only the MOST RECENT `arena_cycle` per slot; the finding is a
-    snapshot of current standing, not a per-day series to replay. See
-    :data:`MIN_ACTIVE_ARMS_LOOKBACK_TRADING_DAYS` for why the emitted page's
-    `trading_day` is the incident's anchor day rather than today's.
+    Uses the failure condition (§4.6 admits two): such a slot cannot produce a comparison.
+    The page's job is `slots.{slot}`, and its trading day is the first day of the streak; see
+    :data:`MIN_ACTIVE_ARMS_LOOKBACK_TRADING_DAYS`. Only the latest cycle is evaluated.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     today = resolve_trading_day(moment)
@@ -2188,14 +1520,8 @@ def evaluate_min_active_arms(
                 continue
             run_id = manifest_run_id
 
-        # The incident's anchor: walk backward from the latest below-floor
-        # cycle to the EARLIEST one in an unbroken below-floor streak, bounded
-        # by the same lookback. The arena grades weekly (§4.4), so most
-        # trading days in between carry no cycle artifact at all — those are
-        # SKIPPED, not treated as a break, or the walk would stop on the very
-        # first non-cycle day and anchor at `latest_day` every time, which is
-        # the re-page-every-week defect this function exists to close. Only a
-        # cycle that actually READ (OK, or unreadable) ends the streak.
+        # Walk back to the first day of the below-floor streak. Most trading days have no cycle and
+        # are skipped; only a cycle that was read ends the streak.
         anchor = latest_day
         probe = previous_trading_day(anchor)
         steps = 0
@@ -2261,16 +1587,13 @@ def evaluate_served_champion(
 ) -> list[Page]:
     """Page a slot whose pointer serves another arm than its latest cycle chose.
 
-    The trader follows the pointer, so this is a book traded on an arm the weekly
-    run did not pick: a cycle graded again after `promote`, a pointer written past
-    it, or a seated arm the register retired. Each run involved can be `ok`, so
-    neither condition saw it. Reuses the FAILURE condition, like
+    The trader follows the pointer, so it would trade an arm that the weekly run did not
+    pick, while every run involved is `ok`. Uses the failure condition, like
     :func:`evaluate_min_active_arms`.
 
-    Silent when the difference is a recorded choice (`promote` held the pointer for
-    a bench, an operator revert dated the cycle day, a pointer newer than the cycle),
-    when no pointer exists (the held session pages), and until `promote` finished
-    `ok` on that cycle: a failed or missing `promote` pages by itself.
+    Silent when the difference is a recorded choice (`promote` held the pointer, an operator
+    reverted, or the pointer is newer than the cycle), when there is no pointer, and until
+    `promote` finished `ok` on that cycle.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     today = resolve_trading_day(moment)
@@ -2328,17 +1651,16 @@ def evaluate_served_champion(
     return pages
 
 
-#: `alpha-engine-config-I13057`: the job whose HELD session pages, and the
-#: metric that says whether it served. Stated here, not imported from
-#: `crucible_trader`: the trader depends on this package, never the reverse.
+#: The trader's session job, and the metric that says whether it served the day. Stated here
+#: because the trader depends on this package and not the reverse.
 TRADER_SESSION_JOB = "trader.session"
 SESSION_SERVED_METRIC = "trader_session_served"
 
 
 def _session_served(manifest: Mapping[str, object]) -> tuple[bool, str] | None:
-    """``(served, status_reason)`` from the session's served metric, or None
-    when the manifest records no such metric. A non-numeric value is read as
-    not served: a flag nobody can read has not said the day was served."""
+    """``(served, status_reason)`` from the session's served metric, or None without one. A
+    value that is no number reads as not served.
+    """
     rows = manifest.get("metrics")
     if not isinstance(rows, list):
         return None
@@ -2361,27 +1683,15 @@ def evaluate_held_session(
     registry: dict[str, Component] | None = None,
     access_faults: list[str] | None = None,
 ) -> list[Page]:
-    """`alpha-engine-config-I13057`: page for a trading day the trader HELD.
+    """Page for a trading day on which the trader held (`alpha-engine-config-I13057`).
 
-    `crucible_trader.daily_session` records a held session (no champion, feed
-    or construction input for the day) as `status: ok` with
-    `trader_session_served = 0`, deliberately: a hold is not a failed run.
-    That left the one shape neither condition saw. The manifest exists, so
-    there is no ABSENCE; it is `ok`, so there is no FAILURE. The 2026-10-06
-    hold ("no champion pointer for slot 's'") was found by a person reading
-    manifests (nous-ergon-ops#1998).
+    A held session is `ok` with `trader_session_served = 0`, so neither condition sees it.
+    Uses the failure condition, like :func:`evaluate_min_active_arms`, with the trader's own
+    reason.
 
-    Reuses the FAILURE condition rather than adding a third (§4.6 admits
-    exactly two), as :func:`evaluate_min_active_arms` does: a trading day the
-    trader did not serve is a day the job failed to do the one thing it
-    exists to do. The page carries the trader's own hold reason verbatim.
-
-    A day pages only when NO `ok` manifest for it served: a re-run that
-    served clears an earlier hold. A `failed` manifest is left to
-    :func:`evaluate_failure`, which already pages it, and an unreadable one
-    likewise. An `ok` manifest with no served metric pages too: every `ok`
-    path in the trader records it, so its absence is a contract break that
-    would otherwise blind this rule.
+    A day pages only when none of its `ok` manifests served. An `ok` manifest without the
+    metric pages too, because the trader always records it. Failed and unreadable manifests
+    are left to :func:`evaluate_failure`.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     reg = registry if registry is not None else load_registry()
@@ -2394,16 +1704,11 @@ def evaluate_held_session(
             store, manifest_prefix(TRADER_SESSION_JOB, trading_day.isoformat())
         )
         if listed.listing_problem is not None:
-            # Not appended: `evaluate_failure` lists this same prefix in the
-            # same sweep and carries the identical problem out through
-            # `access_faults`, so the sweep still exits non-zero naming it.
+            # Not collected: `evaluate_failure` lists the same prefix and reports it.
             if access_faults is None:
                 raise StoreAccessError(listed.listing_problem)
             continue
-        # Keyed by synthetic marker (None = production), so a synthetic
-        # replay's served session never clears a held production day and a
-        # production page never carries a synthetic marker (Codex finding
-        # 85448a6184b9fea4): each population is judged on its own manifests.
+        # Keyed by synthetic marker (None is production), so that a replay never clears a real day.
         served: set[str | None] = set()
         unserved: dict[str | None, list[tuple[str, str]]] = {}
         for _key, manifest in listed.documents:
@@ -2446,26 +1751,18 @@ def evaluate_held_session(
     return pages
 
 
-#: `alpha-engine-config-I13334`: the label a missing or failed order book
-#: pages under, and the trader row that says whether it was written
-#: (crucible-trader `crucible_trader.order_book`). NOT a runner job, like
-#: :data:`BACK_OFFICE_JOB`: a page under `trader.session` itself would share an
-#: incident with that job's FAILURE or HELD page on the same day, and "the
-#: session did not run" and "the session ran but its book was not kept" are
-#: different things to go and do.
+#: The label a missing order book pages under, and the metric that says whether it was
+#: written. Not a job name: sharing `trader.session` would merge two different incidents.
 ORDER_BOOK_JOB = "trader.order_book"
 ORDER_BOOK_METRIC = "trader_order_book_written"
-#: The first trading day whose served session owes an order book: the trader
-#: began writing it (and the row) on the 2026-11-05 morning session, which
-#: binds to 2026-11-04. A day before this has no book by design, and grading
-#: it would page every served session the trader ran before the book existed.
+#: The first trading day whose served session owes an order book.
 ORDER_BOOK_REQUIRED_FROM = dt.date(2026, 11, 4)
 
 
 def _order_book_reading(manifest: Mapping[str, object]) -> tuple[bool, str]:
-    """``(written, reason)`` from a served session's order-book row. An absent
-    row is not written: every trader release since the book existed records
-    it, so its absence is a pin that lost the book, not a book that was kept."""
+    """``(written, reason)`` from a served session's order-book row. Without a row it was not
+    written, because every trader release records one.
+    """
     rows = manifest.get("metrics")
     for row in cast("list[object]", rows) if isinstance(rows, list) else []:
         if not isinstance(row, dict):
@@ -2486,22 +1783,11 @@ def evaluate_order_book(
     registry: dict[str, Component] | None = None,
     access_faults: list[str] | None = None,
 ) -> list[Page]:
-    """`alpha-engine-config-I13334`: page when a served session's order book
-    was not written.
+    """Page when a served session's order book was not written (`alpha-engine-config-I13334`).
 
-    `crucible_trader.order_book.record_order_book` never raises into the
-    session, by design (a no-trade day is worse than a missing record), so a
-    failed write is an `ok` manifest with `trader_order_book_written` at FAIL.
-    Neither condition saw it: the manifest exists (no ABSENCE) and is `ok` (no
-    FAILURE). 2026-11-04's book failed on `AccessDenied` and paged nobody.
-
-    Reuses the FAILURE condition rather than adding a third (§4.6 admits
-    exactly two), as :func:`evaluate_held_session` does. Only an `ok` manifest
-    that SERVED owes a book: a failed manifest pages through
-    :func:`evaluate_failure`, a held one through :func:`evaluate_held_session`,
-    and no manifest through the ABSENCE condition. A day pages only when no
-    served `ok` manifest for it wrote the book, judged per synthetic marker so
-    a replay never clears a production day.
+    A failed write never stops the session, so the manifest is `ok` and neither condition
+    sees it. Uses the failure condition, like :func:`evaluate_held_session`. Only an `ok`
+    manifest that served owes a book, and a replay never clears a production day.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     reg = registry if registry is not None else load_registry()
@@ -2516,8 +1802,7 @@ def evaluate_order_book(
             store, manifest_prefix(TRADER_SESSION_JOB, trading_day.isoformat())
         )
         if listed.listing_problem is not None:
-            # Not appended: `evaluate_failure` lists this same prefix in the
-            # same sweep and carries the identical problem out.
+            # Not collected: `evaluate_failure` lists the same prefix and reports it.
             if access_faults is None:
                 raise StoreAccessError(listed.listing_problem)
             continue
@@ -2561,37 +1846,19 @@ def evaluate_order_book(
     return pages
 
 
-#: `alpha-engine-config-I13129`: the job whose manifest carries the back
-#: office's control readings, the label their page goes out under, and the
-#: metric rows that say a control failed. Stated here, not imported from
-#: `crucible_trader`, for the reason `TRADER_SESSION_JOB` gives.
+#: The job whose manifest carries the back office's control readings.
 TRADER_RECONCILE_JOB = "trader.reconcile"
-#: NOT a runner job: a label, like :data:`SHADOW_BOOKS_JOB`. A page under
-#: `trader.reconcile` itself would share an incident with that job's FAILURE
-#: page on the same day, and "the broker disagrees" and "the books did not
-#: tie, or a person has not decided yet" are different things to go and do.
+#: The label a back-office break pages under. Not a job name: sharing `trader.reconcile`
+#: would merge "the broker disagrees" with "the books do not tie".
 BACK_OFFICE_JOB = "trader.back_office"
-#: The dedicated row (crucible-trader step 5e): FAIL while any queue item is
-#: older than the back office's age limit (3 trading days).
+#: FAIL while any queue item is older than the back office's age limit.
 EXCEPTION_OVERDUE_METRIC = "exception_queue_overdue"
-#: The row every trader release that files a score carries: WATCH exactly
-#: while an item is overdue (crucible-trader `file_exception_score`). Read
-#: only when the dedicated row is absent, so a trader PINNED before that row
-#: existed still pages.
+#: The older row with the same reading: WATCH while an item is overdue. Read only when the
+#: dedicated row is absent.
 EXCEPTION_SCORE_METRIC = "exception_score_filed"
-#: Every row a back-office step (crucible-trader steps 5b-5h) files, whose
-#: FAIL is a back-office break that must not stay silent (I13129: "each check
-#: raises a break when it fails rather than staying silent"; I13598: an
-#: unfiled score paged nobody for three days). Each step reports a row and
-#: none raises. `ledger_book_of_record` (step 5d) is FAIL when the ledger did
-#: not post or a 1h check broke: roll-forward, completeness, break aging,
-#: period lock, the daily rebuild. `month_rebuild` (5g) is FAIL when a
-#: published close, statement or fee bill does not rebuild from raw. Its WATCH
-#: (a gap booked to suspense) is not here: that gap is a queue item, and ages
-#: there. The broker rows the same manifest carries (steps 3-5a) are NOT here:
-#: a broker break fails the reconcile run itself and pages under its job, and
-#: "the broker disagrees" is a different thing to go and do (see
-#: :data:`BACK_OFFICE_JOB`).
+#: Every back-office row whose FAIL must page (`alpha-engine-config-I13129`, `-I13598`): the
+#: steps report and never raise. The broker rows are not here, because a broker break fails
+#: the reconcile run itself.
 BACK_OFFICE_FAIL_METRICS: tuple[str, ...] = (
     EXCEPTION_OVERDUE_METRIC,
     EXCEPTION_SCORE_METRIC,
@@ -2605,8 +1872,8 @@ BACK_OFFICE_FAIL_METRICS: tuple[str, ...] = (
     "month_rebuild",
     "books_worm_retention",
 )
-#: How far back the sweep looks for the latest reading, and the longest run of
-#: days with no reading the walk back to a failing streak's first day crosses.
+#: How far back to look for the latest reading, and the longest gap without a reading that a
+#: failing streak may span.
 OVERDUE_LOOKBACK_TRADING_DAYS = 20
 
 
@@ -2641,12 +1908,10 @@ def _overdue_reading(manifest: Mapping[str, object]) -> tuple[bool, str] | None:
 
 
 def _complete_overdue_reason(store: Store, manifest: Mapping[str, object], reason: str) -> str:
-    """Recover names omitted by the producer's five-item headline limit.
+    """Add the names the producer's headline left out past its fifth item.
 
-    The dated score must match this reading's day, timestamp, count and
-    visible identities. Missing/unreadable/mismatched evidence never erases
-    the manifest's failure: the incident records the cause of incompleteness.
-    Historical readings only anchor the streak and need no score read.
+    They come from the dated score, which must match this reading's day, time, count and
+    visible items. When it does not, the incident says that the list is incomplete and why.
     """
     raw_rows = manifest.get("metrics")
     if not isinstance(raw_rows, list):
@@ -2681,8 +1946,7 @@ def _complete_overdue_reason(store: Store, manifest: Mapping[str, object], reaso
         return unavailable("source_path does not name this session's dated score")
     read = read_store_document(store, key)
     if read.document is None:
-        # A secondary evidence read failed; the primary manifest failure
-        # survives and this incident explicitly records the read's cause.
+        # The failure stands without this evidence; the incident records why it is missing.
         return unavailable(read.problem or f"{key} is absent")
     doc = cast("dict[str, object]", read.document)
     if (
@@ -2744,10 +2008,9 @@ def _latest_overdue_reading(
     *,
     with_members: bool = False,
 ) -> tuple[bool, str, str, str | None] | None:
-    """The day's reading from its LATEST reconcile run that carries one, as
-    ``(overdue, reason, run_id, synthetic)``; None when no run of the day does.
-    Any manifest status counts: a reconcile that failed on the broker still
-    filed the queue it read, and that failure pages on its own."""
+    """The day's latest reading as ``(overdue, reason, run_id, synthetic)``, or None. A failed
+    reconcile counts too: it still filed the queue it read.
+    """
     listed = read_manifests_under(
         store, manifest_prefix(TRADER_RECONCILE_JOB, trading_day.isoformat())
     )
@@ -2779,31 +2042,15 @@ def evaluate_back_office_breaks(
     registry: dict[str, Component] | None = None,
     access_faults: list[str] | None = None,
 ) -> list[Page]:
-    """`alpha-engine-config-I13129`: a back-office break pages: a queue item
-    older than the age limit (3 trading days), or a failed ledger or
-    month-rebuild check.
+    """Page a back-office break: an overdue queue item, or a failed ledger or month-rebuild check
+    (`alpha-engine-config-I13129`).
 
-    `trader.reconcile` scores the reviewer's queue (step 5e), checks the
-    ledger (5d: roll-forward, completeness, break aging, period lock, daily
-    rebuild) and rebuilds a published month from raw (5g). Each reports a
-    metric row and none raises, by design, so the reconcile verdict stays
-    the broker's. That left failed steps silent: the manifest exists (no
-    ABSENCE) and its status says nothing about them (no FAILURE). The rows
-    paged nobody; :data:`BACK_OFFICE_FAIL_METRICS` lists which now do.
+    `trader.reconcile` reports these as metric rows and does not fail on them;
+    :data:`BACK_OFFICE_FAIL_METRICS` lists the ones that page. Uses the failure condition,
+    like :func:`evaluate_held_session`.
 
-    Reuses the FAILURE condition rather than adding a third (§4.6 admits
-    exactly two), as :func:`evaluate_held_session` does: books that do not
-    tie, or a queue the back office cannot clear inside its own limit, is the
-    back office failing at the one thing it exists to do. It never reads or
-    changes the reconcile verdict.
-
-    **One incident per failing streak, not one per day.** Only the latest
-    reading counts, and the page's trading day is the FIRST day of the
-    unbroken run of failing readings ending there, like
-    :func:`evaluate_min_active_arms`. A standing backlog is one bus row and
-    one page against the two-a-month ceiling, re-observed by every sweep
-    until it clears; a day with no reading is skipped, never a break, because
-    its absence is the reconcile's own ABSENCE page.
+    One incident per failing streak: only the latest reading counts, and the page's trading
+    day is the first day of the streak. A day without a reading is skipped.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     reg = registry if registry is not None else load_registry()
@@ -2814,8 +2061,7 @@ def evaluate_back_office_breaks(
     faults_before = len(access_faults) if access_faults is not None else 0
 
     def unlistable() -> bool:
-        # One fault ends the walk: what lies beyond an unread day is unknown,
-        # and twenty copies of the same denial would bury the one that matters.
+        # One fault ends the walk; what lies beyond an unread day is unknown.
         return access_faults is not None and len(access_faults) > faults_before
 
     latest: tuple[bool, str, str, str | None] | None = None
@@ -2833,12 +2079,8 @@ def evaluate_back_office_breaks(
     _, reason, run_id, synthetic = latest
     anchor = latest_day
     probe = previous_trading_day(anchor)
-    # The bound is on a GAP of days with no reading, never on the streak's
-    # length: a streak longer than the bound would otherwise re-anchor one day
-    # later on every sweep and re-key its incident (Codex finding
-    # 1f3925eff99ee3cb). Every failing reading resets the gap, so the walk
-    # follows an unbroken streak to its first day, and it still ends once the
-    # store holds no reading for the bound's span (before the first reading).
+    # The bound is on a gap without readings, never on the length of the streak: otherwise a
+    # long streak would get a new first day, and a new incident, on every sweep.
     gap = 0
     while gap < OVERDUE_LOOKBACK_TRADING_DAYS:
         prior = _latest_overdue_reading(store, probe, access_faults)
@@ -2871,28 +2113,13 @@ def evaluate_back_office_breaks(
     ]
 
 
-#: `alpha-engine-config-I12353` gap 2: the subject an absent shadow book pages
-#: under. NOT a runner job and never a `components.yaml` row:
-#: `crucible_trader.shadow_books_daily` writes no manifest, which is exactly
-#: why nothing watched it (`crucible.models.TRADER_JOB_VALUES` says so of this
-#: producer). The name only labels the page member.
+#: The label an absent shadow book pages under. The producer is not a runner job and writes
+#: no manifest (`alpha-engine-config-I12353`).
 SHADOW_BOOKS_JOB = "trader.shadow_books"
 
-#: When `trader/shadow_books/{d}.json` must exist, as a :class:`Deadline`
-#: resolved against the session AFTER ``d`` — so the instant is "2.5h after the
-#: open of the SECOND session after d" (:func:`shadow_books_due_at`). Stated
-#: in the deadline vocabulary `components.yaml` uses rather than as a bare
-#: clock, so a weekend or an NYSE holiday moves it instead of paging.
-#:
-#: Why the second session: the producer binds to the LAST CLOSED session ``T``
-#: and advances the session before it (fills at close, held through the
-#: successor), and the executor box runs it at 11:00 New York time
-#: (crucible-executor `alpha-engine-trader-shadow-books.timer`,
-#: `TimeoutStartSec=30min`). Measured read-only 2026-11-02 over every
-#: `trader/shadow_books/*.json` in the v2 store: 18 of 18 books for d landed
-#: at 15:00-15:01Z on the second session after d (2026-10-01 -> 10-05,
-#: 2026-10-28 -> 10-30). 12:00 ET is the timer plus its 30-minute start
-#: timeout plus 30 minutes; the 21:00 ET sweep grades it the same evening.
+#: When `trader/shadow_books/{d}.json` must exist: 2.5 hours after the open of the second
+#: session after ``d`` (:func:`shadow_books_due_at`). The producer runs at 11:00 New York
+#: time on that session, with a 30-minute start timeout.
 SHADOW_BOOKS_DEADLINE = Deadline(anchor="next_open_plus", cadence="daily", offset_hours=2.5)
 
 
@@ -2909,33 +2136,12 @@ def evaluate_shadow_books_absence(
     registry: dict[str, Component] | None = None,
     access_faults: list[str] | None = None,
 ) -> list[Page]:
-    """`alpha-engine-config-I12353` gap 2: page ABSENCE for a missing shadow book.
+    """Page absence for a missing shadow book (`alpha-engine-config-I12353`).
 
-    `crucible_trader.shadow_books_daily` is not a runner job, so it has no
-    manifest and no `components.yaml` row, and :func:`evaluate_absence` cannot
-    see it. A unit that died before writing `trader/shadow_books/{d}.json`
-    (the 2026-10-15 shadow-books unit failed in the venv build) paged nobody,
-    and the phase-4 clause that reads the books only notices days later.
-
-    Reuses the ABSENCE condition (§4.6 admits exactly two): an artifact owed by
-    a deadline does not exist. The fleet freshness registry was the other
-    route, and it is not taken: its Lambda has no read on the v2 bucket, so
-    that route needs an IAM widening.
-
-    **Which days.** Every day :func:`days_to_evaluate` yields whose deadline
-    (:func:`shadow_books_due_at`) has passed. A day still before it is not
-    due. Weekends and NYSE holidays are never trading days, so they owe no
-    book, and the deadline walks the trading calendar past them.
-
-    **Bounded below by the producer's first observed book**, the rule
-    :func:`days_to_evaluate` applies to the sweep: a day before any book was
-    ever filed is a producer that had not started, not one that missed. A
-    store with no book at all is the phase-4 clause
-    `shadow_books_cover_every_active_arm`'s finding, not a page per day.
-
-    Only while `trader.session` is ACTIVE: the books are the trader's, and a
-    retired trader owes none. A listing that raises is an access fault,
-    carried out the way :func:`evaluate_absence` carries one.
+    The producer writes no manifest, so :func:`evaluate_absence` cannot see it. Checked for
+    every day of :func:`days_to_evaluate` whose deadline has passed, but not before the first
+    book ever filed, and only while `trader.session` is active. A listing that raises is an
+    access fault.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     reg = registry if registry is not None else load_registry()
@@ -2998,22 +2204,8 @@ def evaluate_shadow_books_absence(
 
 
 def bus_key(group: PageGroup) -> str:
-    """`alerts/{trading_day}/{incident_id}.json` (§9.3).
-
-    Stays here rather than in `crucible.keys` (alpha-engine-config-I9807
-    class sweep): the key is a function of `incident_id(group)`, this
-    module's own derived identity for a `PageGroup` — moving `bus_key` alone
-    would either duplicate that derivation in `crucible.keys` or make the
-    generic key module import alert-domain logic, which is backwards.
-
-    **One row per INCIDENT, not per observation.** §9.3 writes the shape as
-    `alerts/{date}/{run_id}.json`; keying on the observation's id meant the
-    nightly sweep wrote a fresh row for the same unchanged absence every
-    night — three rows, three transport sends and three counts against a
-    two-a-month ceiling for one absent artifact. The delta is deliberate and
-    it costs nothing a reader needs: `alert_id` and every member's `run_id`
-    are fields ON the row, so the join to the manifest §9.3 asks for is
-    intact, while the key is now the thing the ceiling should be counting.
+    """`alerts/{trading_day}/{incident_id}.json` (§9.3): one row per incident, not one per
+    observation. It lives here because it depends on :func:`incident_id`.
     """
     return f"alerts/{group.trading_day.isoformat()}/{incident_id(group)}.json"
 
@@ -3030,14 +2222,8 @@ def bus_row(
 ) -> dict[str, Any]:
     """The machine-readable row. §7.3: a human-only alert is invisible.
 
-    ``sent`` records what actually happened on the transport, not what was
-    intended. A row claiming delivery for a page that never left is worse
-    than no row: the response plane would read it as handled.
-
-    ``observations`` is how many sweeps have seen this incident still open.
-    It is what makes one row per incident lossless: "absent since Friday,
-    seen by three sweeps" is strictly more information than three rows that
-    each look like a separate incident.
+    ``sent`` records what happened on the transport, not what was intended. ``observations``
+    is how many sweeps have seen this incident open.
     """
     return {
         "schema_version": ALERT_BUS_SCHEMA_VERSION,
@@ -3045,20 +2231,13 @@ def bus_row(
         "alert_id_is_run_id": _alert_id_joins_to_a_manifest(group, alert_id),
         "condition": group.condition,
         "cause_key": group.cause_key,
-        # Machine-readable half of the banner. Every downstream reader — the
-        # console, `crucible.gate`'s page clauses, the response plane — can
-        # now tell a deliberate exercise from an observed failure WITHOUT
-        # recognising a sentinel ticker or a job name, which is the only form
-        # of that test that survives the next fault being induced differently.
+        # The machine-readable half of the banner.
         "synthetic": group.synthetic,
         "trading_day": group.trading_day.isoformat(),
         "dedup_key": incident_key(group),
         "incident_key": incident_key(group),
-        # `members` and `rendered` are a record of the page that WENT OUT and
-        # are never rewritten; `members_now` is the latest observation. An
-        # incident that grows from three arms to five is one incident, and
-        # both facts are worth keeping — but not in one field, where a reader
-        # could not tell which vintage they were holding.
+        # `members` and `rendered` record the page that went out and are never rewritten;
+        # `members_now` is the latest observation.
         "members": _members(group),
         "members_now": _members(group),
         "sent": sent,
@@ -3078,20 +2257,10 @@ def _members(group: PageGroup) -> list[dict[str, Any]]:
 
 
 def _alert_id_joins_to_a_manifest(group: PageGroup, alert_id: str | None) -> bool:
-    """Does ``alert_id`` actually join to a run manifest's `run_id`?
+    """Does ``alert_id`` join to a run manifest's `run_id`?
 
-    §9.3 says the response plane reads this bus, so this is the field that
-    decides whether a machine reader goes looking for a manifest. It was
-    wrong in both directions at once: `bus_row` computed it as
-    ``alert_id != _sweep_alert_id_marker(alert_id)`` where that helper was
-    the IDENTITY function, so it was always False even for a real run id;
-    and :func:`emit` then overwrote it with ``condition == "failure"``, which
-    is True for a failure page whose manifest would not parse and whose
-    "run id" is therefore the all-zeros sentinel joining to nothing.
-
-    Computed once, here, from the only three facts that decide it: an
-    absence has no run, a sentinel is not a run id, and the id must be one
-    the group's own members carry.
+    An absence has no run, the all-zeros sentinel is no run id, and the id must be one that a
+    member carries.
     """
     if alert_id is None or group.condition != "failure":
         return False
@@ -3100,75 +2269,46 @@ def _alert_id_joins_to_a_manifest(group: PageGroup, alert_id: str | None) -> boo
     return any(member.run_id == alert_id for member in group.members)
 
 
-#: Bumped from `alert_bus.v1` with the incident-keyed row: the key shape
-#: changed and `first_observed_utc`, `last_observed_utc`, `observations` and
-#: `incident_key` are new. A consumer pinned to v1 should see a version it
-#: does not know rather than a v1-shaped row that means something else.
+#: v2 is one row per incident, with `incident_key` and the observation fields.
 ALERT_BUS_SCHEMA_VERSION = "alert_bus.v2"
 
-#: §11 risk 2 / §2 row 6: pages per month is a metric with a CEILING.
-#: Exceeding it is a defect in this module — never a reason to add a
-#: suppression, and this repository carries no suppression collection at all.
+#: §11 risk 2, §2 row 6. Exceeding it is a defect in this module, never a reason to add a
+#: suppression.
 PAGES_PER_MONTH_CEILING = 2
 
-#: Trading days in the window the ceiling is measured over (§4.12: every
-#: window is trading days). Four trading weeks.
+#: The ceiling's window in trading days: four trading weeks.
 CEILING_WINDOW_TRADING_DAYS = 20
 
-#: Where anything belonging to the SUPERSEDED v1 system is routed during the
-#: three-week overlap (§11 risk 5). Muting at the destination rather than at
-#: the producer: a mute implemented by not emitting is indistinguishable from
-#: a producer that died.
-#:
-#: A topic NAME, and named as one. It was previously passed straight into
-#: `krepis.alerts.publish(sns_topic_arn=...)`, whose resolver returns an
-#: explicit value VERBATIM — so the legacy path would have handed SNS a bare
-#: name where an ARN is required and taken an `InvalidParameter`. Resolved
-#: through :func:`topic_arn` now, like every other topic.
-#: The environment variables carrying the two topic NAMES. Distinct from the
-#: `*_ARN_VAR` pair below, which carry the full ARNs the stack exports: the
-#: name is what a grading assertion matches on, the ARN is what SNS is handed.
+#: The environment variables carrying the two topic names; the `*_ARN_VAR` pair below carries
+#: their ARNs. The muted topic takes the old system's alerts (§11 risk 5). Muted at the
+#: destination, because a producer that stops emitting looks like one that died.
 MUTED_TOPIC_VAR = "CRUCIBLE_MUTED_TOPIC"
 PAGES_TOPIC_VAR = "CRUCIBLE_PAGES_TOPIC"
 
 
-#: What both topic resolvers below refuse to do. Shared as a constant rather
-#: than through a `_required_name(variable)` wrapper: a wrapper takes the
-#: variable NAME as a parameter, which makes the required set underivable from
-#: the call site, and deriving it is the whole mechanism
-#: `tests/test_workflow_required_env.py` uses to catch the next extraction
-#: (`alpha-engine-config-I10156`).
+#: What both topic resolvers below refuse to do. A constant and not a wrapper function,
+#: because `tests/test_workflow_required_env.py` reads the variable names at the call sites.
 _REFUSING_TO_GUESS_A_TOPIC = (
     "guess a topic name rather than publishing a page to a topic nobody is watching"
 )
 
 
 def muted_topic() -> str:
-    """The muted topic's NAME, read from the environment.
+    """The muted topic's name, read from the environment.
 
-    Was a literal until Brian's 2026-09-07 ruling made the account and every
-    role and topic name it reaches unpublishable in this now-public tree
-    (`alpha-engine-config-I10156`). RAISES on an empty value rather than
-    falling back: a page sent nowhere and a page sent to the wrong topic are
-    both silent, so neither may be what an unset variable produces.
+    Raises when empty: a page sent to the wrong topic is as silent as one never sent.
     """
     return require_env(MUTED_TOPIC_VAR, refusing_to=_REFUSING_TO_GUESS_A_TOPIC)
 
 
-#: The topic v2 pages go to. Created, tagged and exported by the `crucible-v2`
-#: CloudFormation stack, and the ONLY topic besides :func:`muted_topic` the
-#: v2 RuntimeRole is granted `sns:Publish` on.
+#: The topic v2 pages go to, created by the `crucible-v2` stack.
 def pages_topic() -> str:
     """The v2 pages topic's NAME, read from the environment. See
     :func:`muted_topic` for why it is not a literal and why it raises."""
     return require_env(PAGES_TOPIC_VAR, refusing_to=_REFUSING_TO_GUESS_A_TOPIC)
 
 
-#: The declared adapter's inputs (principle 8): the topic ARN is read from
-#: the environment, never composed from a literal here and never left to a
-#: provider default. `CRUCIBLE_PAGES_TOPIC_ARN` carries the `crucible-v2`
-#: stack's `PagesTopicArn` output; a `crucible.config` setting for it is the
-#: right long-term home and is tracked on alpha-engine-config-I9757.
+#: The topic ARNs, read from the environment and never composed here (principle 8).
 PAGES_TOPIC_ARN_VAR = "CRUCIBLE_PAGES_TOPIC_ARN"
 MUTED_TOPIC_ARN_VAR = "CRUCIBLE_MUTED_TOPIC_ARN"
 
@@ -3176,34 +2316,17 @@ MUTED_TOPIC_ARN_VAR = "CRUCIBLE_MUTED_TOPIC_ARN"
 class TopicUnresolvedError(RuntimeError):
     """The SNS half of a page has no topic it is allowed to publish to.
 
-    Raised rather than falling through to `krepis.alerts`' own default. That
-    default is the v1 fleet topic, which the v2 RuntimeRole is NOT granted
-    — so every page's SNS half would have been `AccessDenied` on the day the
-    stack was applied, while Telegram succeeded, `any_ok` stayed True and
-    nothing failed loudly. A page delivered on one of its two channels, with
-    no surface saying so, is the shape of failure this module exists to
-    remove from everything else.
+    Raised instead of using `krepis.alerts`' default topic, on which this role has no grant:
+    Telegram would succeed and nobody would notice that SNS did not.
     """
 
 
 def topic_arn(*, legacy: bool = False) -> str | None:
-    """The SNS topic ARN this process publishes to. ONE resolution point.
+    """The SNS topic ARN this process publishes to. The one place it is resolved.
 
-    Principle 8: no topic ARN, account id or region is composed at a call
-    site. The value comes from the environment — an output of the stack that
-    grants the publish, so the grant and the target cannot drift apart — and
-    this function is the whole adapter.
-
-    Returns ``None`` when unset, which :func:`_krepis_publish` turns into a
-    :class:`TopicUnresolvedError` at the point of a REAL send. The check is
-    there rather than here so that an injected transport (the fault-injection
-    suite, every unit test) needs no AWS configuration to exercise the
-    grouping and bus logic, while nothing can ever reach SNS without a topic
-    this deployment was actually granted.
-
-    A value that is set but is not an ARN raises immediately: that is the
-    exact defect the legacy path carried, and it is a configuration error
-    everywhere, not only on the send path.
+    Returns ``None`` when unset, which :func:`_krepis_publish` refuses at a real send, so that
+    tests with their own transport need no AWS configuration. A set value that is not an ARN
+    raises at once.
     """
     variable = MUTED_TOPIC_ARN_VAR if legacy else PAGES_TOPIC_ARN_VAR
     expected_name = muted_topic() if legacy else pages_topic()
@@ -3236,33 +2359,15 @@ def send(
 ) -> tuple[bool, str]:
     """Deliver one page group through `krepis.alerts`. Returns ``(sent, destination)``.
 
-    **Delivery failure RAISES.** An alert that could not be sent and was
-    logged instead is an outage nobody hears about, and the send path is the
-    last place a silent swallow belongs. `krepis.alerts.publish` already
-    raises when the alert reached nothing at all; this passes
-    ``raise_on_total_failure=True`` explicitly rather than relying on the
-    default, so a change to that default cannot quietly turn this into a
-    logging call.
-
-    ``legacy=True`` routes to the muted topic — the v1 system's alerts during
-    the overlap. It is a parameter rather than a separate function so the
-    routing decision appears at the call site in a diff.
-
-    ``transport`` is injectable for the fault-injection suite, which asserts
-    "exactly one page" against a captured transport. It defaults to the real
-    one; a test double is never the default.
-
-    ``alert_id`` is the row's correlation identity, carried here so the call
-    site reads as one act. The dedup identity is deliberately NOT it: an id
-    that changes per observation is exactly what stopped krepis' forever
-    window from ever engaging.
+    A delivery failure raises. ``legacy=True`` sends to the muted topic. ``transport`` is for
+    tests. ``alert_id`` is the row's correlation id and not the dedup identity, because it
+    changes with every observation.
     """
     publish = transport if transport is not None else _krepis_publish
     result = publish(
         group.render(),
         severity=group.severity,
-        # The transport's `source` is what a subscriber filters and routes
-        # on, so the synthetic-ness has to be IN it and not only in the body.
+        # Subscribers filter on `source`, so it must say synthetic too.
         source=(
             f"crucible-v2/synthetic/{group.condition}"
             if group.synthetic
@@ -3276,51 +2381,27 @@ def send(
     return _transport_outcome(result, legacy=legacy)
 
 
-#: What `_transport_outcome` records as the destination when the transport
-#: named none. Each is a STATE of the send, not a channel an operator reads:
-#: `suppressed` is a page krepis withheld (dedup or mute), `muted` is the v1
-#: overlap topic the phase-0 quieting routes to, and `sns_only` is a real
-#: publish to the pages topic whose Telegram leg was not reached.
+#: What `_transport_outcome` records when the transport named no destination: withheld by
+#: dedup or mute, sent to the muted topic, or sent to the pages topic without Telegram.
 DESTINATION_SUPPRESSED = "suppressed"
 DESTINATION_MUTED = "muted"
 DESTINATION_SNS_ONLY = "sns_only"
 
-#: Destinations that are NOT the operator-facing paging channel, named here
-#: rather than restated by each reader. A row carrying one of these is a page
-#: that either never left or left down the muted v1 overlap path — in both
-#: cases nobody on the real channel heard it, which is precisely what a gate
-#: clause asking "does this condition route to the real channel" must refuse
-#: to count. `sns_only` is deliberately NOT in this set: the pages topic IS a
-#: real channel, and a publish to it that skipped Telegram is a delivery on
-#: one declared leg, not a non-delivery.
+#: Destinations that no person on the real channel hears. `sns_only` is not one of them: the
+#: pages topic is a real channel.
 NON_OPERATOR_DESTINATIONS: frozenset[str] = frozenset({DESTINATION_SUPPRESSED, DESTINATION_MUTED})
 
 
 def _transport_outcome(result: Any, *, legacy: bool) -> tuple[bool, str]:
-    """What the transport ACTUALLY did — never what was asked of it.
+    """What the transport actually did, never what was asked of it.
 
-    `PublishResult.any_ok` is True on a DEDUP-SUPPRESSED and on a MUTED
-    publish, by krepis' own documented contract: the alert is "logically in
-    the operator's hands" by virtue of an earlier send. That is a reasonable
-    thing for a Bash caller's `|| echo failed` to want and a false thing to
-    write into `sent`, whose docstring says it records what happened on the
-    transport and whose reader is the response plane. Both suppression flags
-    are subtracted here.
+    krepis' `any_ok` is also True for a dedup-suppressed and for a muted publish, so both are
+    subtracted here.
 
-    There is no optimistic default left. `sent` used to be
-    ``bool(getattr(result, "any_ok", True))`` — a transport whose result did
-    not answer the question was recorded as having delivered.
-
-    ``dedup_skipped`` and ``muted`` are read with ``False`` defaults, and
-    that is the one accommodation: they are fields of krepis'
-    `PublishResult` (defaulting to False there) and a test double that omits
-    them is asserting no suppression occurred. FAILURE MODE SWALLOWED: a
-    double that suppresses a send without setting either flag would still be
-    recorded as delivered. RECORDING SURFACE: the bus row's `sent` field,
-    and `tests/test_alerts_grouping.py::TestDeliveryHonesty`, which drives
-    the real flags. Closing it fully needs `tests/conftest.py`'s
-    `CapturingTransport` to set `dedup_skipped` on its own dedup branch —
-    named in the PR body, not this agent's file to change.
+    ``dedup_skipped`` and ``muted`` default to False. FAILURE MODE SWALLOWED: a test double
+    that suppresses a send without setting either is recorded as delivered. RECORDING SURFACE:
+    the bus row's `sent` field, and `tests/test_alerts_grouping.py`, which drives the real
+    flags.
     """
     if not hasattr(result, "any_ok"):
         raise TypeError(
@@ -3332,11 +2413,7 @@ def _transport_outcome(result: Any, *, legacy: bool) -> tuple[bool, str]:
         getattr(result, "muted", False)
     )
     sent = bool(result.any_ok) and not suppressed
-    # krepis names it `telegram_destination` and leaves it None when the
-    # Telegram leg was not reached; the previous `getattr(result,
-    # "destination", ...)` read an attribute `PublishResult` has never had,
-    # so every real bus row recorded the literal default rather than a
-    # destination. Both names are read, in the order of authority.
+    # krepis' own name first; it is None when Telegram was not reached.
     destination = (
         getattr(result, "telegram_destination", None)
         or getattr(result, "destination", None)
@@ -3352,17 +2429,9 @@ def _transport_outcome(result: Any, *, legacy: bool) -> tuple[bool, str]:
 
 
 def _krepis_publish(*args: Any, **kwargs: Any) -> Any:
-    """The real transport, imported at call time.
+    """The real transport, imported at call time to keep an SNS client off the import path.
 
-    Lazy because `crucible --help`, the tests and every laptop run import
-    this module, and none of them should pull an SNS client onto the import
-    path.
-
-    Refuses a publish with no topic. `krepis.alerts._resolve_sns_topic_arn`
-    composes the v1 fleet topic when it is handed None, and the v2
-    RuntimeRole holds no grant on that topic — the publish would be
-    AccessDenied, Telegram would succeed, `any_ok` would be True, and the
-    only symptom would be an SNS subscriber that never heard from v2.
+    Refuses a publish without a topic; see :class:`TopicUnresolvedError`.
     """
     if kwargs.get("sns_topic_arn") is None:
         raise TopicUnresolvedError(
@@ -3385,32 +2454,17 @@ def emit(
     transport: Callable[..., Any] | None = None,
     now: dt.datetime | None = None,
 ) -> list[str]:
-    """Send each INCIDENT once and write its bus row. Returns the bus keys.
+    """Send each incident once and write its bus row. Returns the bus keys.
 
-    The bus row is written **after** the send and records the send's real
-    outcome. Writing it first would produce a durable claim about something
-    that had not happened yet, and the response plane reads the bus.
+    The row is written after the send and records its real outcome.
 
-    **An incident whose row already exists is not sent again.** §2 row 6 is
-    "alerts only when wrong", and a persistent, unchanged wrongness is one
-    wrongness: the nightly sweep re-observing Friday's missing artifact on
-    Saturday and again on Sunday is one incident, not three. The suppression
-    is not silence — the existing row's `observations` and
-    `last_observed_utc` advance, so "still open, seen by three sweeps" is
-    readable from the artifact, and the incident is counted once against the
-    ceiling instead of once per sweep execution. The one exception is a
-    back-office incident that GAINS a member (:func:`_back_office_gain`): the
-    gain is sent as an update to the same incident, and no second row is
-    written.
+    An incident whose row already exists is not sent again: its `observations` and
+    `last_observed_utc` advance instead (§2 row 6). The one exception is a back-office
+    incident that gains a member (:func:`_back_office_gain`), which sends an update and writes
+    no second row. Decided from this store and not from the transport's own dedup marker,
+    which these artifacts do not show.
 
-    Suppressing HERE rather than relying on the transport's dedup marker is
-    deliberate: the marker lives in another bucket and its absence is
-    invisible from these artifacts, while this store is the thing principle 1
-    says the account must be reconstructible from. The transport's own
-    `dedup_key` is still passed, as a second line.
-
-    ``sweep_run_id`` may be None for an observer that has no run of its own;
-    the row then records `alert_id: null` rather than a fabricated id.
+    ``sweep_run_id`` may be None for an observer without a run of its own.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     stamp = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3434,24 +2488,9 @@ def emit(
             keys.append(key)
             continue
         alert_id = _alert_id_for(gp, sweep_run_id)
-        # `alpha-engine-config-I10366`, Brian's 2026-09-09 ruling (b): a
-        # DELIBERATE exercise does not wake a human. It is the same
-        # `legacy=True` path the v1 overlap already uses — the muted topic is
-        # env-declared (`CRUCIBLE_MUTED_TOPIC_ARN`), the v2 RuntimeRole is
-        # already granted `sns:Publish` on it, and it carries zero
-        # subscriptions, so the message is a durable record with no delivery.
-        #
-        # This is a DELIVERY decision and nothing else (observability-policy
-        # §7.2a). Below this line the bus row is written exactly as it is for
-        # a real page, with `synthetic` and the real `destination` on it; the
-        # console reads that row; the ceiling metric and the gate can still
-        # count every synthetic page there has ever been. Nothing is dropped
-        # and no suppression collection exists.
-        #
-        # Dated, not flagged: see `crucible.synthetic
-        # .SYNTHETIC_ROUTING_ACTIVE_FROM` for the four phase-2 clauses this
-        # must not move before 2026-09-20 and why a label would not have
-        # guaranteed it.
+        # A deliberate exercise goes to the muted topic and wakes nobody
+        # (`alpha-engine-config-I10366`). Only the delivery changes: the bus row is written as for a
+        # real page. In force from a date; see `crucible.synthetic.SYNTHETIC_ROUTING_ACTIVE_FROM`.
         route_legacy = legacy or (bool(gp.synthetic) and synthetic_routing_active(on=moment))
         sent, destination = send(gp, alert_id=alert_id, legacy=route_legacy, transport=transport)
         row = bus_row(
@@ -3468,12 +2507,8 @@ def emit(
 
 
 def _alert_id_for(group: PageGroup, sweep_run_id: str | None) -> str | None:
-    """The correlation id the row carries.
-
-    A failure group's is the failed run's id — that is the join §9.3 wants.
-    The all-zeros sentinel is explicitly NOT used: it joins to nothing, and a
-    row whose `alert_id` is a plausible-looking id that resolves to no
-    manifest costs a reader more than a row that names the sweep that saw it.
+    """The correlation id the row carries: the failed run's id, or else the sweep's. Never the
+    all-zeros sentinel, which joins to nothing.
     """
     first = group.members[0]
     if group.condition == "failure" and first.run_id and first.run_id != _UNPARSEABLE_RUN_ID:
@@ -3484,24 +2519,15 @@ def _alert_id_for(group: PageGroup, sweep_run_id: str | None) -> str | None:
 def _record_reobservation(store: Store, key: str, group: PageGroup, stamp: str) -> None:
     """Advance an open incident's row instead of paging for it again.
 
-    `sent`, `destination`, `alert_id` and `members` describe the first
-    delivery and are left alone. `members_now`, `observations` and
-    `last_observed_utc` are the current picture. For back-office incidents,
-    the console-bound `rendered` becomes an explicitly captioned observation;
-    `rendered_initial` preserves the original delivery text. Other jobs keep
-    their existing rendered-message behavior.
+    `sent`, `destination`, `alert_id` and `members` describe the first delivery and stay.
+    For a back-office incident, `rendered` becomes the current observation, captioned as such,
+    and `rendered_initial` keeps the original text.
 
-    Conditional on the row's version. This is one key written by more than
-    one execution — the fleet's last-writer-wins class — and a blind
-    overwrite here would let a concurrent sweep drop an observation. A lost
-    conditional write RAISES (:class:`crucible.store.PointerConflictError`)
-    rather than retrying: two sweeps racing on one incident is itself a fact
-    an operator should see.
+    The write is conditional. A lost race raises
+    :class:`crucible.store.PointerConflictError` and is not retried.
     """
     expected = store.etag(key)
-    # The STRICT face of the one reader: this is a writer about to swap a row
-    # it has just read, and a bus row that is not an object is a reason to
-    # stop the sweep with the cause named, never a fault row to publish.
+    # The strict reader: this row is about to be replaced.
     row = load_store_document(store, key)
     row["observations"] = int(row["observations"]) + 1
     row["last_observed_utc"] = stamp
@@ -3512,29 +2538,25 @@ def _record_reobservation(store: Store, key: str, group: PageGroup, stamp: str) 
         or any(member.job == BACK_OFFICE_JOB for member in group.members)
         or any(member["job"] == BACK_OFFICE_JOB for member in row["members"])
     ):
-        # The console binds to rendered, not members_now. Preserve the
-        # original delivery text while making every later observation
-        # visible, explicitly distinguished from a delivery receipt.
+        # The console shows `rendered`, so the current observation must be there.
         row.setdefault("rendered_initial", row["rendered"])
         row["rendered"] = "Current observation (not a delivery receipt):\n" + group.render()
     store.compare_and_swap(key, expected, _dump_row(row))
 
 
-#: One overdue queue item as the producer names it in a reason:
-#: ``<proposal_id> (<trading_day>, <age> trading days)``. The age is left out
-#: of the identity on purpose: it grows every trading day for the same item.
+#: One overdue queue item as the producer names it:
+#: ``<proposal_id> (<trading_day>, <age> trading days)``. The age is not part of its
+#: identity, because it grows every day.
 _OVERDUE_ITEM = re.compile(r"([^\s;:,()]+) \((\d{4}-\d{2}-\d{2}), \d+ trading days\)")
-#: The overdue count: the dedicated row's ``<n> back-office queue items`` or
-#: the legacy score row's ``<n> overdue``.
+#: The overdue count, in the wording of the dedicated row or of the older one.
 _OVERDUE_COUNT = re.compile(r"(\d+) (?:back-office queue items|overdue)\b")
 
 
 def _back_office_facts(members: Iterable[tuple[str, str]]) -> tuple[frozenset[str], int]:
-    """What a standing back-office incident is ABOUT, from its members'
-    ``(job, reason)``: the failing steps, the named overdue items, and the
-    overdue count. Dates, ages and wording that change for the same backlog
-    every trading day are not facts, so re-reading an unchanged queue on a
-    later day reads the same facts."""
+    """What a standing back-office incident is about, from its members' ``(job, reason)``: the
+    failing steps, the named overdue items and the overdue count. Ages and dates are left out,
+    so an unchanged queue gives the same facts every day.
+    """
     facts: set[str] = set()
     count = 0
     for job, reason in members:
@@ -3566,10 +2588,8 @@ def _back_office_snapshot(
 def _remember_back_office_members(row: dict[str, object], group: PageGroup) -> None:
     """Keep the last complete membership apart from the current observation.
 
-    This optional, additive bus field is only dedup memory, never a claim
-    that its members are still overdue. Older rows bootstrap from members_now.
-    An incomplete evidence read remains visible there, without making the
-    subsequent restoration of the same identities look like a gain.
+    Only a memory for dedup, never a claim that these items are still overdue. Without it, a
+    reading that comes back complete after a failed one would look like a gain.
     """
     prior = cast("list[dict[str, object]]", row["members_now"])
     current = cast("list[dict[str, object]]", _members(group))
@@ -3586,8 +2606,7 @@ def _previous_back_office_facts(row: Mapping[str, object]) -> tuple[frozenset[st
         return facts, count
     saved = row.get("back_office_last_complete")
     if saved is None:
-        # Pre-upgrade rows have no extra memory; their original delivery
-        # still records identities that must not be reported as new again.
+        # Rows from before this memory existed: use what the original delivery named.
         old, old_count, _ = _back_office_snapshot(cast("list[dict[str, object]]", row["members"]))
     else:
         if not isinstance(saved, dict):
@@ -3602,19 +2621,19 @@ def _previous_back_office_facts(row: Mapping[str, object]) -> tuple[frozenset[st
         ):
             raise ValueError("back_office_last_complete has invalid facts or count")
         old = frozenset(cast("list[str]", raw_facts))
-    # Steps still come from the latest observation. Only unavailable queue
-    # identities and their count need the last complete reading.
+    # Steps come from the latest observation; only items and their count need the last complete
+    # reading.
     return facts | frozenset(f for f in old if f.startswith("item:")), max(count, old_count)
 
 
 def _back_office_gain(store: Store, key: str, group: PageGroup) -> str | None:
-    """`alpha-engine-config-I13598`: the update key when a standing back-office
-    incident GAINED a member since the last sweep (a newly failing step, a
-    newly named overdue item, or a larger overdue count), else None.
+    """The update key when a standing back-office incident gained a member, else None
+    (`alpha-engine-config-I13598`).
 
-    One incident per streak stays the rule; a gain is a visible update to it,
-    never a second incident, and the transport dedups the update on the facts
-    it carries, so a later sweep that reads the same facts sends nothing."""
+    A gain is a newly failing step, a newly named item or a larger count. It updates the
+    incident and never opens a second one. The transport dedups on the facts, so the same
+    facts are not sent twice.
+    """
     now_facts, now_count = _back_office_facts((m.job, m.reason) for m in group.members)
     if not now_facts:
         return None
@@ -3639,38 +2658,16 @@ def pages_in_window(
     window_trading_days: int = CEILING_WINDOW_TRADING_DAYS,
     exclude_synthetic: bool | None = None,
 ) -> int:
-    """How many INCIDENTS were paged over the trailing window.
+    """How many incidents were paged over the trailing window, counted from the bus.
 
-    Three properties, and the ceiling means nothing without all three:
-
-    * **Groups, not members** — five arms failing on one data outage is one
-      page (§9.3), and counting members would read a single bad Saturday as
-      five incidents against a two-a-month target.
-    * **Incidents, not observations** — one bus row per incident, advanced
-      rather than re-created by each later sweep that still sees it. The row
-      shape used to be per-observation, so this number counted SWEEP CADENCE:
-      one absent Friday artifact read as 1 on Friday night, 2 on Saturday and
-      3 — a BREACH — on Sunday, without anything new having gone wrong.
-    * **Counted from the bus**, not from an in-process counter, so it is
-      reconstructible from artifacts by someone who was not here (principle
-      1).
-
-    The counting itself is :func:`pages_in_range`; this function only decides
-    which trading days the trailing window covers.
-
-    ``exclude_synthetic`` defaults to
-    :func:`crucible.synthetic.synthetic_routing_active` evaluated at ``now``,
-    so the `pages_per_20_trading_days` metric and
-    `crucible.gate._clause_pages_within_ceiling` move together on the same day
-    under the same rule. Two readings of one ceiling that could disagree is
-    the second-contract defect `pages_in_range` was extracted to end.
+    Groups and not members (§9.3), and incidents and not observations. The counting is
+    :func:`pages_in_range`; this only picks the days. ``exclude_synthetic`` defaults to
+    :func:`crucible.synthetic.synthetic_routing_active` at ``now``.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     end = resolve_trading_day(moment)
     start = end
-    # `window_trading_days` days INCLUSIVE of `end`, so the walk back takes
-    # one step fewer than the count: `pages_in_range` is closed on both ends
-    # (see its docstring for why one boundary rule, not two).
+    # The window includes `end`, so the walk back takes one step fewer.
     for _ in range(window_trading_days - 1):
         start = previous_trading_day(start)
     if exclude_synthetic is None:
@@ -3685,43 +2682,15 @@ def pages_in_range(
     end: dt.date,
     exclude_synthetic: bool | None = None,
 ) -> list[str]:
-    """Every bus row keyed on a day in ``start..end``, INCLUSIVE of both ends.
+    """Every bus row keyed on a day in ``start..end``, both ends included.
 
-    **The one implementation of "pages over a span".** `crucible.gate`'s
-    phase-2 ceiling clause grades the same bus against the same ceiling; when
-    it carried its own copy the two disagreed at the first day of the window
-    (`start <= day` here against `start < day` there), so the gate and the
-    `pages_per_20_trading_days` metric could report different counts for the
-    same bus. A second copy of a reading is a second contract.
+    The one implementation, shared with `crucible.gate`, so that the gate and the metric
+    cannot give different counts.
 
-    Closed on both ends because that is what every caller means by "over the
-    window": `pages_in_window` subtracts one from its walk-back to keep
-    counting exactly ``window_trading_days`` sessions, and the gate passes the
-    first and last day of its window as written.
-
-    Keys are parsed through :func:`crucible.keys.parse_bus_key`, never by
-    positional index or an arity restated as an integer.
-
-    ``exclude_synthetic`` drops the rows a DELIBERATE exercise wrote — Brian's
-    2026-09-09 ruling (`alpha-engine-config-I10366` (b)): a chaos probe must
-    not spend a production alert budget of two pages a month. It defaults to
-    :func:`crucible.synthetic.synthetic_routing_active` for today, which is
-    False until :data:`crucible.synthetic.SYNTHETIC_ROUTING_ACTIVE_FROM`; pass
-    it explicitly to grade a store either way.
-
-    **The test is the row's own `synthetic` field** — the one
-    `crucible.synthetic` derives from `run_mode` and
-    `fault_capability_class` on the invocation — never a second derivation
-    here from a job name, a reason string or a destination. A second
-    derivation is a second contract, and this one would be the contract that
-    decides whether an incident counts.
-
-    FAILURE MODE SWALLOWED: none. A row that cannot be read, is not an object,
-    or carries no `synthetic` field is **counted**, exactly as it is today.
-    Erring toward "this was real" is the only safe direction for a ceiling —
-    the alternative is an unreadable row quietly leaving the alert budget.
-    RECORDING SURFACE: the returned key list itself (the clause names its
-    evidence keys), and the row is a durable artifact either way.
+    ``exclude_synthetic`` drops the rows a deliberate exercise wrote, by the row's own
+    `synthetic` field (`alpha-engine-config-I10366`). It defaults to
+    :func:`crucible.synthetic.synthetic_routing_active` for today. A row that cannot be read,
+    or lacks the field, is counted: treat it as real.
     """
     if exclude_synthetic is None:
         exclude_synthetic = synthetic_routing_active()
@@ -3743,12 +2712,7 @@ def pages_in_range(
 
 
 def _row_is_synthetic(store: Store, key: str) -> bool:
-    """Did a DELIBERATE exercise write this bus row?
-
-    Read from the row, tolerantly, in the direction that keeps a page in the
-    ceiling: anything this cannot positively establish as synthetic is real.
-    See :func:`pages_in_range` for why that direction and not the other.
-    """
+    """Did a deliberate exercise write this bus row? Anything not clearly synthetic is real."""
     read = read_listed_document(store, key)
     document = read.document
     if not isinstance(document, dict):
@@ -3757,12 +2721,7 @@ def _row_is_synthetic(store: Store, key: str) -> bool:
 
 
 def ceiling_metric(count: int, *, now: dt.datetime) -> dict[str, Any]:
-    """Pages-per-window as a MetricRecord with its ceiling as the baseline.
-
-    `status` is BREACH rather than a soft word when the ceiling is exceeded:
-    §11 risk 2 sets the target at two pages a month, and a number over target
-    that renders as "watch" is a target nobody is held to.
-    """
+    """Pages per window as a MetricRecord with its ceiling as the baseline; BREACH above it."""
     breach = count > PAGES_PER_MONTH_CEILING
     return {
         "name": "pages_per_20_trading_days",
@@ -3788,27 +2747,20 @@ def ceiling_metric(count: int, *, now: dt.datetime) -> dict[str, Any]:
     }
 
 
-#: The heartbeat's reading of who would actually receive a page
-#: (alpha-engine-config-I10024). Filed on `runs/heartbeat/{day}/run.json`.
+#: The heartbeat's reading of who would receive a page (`alpha-engine-config-I10024`).
 SUBSCRIBERS_METRIC = "pages_topic_confirmed_subscribers"
 
-#: The literal SNS returns as `SubscriptionArn` for a leg nobody has confirmed.
-#: Not a real ARN, and the only way the API says "pending".
+#: What SNS returns as `SubscriptionArn` for a subscription nobody has confirmed.
 PENDING_CONFIRMATION = "PendingConfirmation"
 
-#: A Lambda leg is a machine reader (the Telegram backstop forwarder), not a
-#: human one. Everything else — email, sms, https — is a leg a person reads.
+#: Protocols read by a machine. Every other one (email, sms, https) is read by a person.
 _MACHINE_PROTOCOLS = frozenset({"lambda", "sqs", "firehose", "application"})
 
 
 @dataclass(frozen=True)
 class SubscriberReading:
-    """Who is subscribed to the pages topic, by leg, as SNS reports it.
-
-    ``confirmed_human_legs`` and ``pending_legs`` hold PROTOCOL names so the
-    metric can say "email pending" rather than a count a reader has to go
-    and resolve. No endpoint addresses are kept: an email address is not a
-    fact a manifest needs.
+    """Who is subscribed to the pages topic, by protocol, as SNS reports it. No addresses are
+    kept.
     """
 
     topic: str
@@ -3818,11 +2770,8 @@ class SubscriberReading:
 
     @property
     def met(self) -> bool:
-        """At least one confirmed human leg AND the machine leg.
-
-        Both, deliberately. The Lambda leg alone proves a page reaches a
-        forwarder; the human leg alone proves it reaches a person only while
-        the forwarder is the thing that noticed the forwarder died.
+        """At least one confirmed human subscription and the machine one. Either alone would not
+        show that the other had died.
         """
         return bool(self.confirmed_human_legs) and self.lambda_legs >= 1
 
@@ -3889,12 +2838,9 @@ def _default_sns() -> Any:
 
 
 def pages_topic_subscribers(topic: str, *, sns: Any) -> SubscriberReading:
-    """Read every subscription on ``topic`` and sort it into legs.
+    """Read every subscription on ``topic`` and sort it by kind.
 
-    Raises whatever the client raises. A denied `ListSubscriptionsByTopic` is
-    a fact about OUR grant, and the caller (:func:`heartbeat`) records it as
-    an access fault and fails the run after the heartbeat message is sent —
-    the same shape as an unlistable manifest prefix (I9960). It is never
+    Raises whatever the client raises. The caller records that as an access fault; it is never
     read as "no subscribers".
     """
     confirmed: list[str] = []
@@ -3940,44 +2886,16 @@ def heartbeat(
 ) -> dict[str, Any]:
     """Emit proof that the alerting path itself ran, and return its summary.
 
-    Not a third page condition. It is the number that distinguishes "nothing
-    was wrong this week" from "the thing that notices was dead this week", and
-    its ABSENCE is what surfaces — to the operator, because the machine that
-    would notice is the machine that would be dead.
+    It tells "nothing was wrong this week" from "the thing that notices was dead". It uses the
+    same transport as a page, because another channel would prove only itself. The `info` form
+    goes to the console and SNS, the `error` form also to the operator chat
+    (`alpha-engine-config-I10593`).
 
-    It is delivered on the same transport as a page ON PURPOSE. A heartbeat
-    carried by a healthy second channel would prove that channel alive and say
-    nothing about the one the pages use — which is the failure it exists to
-    detect, dressed as its own detector. Since `alpha-engine-config-I10593`
-    (Brian, 2026-09-29) the `info` form skips krepis' Telegram leg for the
-    console (this run's manifest); it still publishes to the pages SNS topic,
-    and the `error` form still reaches the operator chat.
+    It also evaluates absence for the rows that declare it as their watcher in
+    `components.yaml`, which is the sweep: a sweep that never ran cannot report itself.
 
-    **And it evaluates the rows that declare IT as their watcher.**
-    `components.yaml` gives `alerts.sweep` `absence_watched_by: heartbeat` —
-    the one row the sweep cannot honestly watch, because a sweep that never
-    ran cannot report itself missing. That declaration was a claim and not a
-    mechanism: this function read the sweep's manifests nowhere, so the row
-    rendered as covered while a sweep that stopped running was noticed by
-    nobody. It now runs the same absence condition over its own rows, through
-    the same :func:`evaluate_absence` — one implementation, selected by the
-    declared watcher — and a finding is a real page with a real bus row,
-    counted against the same ceiling. A dead sweep is an incident, not a
-    footnote in an info-severity message.
-
-    ``run_id`` is this heartbeat's own run id, carried onto any bus row it
-    writes. Absent, the row records `alert_id: null`: an absence page has no
-    run to join to anyway, and inventing an id would be worse than saying
-    there is none.
-
-    ``dry_run=True`` evaluates the same watched-absence condition and
-    computes the same summary, but never calls :func:`emit` (no bus row, no
-    page for a genuine watched absence) and never calls the final `publish`
-    below (no heartbeat message sent at all) — alpha-engine-config-I9922
-    R2-1: a dry-run heartbeat that still messaged the real channel would be a
-    worse defect than the store-write bug this closes, since a message send
-    is not something the store guard (`crucible.store.read_only`) can see or
-    refuse.
+    ``run_id`` goes onto any bus row it writes. ``dry_run=True`` computes the same summary and
+    sends nothing and writes nothing.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     trading_day = resolve_trading_day(moment)
@@ -3995,19 +2913,12 @@ def heartbeat(
             transport=transport,
             now=moment,
         )
-    # After emit, so a sweep-absence raised by THIS run is inside the number
-    # the same run reports. A count taken first would publish a heartbeat
-    # whose own finding was missing from its own metric.
+    # After `emit`, so that a page raised by this run is in the count it reports.
     pages = pages_in_window(store, now=moment)
     runs_ok, runs_failed, spend = _week_summary(store, trading_day)
     unwatched = sorted({page.job for page in watched})
-    # Who would receive the page this heartbeat is about to send
-    # (alpha-engine-config-I10024). Read-only, so it runs under `dry_run`
-    # too. With no topic configured there is nothing to list: the row reads
-    # `unmeasurable` naming the variable, and on a real box the publish
-    # below refuses for the same reason. A DENIED list is recorded as an
-    # access fault and raised after the heartbeat is sent — the reading's
-    # absence must never look like a confirmed subscriber.
+    # Who would receive the page. Read-only, so it runs under `dry_run` too. Without a topic the
+    # row reads `unmeasurable`; a denied listing is an access fault, raised after the send.
     topic = topic_arn()
     if topic is None:
         subscribers = _subscribers_unmeasurable(
@@ -4029,11 +2940,8 @@ def heartbeat(
                 "A statement about this identity's grant, not about who is subscribed.",
                 now=moment,
             )
-    # The two spend ledgers this week's runs wrote must agree
-    # (`alpha-engine-config-I9986` deliverable 2). Read-only against the
-    # sink, so it runs under `dry_run` too; a mismatch FAILS this run after
-    # the proof of life is sent (below), because "the ledgers diverged" is a
-    # failed run and not a footnote.
+    # The two spend ledgers must agree (`alpha-engine-config-I9986`). A mismatch fails this run
+    # after the send.
     week_manifests, _unreadable = _week_manifests(store, trading_day)
     cost_reconciliation = _week_cost_reconciliation(
         week_manifests, now=moment, s3=s3, access_faults=access_faults
@@ -4065,9 +2973,7 @@ def heartbeat(
         )
     nobody_listening = subscribers["status"] == "FAIL"
     if nobody_listening:
-        # Said on the channel that still works (the Lambda leg forwards to
-        # Telegram even when the human leg is gone), because the row on the
-        # manifest is read by a console and this is read by a person.
+        # Said here for a person; the row on the manifest is for the console.
         message += " " + str(subscribers["status_reason"])
     ledgers_diverged = cost_reconciliation["status"] == "FAIL"
     if ledgers_diverged:
@@ -4087,10 +2993,7 @@ def heartbeat(
             message,
             severity=severity,
             source="crucible-v2/heartbeat",
-            # `alpha-engine-config-I10593`, Brian's ruling 2026-09-29: the
-            # `info` proof of life goes to the console (this run's manifest)
-            # and SNS, not Telegram. The `error` form still reaches the
-            # operator chat, because each of its causes is a real finding.
+            # An `error` is a real finding and reaches the operator chat.
             destination=DESTINATION_OPERATOR_CHAT
             if severity == "error"
             else DESTINATION_CONSOLE_ONLY,
@@ -4100,33 +3003,20 @@ def heartbeat(
             sns_topic_arn=topic_arn(),
             raise_on_total_failure=True,
         )
-    # After the heartbeat has been SENT: a pass that could not list a prefix
-    # still owes the operator the proof that the alerting path is alive, and
-    # then fails loudly naming what it could not read (I9960).
+    # After the send: the proof of life goes out first, then the run fails.
     _raise_on_access_faults(access_faults)
     if ledgers_diverged:
-        # alpha-engine-config-I9986: "a discrepancy is a failed run, not a
-        # note". After the send, like an access fault: the operator still
-        # gets the proof of life, and then the manifest reads `failed` with
-        # the divergence as its reason and the failure condition pages.
+        # Diverged ledgers fail the run, also after the send.
         from crucible.llm import CostSinkReconciliationError  # noqa: PLC0415 - lazy
 
         raise CostSinkReconciliationError(str(cost_reconciliation["status_reason"]))
-    # Always carried, not only under `dry_run`: the caller's own print (under
-    # `--dry-run`, `heartbeat_handler`) needs the exact text that either was,
-    # or would have been, sent — one string, not two call sites composing it
-    # differently.
+    # Always carried, so that a dry run prints exactly what would have been sent.
     summary["message"] = message
     return summary
 
 
 def _week_summary(store: Store, trading_day: dt.date) -> tuple[int, int, float]:
-    """Runs ok, runs failed and spend over the trailing trading week.
-
-    Reads the manifests, not a rollup. A rollup would be a second place the
-    same facts live, and the week's manifests are already the durable record
-    the console renders from.
-    """
+    """Runs ok, runs failed and spend over the trailing trading week, from its manifests."""
     documents, unreadable = _week_manifests(store, trading_day)
     ok = sum(1 for m in documents if m.get("status") == "ok")
     failed = unreadable + sum(1 for m in documents if m.get("status") != "ok")
@@ -4135,12 +3025,9 @@ def _week_summary(store: Store, trading_day: dt.date) -> tuple[int, int, float]:
 
 
 def _week_manifests(store: Store, trading_day: dt.date) -> tuple[list[dict[str, Any]], int]:
-    """Every readable manifest of the trailing trading week, and the count of
-    keys under a manifest prefix that could not be read as one.
+    """Every readable manifest of the trailing trading week, and the count of unreadable ones.
 
-    The one walk both :func:`_week_summary` and the cost reconciliation
-    (`alpha-engine-config-I9986`) share, so the runs the heartbeat counts and
-    the runs it reconciles are the same set by construction.
+    Shared by :func:`_week_summary` and the cost reconciliation, so both see the same runs.
     """
     days = {trading_day}
     day = trading_day
@@ -4158,23 +3045,12 @@ def _week_manifests(store: Store, trading_day: dt.date) -> tuple[list[dict[str, 
             if dt.date.fromisoformat(trading_day_str) not in days:
                 continue
         except ValueError:
-            # A trading-day segment that fails ISO parsing means this key
-            # was never written by crucible.keys.manifest_key — but it still
-            # sits under a real job/day prefix and still cost something, so
-            # counting it failed (matching the manifest-read failure below)
-            # keeps this summary from reading healthier than reality the
-            # worse the store gets; a silent `continue` here would have done
-            # exactly that.
+            # Counted as failed, never skipped, or the summary would look healthier than the store.
             unreadable += 1
             continue
         read = read_listed_document(store, key)
         if read.problem is not None or read.document is None:
-            # Counted as failed, never skipped: an unreadable manifest is the
-            # run most likely to be broken, and dropping it from the summary
-            # would make the heartbeat read healthier the worse things got.
-            # Through the one guarded reader, so an array-bodied manifest is
-            # counted here rather than raising `AttributeError` two lines
-            # down (alpha-engine-config-I9931).
+            # Counted as failed as well: an unreadable manifest is the run most likely to be broken.
             unreadable += 1
             continue
         documents.append(read.document)
@@ -4190,15 +3066,9 @@ def _week_cost_reconciliation(
 ) -> dict[str, Any]:
     """The week's manifest-vs-sink reconciliation row (`alpha-engine-config-I9986`).
 
-    The sink's location arrives from the environment under the names
-    `krepis.cost_sink` itself reads (`BUCKET_ENV_VAR`, `PREFIX_ENV_VAR`) —
-    never a literal here (this tree is public). Neither set: `unmeasurable`
-    naming both variables, which is the laptop and the pre-I9972 box.
-    Exactly one set: the half-configured state `krepis.cost_sink.
-    default_sink_from_env` refuses (I5206) — recorded as an access fault so
-    the run fails after the heartbeat is sent, and `unmeasurable` on the
-    row. Both set: the reconciliation runs; a denied or unreadable sink is an
-    access fault the same way.
+    The sink's location comes from the environment variables `krepis.cost_sink` reads. Neither
+    set: `unmeasurable`. One set, or a sink that cannot be read: also an access fault, so the
+    run fails after the heartbeat is sent.
     """
     from krepis.cost_sink import BUCKET_ENV_VAR, PREFIX_ENV_VAR  # noqa: PLC0415 - lazy
 
@@ -4260,16 +3130,8 @@ def sweep(
 ) -> dict[str, Any]:
     """Evaluate both conditions, group by cause, page once per group.
 
-    The whole alerting pass, in one function, so "what does the alerter do"
-    has one answer and the fault-injection suite has one thing to call.
-
-    ``dry_run=True`` evaluates and groups exactly as a real sweep would —
-    both conditions are pure reads — but never calls :func:`emit`: no page is
-    sent and no bus row is written (alpha-engine-config-I9922 R2-1).
-    `pages_emitted` and `bus_keys` read as `0`/`()` on this path (nothing was
-    emitted, by definition); `incidents_open` and `members` are the real
-    counts, since both come from evaluating and reading the bus, not from
-    writing to it.
+    ``dry_run=True`` evaluates and groups as a real sweep does, and sends and writes nothing:
+    `pages_emitted` is 0, while `incidents_open` and `members` are real counts.
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     access_faults: list[str] = []
@@ -4305,16 +3167,10 @@ def sweep(
             "bus_keys": [],
             "metric": ceiling_metric(count, now=moment),
         }
-    # Read before emitting: `pages_emitted` is what this run actually SENT,
-    # not how many incidents it saw. A run that re-observed three open
-    # incidents and paged for none of them reporting "3 pages emitted" is the
-    # same false claim the bus rows used to make, one layer up.
+    # Read before emitting: `pages_emitted` counts what this run sent, not what it saw.
     already_open = {bus_key(gp) for gp in groups if store.exists(bus_key(gp))}
     keys = emit(store, groups, sweep_run_id=sweep_run_id, transport=transport, now=moment)
-    # AFTER emit, deliberately. Everything this pass could observe has now
-    # been paged; what it could not observe is a failure of this job, and it
-    # exits non-zero through `run_job`'s `try/finally` with the prefixes
-    # named in its own manifest (alpha-engine-config-I9960).
+    # After `emit`: page what was seen first, then fail for what could not be read.
     _raise_on_access_faults(access_faults)
     count = pages_in_window(store, now=moment)
     return {

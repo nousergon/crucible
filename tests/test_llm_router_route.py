@@ -1,45 +1,7 @@
-"""The one door reaches the ROUTER — not the pre-router flip surface.
+"""`crucible.llm.call` reaches the model router and never the pre-router SSM lookup.
 
-Normative source: `alpha-engine-config-I9969`; `model-router-policy` §2
-layer 5, R12, R20, R28/R29; principle 8.
-
-**The defect these tests were written against.** `crucible.llm.call`
-validated its `capability_class` against router groups and then discarded it,
-resolving a spec through `krepis.llm_config.resolve_model_spec` out of
-`/crucible/llm/<class>` in SSM. That is a second routing plane with a single
-rung: the spec named one vendor endpoint directly, so there was no
-cross-provider fallback chain, no per-consumer attribution at the
-authenticated edge, and nothing the egress proxy could scan — verbatim the
-three objections `krepis.llm_config.ModelSpec.__post_init__` writes down as
-its reason for refusing `provider="litellm"` at construction. The parameter
-did not exist and the runtime could not have read it if it had (the
-crucible-v2 role grants `parameter/crucible-v2/*`, a different prefix), so
-the first phase-5 call raised `LLMConfigError` before reaching a model at
-all.
-
-**What is asserted here, and why each half exists.**
-
-The behavioural tests show the call REACHING `krepis.router.resolve_group_spec`
-with the group, the declared execution context and the wire format it can
-speak, and show the pre-router surface never being touched — patched to raise,
-so "it was not called" is a failure the test can see rather than an absence it
-assumes.
-
-The source-level test is the one that survives the CLASS rather than the
-instance: a behavioural stub can be satisfied by a call path that ALSO reads
-SSM, and a future edit could reintroduce `resolve_model_spec` beside the
-router call and keep every behavioural assertion green. `PROVIDER_MODULES`
-already refuses `krepis.llm_config` from every other module in the package —
-but this module is the exempt adapter, by path identity, so the refusal has
-to be written here or it does not cover the one file that had the defect.
-
-**Seen red against the pre-I9969 adapter**, measured rather than asserted:
-with `origin/main`'s `crucible/llm.py` swapped back in, this module does not
-import at all — `CAPABILITY_CLASS_GROUPS`, `CapabilityClassNotRouted`,
-`capability_group` and `EXEC_CONTEXT_ENV` do not exist on that shape, and no
-`route_degraded` reaches a manifest row because nothing writes one. Each
-assertion is on a property the old code could not have satisfied, not on a
-stub arranged to look satisfied.
+The behavioural tests patch the pre-router surface to raise. The source-level test also reads
+the adapter's imports, because a stub cannot see a call path that reads both.
 """
 
 from __future__ import annotations
@@ -87,14 +49,8 @@ class _Usage:
 
 
 class _Result:
-    """Stands in for `krepis.llm.LLMResult`.
-
-    The call-time fields carry the SAME defaults the real dataclass declares
-    (`fallback_used: bool = False`, `served_deployment: Optional[str] = None`)
-    so a stub that silently diverged from the contract would be caught by
-    `TestTheCallTimeFactsComeFromTheResult::
-    test_the_result_contract_this_stub_stands_in_for_is_real`, which asserts
-    the fields against the installed krepis rather than against this class.
+    """Stands in for `krepis.llm.LLMResult`, with the real class's defaults for the call-time
+    fields.
     """
 
     model = "some-vendor-model-the-router-picked"
@@ -124,9 +80,7 @@ def _asked(
 ) -> dict:
     """Stub the router edge and return the dict it records the ask into.
 
-    The stub stands in for the REGISTRY, not for the router's contract: it
-    returns the same `(spec, route)` pair `resolve_group_spec` returns, so
-    what is exercised is the shape of the ask crucible makes.
+    It returns the same `(spec, route)` pair `resolve_group_spec` returns.
     """
     recorded: dict = {}
 
@@ -168,8 +122,7 @@ class TestTheDoorReachesTheRouter:
     def test_it_asks_the_router_for_a_GROUP_from_a_declared_context(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The capability class survives as a routing DECISION, not as a
-        path segment in an SSM parameter name."""
+        """The capability class is a routing decision, not part of a parameter name."""
         recorded = _asked(monkeypatch)
         run_job("report", _body(), store=LocalStore(tmp_path), trading_day=DAY, now=NOW)
 
@@ -186,8 +139,7 @@ class TestTheDoorReachesTheRouter:
         )
 
     def test_the_pre_router_flip_surface_is_never_reached(self, tmp_path, monkeypatch) -> None:
-        """`resolve_model_spec` is patched to RAISE, so its non-use is
-        something this test observes rather than something it assumes."""
+        """`resolve_model_spec` is patched to raise, so a call to it fails here."""
 
         def _refuse(**_kw):
             raise AssertionError(
@@ -200,13 +152,9 @@ class TestTheDoorReachesTheRouter:
         run_job("report", _body(), store=LocalStore(tmp_path), trading_day=DAY, now=NOW)
 
     def test_the_ADAPTER_SOURCE_cannot_carry_the_resolve_model_spec_shape(self) -> None:
-        """The assertion that survives the class rather than the instance.
+        """`crucible/llm.py` never imports `krepis.llm_config`.
 
-        A behavioural stub is satisfied by a call path that also reads SSM.
-        This one reads the adapter's own AST: `krepis.llm_config` is in
-        `PROVIDER_MODULES`, but `crucible/llm.py` is the module that
-        collection exempts by path identity, so without this the one file
-        that had the defect is the one file nothing checks.
+        The package-wide import guard exempts this module, so nothing else checks it.
         """
         tree = ast.parse(ADAPTER.read_text(encoding="utf-8"))
         imported: list[str] = []
@@ -215,9 +163,6 @@ class TestTheDoorReachesTheRouter:
                 imported.append(node.module)
             elif isinstance(node, ast.Import):
                 imported.extend(alias.name for alias in node.names)
-        # The tracker is cited in this module's docstring, not in the message:
-        # a tracker literal in a failure string is the stale-pointer class
-        # `tests/test_no_stale_tracker_literals.py` refuses package-wide.
         assert "krepis.llm_config" not in imported, (
             "crucible/llm.py imports the pre-router flip surface again"
         )
@@ -238,8 +183,7 @@ class TestTheDoorReachesTheRouter:
         assert "resolve_group_spec" in names | aliases
 
     def test_no_module_in_the_package_still_reads_the_retired_ssm_path(self) -> None:
-        """Deliverable 4: the parameter path and the env-var convention are
-        DELETED, not left beside the router call as a second door."""
+        """The old parameter path must not stay as a second way to pick a model."""
         package = ADAPTER.parent
         offenders = [
             str(path.relative_to(package.parent))
@@ -252,8 +196,7 @@ class TestTheDoorReachesTheRouter:
 
 
 class TestDegradationIsRecorded:
-    """R12: serving from a fallback is an ALERT, not a log line — so it has
-    to be in the artifact a verdict is reconstructed from."""
+    """A call served by a fallback must show in the manifest, not only in a log line."""
 
     @pytest.mark.parametrize("degraded", [True, False])
     def test_the_manifest_row_says_whether_resolution_fell_past_the_primary(
@@ -274,20 +217,10 @@ class TestDegradationIsRecorded:
 
 
 class TestTheCallTimeFactsComeFromTheResult:
-    """`alpha-engine-config-I10006`: the manifest records what happened to
-    THIS CALL, not what the route object declared about itself.
+    """The manifest records what happened to this call, not what the route said about itself.
 
-    `route_is_degraded` answers a resolve-time question about the route. On
-    the router edge the fallback chain is walked by the proxy AFTER
-    resolution, and on `litellm_proxy` — the route krepis prefers whenever
-    the health probe answers, so the route v2 actually takes — it returned
-    `False` unconditionally. A manifest carrying only that predicate does not
-    leave the fact missing; it states it FALSE beside a call the primary
-    never answered, which is a run grading a model nobody selected.
-
-    The discriminating case is the FIRST test below: route not degraded,
-    call served by a fallback. Stamping either field from
-    `route_is_degraded` makes it red; nothing else in this module would.
+    The proxy walks the fallback chain after resolution, so `route_is_degraded` can say `False`
+    for a call that a fallback served. The first test below is that case.
     """
 
     def test_a_fallback_served_call_says_so_even_when_the_route_reads_healthy(
@@ -328,12 +261,8 @@ class TestTheCallTimeFactsComeFromTheResult:
     def test_a_route_reporting_no_deployment_records_null_not_a_missing_field(
         self, tmp_path, monkeypatch
     ) -> None:
-        """`None` is the router's own answer, and it is not an absence.
-
-        The schema requires the key and admits `null`, so a reader can tell
-        "the router reported no deployment" from "this producer does not
-        record the field" — the distinction `Store.get_bytes` raising on a
-        missing key makes everywhere else in this package.
+        """`None` is the router's answer; a missing key would mean the producer does not record
+        it.
         """
         _asked(monkeypatch, degraded=False, fallback_used=False, served_deployment=None)
         store = LocalStore(tmp_path)
@@ -344,13 +273,7 @@ class TestTheCallTimeFactsComeFromTheResult:
         assert row["served_deployment"] is None
 
     def test_a_result_without_the_call_time_fields_RAISES(self, tmp_path, monkeypatch) -> None:
-        """Rule 5. A krepis that withdrew the field must not read `false`.
-
-        `getattr(result, "fallback_used", False)` would record a plausible
-        answer forever — the `dropped_params` failure mode (I7232) the field
-        was itself added to end, one layer out. The attribute is read
-        directly so its absence is loud.
-        """
+        """A krepis that dropped the field must fail loudly, not read as `false` forever."""
 
         class _Bare:
             model = "m"
@@ -367,12 +290,7 @@ class TestTheCallTimeFactsComeFromTheResult:
             run_job("report", _body(), store=store, trading_day=DAY, now=NOW)
 
     def test_the_result_contract_this_stub_stands_in_for_is_real(self) -> None:
-        """The stub above is only evidence if the real class carries the fields.
-
-        Asserted against the INSTALLED krepis, so the pin in `pyproject.toml`
-        is what this test grades — a downgrade past `LLMResult.fallback_used`
-        turns it red here rather than at the first phase-5 call.
-        """
+        """The installed krepis carries the stubbed fields, so a downgrade fails here first."""
         from krepis.llm import LLMResult
 
         fields = LLMResult.__dataclass_fields__
@@ -381,16 +299,9 @@ class TestTheCallTimeFactsComeFromTheResult:
 
 
 class TestAnUnroutedCapabilityClass:
-    """The group a class addresses is a MAPPING, and an unmade one refuses.
+    """A capability class with no router group is refused.
 
-    `CAPABILITY_CLASS_GROUPS` carries no unrouted entry today
-    (`alpha-engine-config-I9970`, 2026-09-08 — `reasoning_high` is retired
-    and both `high` and `ultra` resolve by identity). These tests exercise
-    the REFUSAL MECHANISM itself, not a specific production mapping, so they
-    monkeypatch a synthetic unrouted class onto the module rather than
-    reading a real one that no longer exists — the mechanism is what must
-    keep working the next time some class needs a ruling, not any one
-    instance of it.
+    No real class is unrouted today, so these tests patch in a synthetic one.
     """
 
     UNROUTED = "synthetic_unrouted_class"
@@ -419,12 +330,8 @@ class TestAnUnroutedCapabilityClass:
         self, tmp_path, monkeypatch
     ) -> None:
         monkeypatch.setattr("crucible.llm.CAPABILITY_CLASS_GROUPS", {self.UNROUTED: None})
-        # The allowlist check in `call()` runs BEFORE the group mapping, and
-        # the synthetic class is declared nowhere real — mirror the shape a
-        # real unrouted class would have had (declared in `llm_callsites.yaml`
-        # so it clears the allowlist, then refused by the mapping) by
-        # widening the allowlist directly rather than writing a throwaway
-        # registry file this test does not otherwise need.
+        # `call()` checks the allowlist before the group mapping, so the synthetic class must be
+        # allowed to reach the refusal under test.
         monkeypatch.setattr("crucible.llm._capability_classes", lambda: frozenset({self.UNROUTED}))
         monkeypatch.setenv(EXEC_CONTEXT_ENV, "ci")
         monkeypatch.setattr(
@@ -452,11 +359,8 @@ class TestAnUnroutedCapabilityClass:
     def test_a_REGISTERED_row_declaring_it_fails_when_the_registry_LOADS(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The earliest point the mapping hole is knowable.
-
-        A phase-5 arm registering a call site against an unruled class is
-        refused at import, with the mapping named — not on the first call of
-        the first weekly run, after the job has already been scheduled.
+        """A call site on an unmapped class is refused at load, not on the first call of a scheduled
+        run.
         """
         monkeypatch.setattr("crucible.llm.CAPABILITY_CLASS_GROUPS", {self.UNROUTED: None})
         registry_file = tmp_path / "llm_callsites.yaml"
@@ -492,14 +396,8 @@ class TestAnUnregisteredGroupFailsByName:
     def test_the_router_refuses_it_and_names_the_groups_the_registry_declares(
         self, tmp_path, monkeypatch
     ) -> None:
-        """Not a stub: the REAL `krepis.router` against a fixture registry.
-
-        The point of routing through the router is that membership is the
-        registry's answer, not a list this package keeps. So the assertion is
-        that an unknown group produces a refusal naming the real declared
-        set — which is also what makes `alpha-engine-config-I9971` (the
-        router exposes no enumerator, so consumers approximate the set)
-        visible rather than theoretical.
+        """The real `krepis.router` refuses an unknown group and names the groups its registry
+        declares.
         """
         registry = tmp_path / "LLM_MODEL_REGISTRY.yaml"
         registry.write_text(
@@ -536,11 +434,9 @@ class TestTheExecutionContextIsDeclared:
     def test_an_undeclared_context_is_refused_rather_than_defaulted(
         self, tmp_path, monkeypatch
     ) -> None:
-        """R28/R29. krepis' own resolution still defaults an undeclared
-        context to `laptop` with a warning (a staged migration toward
-        raising); this package refuses, so a spot box is never handed an
-        endpoint only a laptop can reach on the strength of a log line
-        nobody read."""
+        """krepis defaults an undeclared context to `laptop` with a warning, which could hand a spot
+        box an endpoint only a laptop can reach. This package refuses instead.
+        """
         monkeypatch.delenv(EXEC_CONTEXT_ENV, raising=False)
         monkeypatch.setattr(
             "krepis.router.resolve_group_spec",

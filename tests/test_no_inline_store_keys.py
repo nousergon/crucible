@@ -1,92 +1,12 @@
-"""No store or manifest call site builds its own key. Only `crucible.keys` may.
+"""No store or manifest call site builds its own key; only `crucible.keys` may.
 
-Normative source: `crucible/keys.py`'s module docstring ("every store key
-shape, in one place") and `alpha-engine-config-I9852`, which fixed a long
-list of INSTANCES of one class — an inline literal restating a key or prefix
-shape at the call site instead of calling the `crucible.keys` function (or
-constant) that owns it.
+The key argument of a `Store` or `RunContext` call must be an attribute, a call to a `*_key` or
+`*_prefix` function, or a name that resolves to one. Anything else is a hit. This allows known
+good shapes, because a list of forbidden syntaxes misses the next one.
 
-`tests/test_key_construction_placement.py` guards the class from one side:
-no `*_key`/`*_prefix` FUNCTION lives outside `crucible/keys.py` (or is
-registered there, by name and with a reason, as an architectural exception).
-It says so in its own docstring: a predicate over call-site string CONTENT
-would be noisy, so it deliberately checks function definitions only, never
-call sites. That leaves the other side of the class open — nothing stops a
-caller from hardcoding `f"drift/{day}/input_features.json"` inline instead of
-calling `crucible.keys.drift_input_key`, and I9852 fixed nine call sites that
-were doing exactly that with zero detector catching any of them.
-
-**What this checks, precisely.** A call to one of `crucible.store.Store`'s
-declared mutating or reading methods, or one of `RunContext`'s key-writing
-methods, whose KEY ARGUMENT — the first positional argument, or the `key=` /
-`prefix=` keyword when there is no positional — resolves to anything other
-than:
-
-- an `Attribute` (`keys.BOARD_CURRENT_KEY`, `self.key`, `published.wheel_key`),
-- a `Call` whose callee is NAMED like a key function — `..._key` or
-  `..._prefix`, the convention `test_key_construction_placement.py` already
-  enforces, so every callee this accepts either lives in `crucible/keys.py`
-  or is registered there by name with a reason,
-- a `Name` that RESOLVES to one of those: a function parameter, a name bound
-  more than once in its scope, or a name never bound in the function or the
-  module (an import, a loop variable, a `with ... as`). A name bound exactly
-  ONCE in the enclosing function — or, failing that, once at module level —
-  is followed to the right-hand side of that binding and graded by the same
-  rules, recursively. `k = f"drift/{d}"` one line above `store.get_bytes(k)`
-  is therefore a hit, reported as `k = f-string`.
-
-Everything else is a hit: a string `Constant`, an f-string (`JoinedStr`), a
-`BinOp` (`"gates/" + gate + "/"`), a `.format(...)` call, `os.path.join(...)`,
-`%` formatting, `str(...)` wrapping, a `Subscript`, a conditional expression.
-An ALLOWLIST OF SHAPES, not a denylist of syntaxes: the earlier version of
-this file flagged `Constant` and `JoinedStr` only, and
-`alpha-engine-config-I9899` measured that a `BinOp`, a `.format` and an
-`os.path.join` at a store call site each returned ZERO hits — the exact
-shapes the guard exists to stop, one syntax away from the two it knew. A
-denylist is beaten by the next syntax; an allowlist of the shapes a
-correctly-written call site actually uses is not.
-
-**Residuals, named rather than claimed away** (round-1 review of I9899
-found the first version accepted every bare `Name` unconditionally and
-called that complete):
-
-- A name bound MORE THAN ONCE in its scope (`k = a; if x: k = b`) is
-  accepted: which binding reaches the call is control flow this scanner
-  does not model. Both bindings are still visible to a reader.
-- A name bound through a tuple target, `for`, `with ... as`, `+=` or a
-  walrus is treated as unknowable and accepted.
-- A key built in ONE function and passed as an ARGUMENT to another that
-  calls the store is accepted at the callee (a parameter) and NOT graded at
-  the caller (the caller's call is not a store method). That is the
-  placement guard's side of the class: a function that builds a key and
-  hands it on is a key function, and belongs in `crucible/keys.py`.
-- Class attributes (`self.key`) and module-level names bound more than
-  once are accepted as `Attribute` / multi-bound.
-
-**The method set is DERIVED, not a hand-kept literal.** An earlier version
-of this file hardcoded `{"get_bytes", "put_bytes", "list_keys", "exists"}`
-and called it "exhaustive" — false the moment it shipped:
-`crucible.store.Store.compare_and_swap` (the champion pointer's own write
-path), `etag` and `assert_keys_bind_to_trading_days` were all invisible to
-it, and so was `RunContext.record_output_cas`. `crucible/store.py` already
-solves exactly this problem for exactly this reason — `Store.MUTATORS` /
-`Store.READERS` are declared there, with the comment: "a guard can be
-derived from it rather than from a literal list kept in step by hand — a
-third mutator added without a line here would leave that guard silently
-blind to it." This module reuses that declaration instead of re-inventing a
-second hand-kept list beside it. `RunContext` carries no equivalent declared
-constant, so `_CONTEXT_METHODS` below is read directly off the class by a
-human rather than derived — named as a limitation, not claimed as
-exhaustive.
-
-**Scope, stated rather than suppressed.** This walks every `.py` file under
-`crucible/` EXCEPT `crucible/keys.py` itself (the producer, not a call site).
-`crucible/gate.py` was excluded here through `alpha-engine-config-I9875`
-landing: it carried one remaining hit, `store.list_keys(f"gates/{gate}/")`,
-held back only because a concurrent session owned the file while this
-detector was written. `I9875` added `gate_prefix(gate)` to `crucible/keys.py`
-and switched `gate.py:last_read` to call it, so `gate.py` is walked like
-every other file below — no exclusion, and no allowlist to go stale later.
+Accepted without proof: names bound more than once, by a tuple target, `for`, `with ... as`, `+=`
+or a walrus, and keys passed in as parameters. `tests/test_key_construction_placement.py` covers
+the other side: where key functions may be defined.
 """
 
 from __future__ import annotations
@@ -100,46 +20,26 @@ from crucible.store import Store
 
 _CRUCIBLE_ROOT = Path(__file__).resolve().parent.parent / "crucible"
 
-#: Derived from `Store`'s own declared partition (`crucible/store.py`'s
-#: `MUTATORS`/`READERS`), not a second hand-kept list beside it — see the
-#: module docstring for why a hand-kept version already missed
-#: `compare_and_swap`, `etag` and `assert_keys_bind_to_trading_days`.
+#: Read from `Store`'s own lists, so a new method cannot escape this scan.
 _STORE_METHODS = frozenset(Store.MUTATORS) | frozenset(Store.READERS)
 
-#: `RunContext` (`crucible/runner.py`) has no `Store`-style declared
-#: partition to derive this from, so these three are read directly off the
-#: class: every method whose first parameter after `self` is a store key —
-#: `record_input`, `record_output`, `record_output_cas`. NOT claimed
-#: exhaustive the way `_STORE_METHODS` now is; a fourth key-writing method
-#: added to `RunContext` without a line here is exactly the blind spot this
-#: file exists to avoid reintroducing, and there is no declared constant on
-#: `RunContext` yet to derive it from instead.
+#: `RunContext` declares no such list, so these are its methods that take a store key first, kept by
+#: hand. A new key-writing method there must be added here.
 _CONTEXT_METHODS = frozenset({"record_input", "record_output", "record_output_cas"})
 
-#: The keyword names under which those methods take their key when it is not
-#: passed positionally. `store.get_bytes(key="...")` scored zero hits before
-#: round-1 review of alpha-engine-config-I9899.
+#: The keyword names under which those methods accept their key.
 _KEY_KEYWORDS = frozenset({"key", "prefix"})
 
-#: `crucible/keys.py` is the producer, not a call site — excluded by path
-#: identity, exactly like `test_key_construction_placement.py` excludes it.
-#: This is the only exclusion left; `crucible/gate.py`'s was removed once
-#: `alpha-engine-config-I9875` fixed its one remaining hit.
+#: `crucible/keys.py` builds the keys, so it is the one file not scanned.
 _SELF_EXCLUDED = {_CRUCIBLE_ROOT / "keys.py"}
 
-#: The naming convention every key-building function in this package commits
-#: to, and the one `tests/test_key_construction_placement.py` enforces lives
-#: in `crucible/keys.py` or is registered there by name. Kept textually
-#: identical to that file's `_NAME_RE` on purpose: the two guards are two
-#: sides of one class, and a callee this one accepts must be one that one
-#: accounts for. A bare `key` / `prefix` — a METHOD such as
-#: `FeatureLayerSource.key(trading_day)` — is the class-attribute form of the
-#: same convention and is covered by the same registry (round 2).
+#: The key-function naming convention, identical to `_NAME_RE` in
+#: `tests/test_key_construction_placement.py` so nothing satisfies one guard and evades the other.
+#: A bare `key` or `prefix` covers methods such as `FeatureLayerSource.key(trading_day)`.
 _KEY_CALLEE_RE = re.compile(r"^(?:[a-z][a-z0-9_]*_)?(key|prefix)$")
 
-#: How many single-assignment hops a `Name` is followed through before the
-#: chain is accepted as too deep to grade. Three is the deepest chain this
-#: package carries; eight leaves room without letting a cycle spin.
+#: How many single-assignment hops a name is followed before it is accepted ungraded. The deepest
+#: chain in the package is three; the limit stops a cycle.
 _MAX_RESOLUTION_DEPTH = 8
 
 _SCOPE_BOUNDARIES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -147,13 +47,13 @@ _SCOPE_BOUNDARIES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Clas
 
 @dataclass
 class _Scope:
-    """One function's (or the module's) bindings, collected WITHOUT
-    descending into nested functions, lambdas or classes — those are their
-    own scopes and get their own pass."""
+    """One function's (or the module's) bindings. Nested functions, lambdas and classes are separate
+    scopes.
+    """
 
     params: frozenset[str]
-    #: name -> every binding seen; `None` marks a binding whose value cannot
-    #: be graded (tuple target, `for`, `with ... as`, `+=`, walrus).
+    #: name -> every binding seen; `None` marks one whose value cannot be graded (tuple target,
+    #: `for`, `with ... as`, `+=`, walrus).
     bindings: dict[str, list[ast.expr | None]] = field(default_factory=dict)
     calls: list[ast.Call] = field(default_factory=list)
     parent: _Scope | None = None
@@ -242,9 +142,9 @@ def _lookup(scope: _Scope, name: str) -> tuple[str, ast.expr | None]:
 
 
 def _shape(arg: ast.expr, scope: _Scope, depth: int = 0) -> str | None:
-    """`None` when ``arg`` is (or resolves to) an accepted key shape;
-    otherwise a short label naming the rejected shape, for the failure
-    message."""
+    """`None` when ``arg`` is, or resolves to, an accepted key shape; otherwise a label for the
+    rejected shape.
+    """
     if isinstance(arg, ast.Attribute):
         return None
     if isinstance(arg, ast.Name):
@@ -261,10 +161,7 @@ def _shape(arg: ast.expr, scope: _Scope, depth: int = 0) -> str | None:
             return None
         return f"call to {callee or '<expr>'}(...)"
     if isinstance(arg, ast.IfExp):
-        # A choice between two keys is graded on BOTH arms: `POINTER_KEY if
-        # target == "current" else TRADER_PIN_KEY` is two accepted shapes and
-        # is accepted; `'a/b' if x else 'c/d'` is two literals and is a hit,
-        # labelled with the first arm that failed.
+        # Both arms of a conditional are graded; the label names the first arm that failed.
         for arm in (arg.body, arg.orelse):
             resolved = _shape(arm, scope, depth + 1)
             if resolved is not None:
@@ -297,8 +194,7 @@ def _hits_in(path: Path) -> list[tuple[int, str, str]]:
     """(lineno, method, arg-shape) for every non-key-shaped key argument in ``path``."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     found: list[tuple[int, str, str]] = []
-    # Every scope in the file, each with its lexical parent: the module, then
-    # every def / lambda / class at any depth.
+    # Every scope in the file with its lexical parent: the module, then every def, lambda and class.
     pending: list[tuple[ast.AST, _Scope | None]] = [(tree, None)]
     while pending:
         owner, parent = pending.pop()
@@ -315,8 +211,8 @@ def _hits_in(path: Path) -> list[tuple[int, str, str]]:
             shape = _shape(key, scope)
             if shape is not None:
                 found.append((node.lineno, method, shape))
-        # Nested scopes, found by a walk that stops at scope boundaries so
-        # each is visited exactly once, with THIS scope as its parent.
+        # Stop at scope boundaries so each nested scope is visited once, with this one as its
+        # parent.
         stack: list[ast.AST] = list(ast.iter_child_nodes(owner))
         while stack:
             child = stack.pop()
@@ -339,9 +235,9 @@ def _walk() -> dict[Path, list[tuple[int, str, str]]]:
 
 
 def _hits_for_source(tmp_path: Path, source: str) -> list[tuple[str, str]]:
-    """Run the REAL `_hits_in` over ``source`` written to disk — never a
-    second, hand-copied reimplementation of its walk — and return the
-    (method, shape) pairs in source order."""
+    """Run the real `_hits_in` over ``source`` on disk; return (method, shape) pairs in source
+    order.
+    """
     path = tmp_path / "synthetic_module.py"
     path.write_text(source, encoding="utf-8")
     return [(method, shape) for _, method, shape in _hits_in(path)]
@@ -367,14 +263,8 @@ class TestNoInlineStoreKeyLiterals:
     def test_the_detector_fires_on_an_fstring_and_a_literal_but_not_a_name(
         self, tmp_path: Path
     ) -> None:
-        """Calls the REAL `_hits_in` against a real file on disk — not a
-        second, hand-copied reimplementation of its walk — so a future edit
-        that breaks `_hits_in`, or removes the `ast.JoinedStr` arm (the exact
-        shape I9852 fixed nine instances of), fails THIS test directly.
-        Measured: a prior version of this test re-implemented the walk
-        inline, and neutering `_hits_in` to `return []`, or deleting its
-        `ast.JoinedStr` branch outright, left it — and the other two tests in
-        this file — green.
+        """Calls the real `_hits_in`, so breaking the detector fails this test instead of leaving it
+        green.
         """
         source = (
             "def f(store):\n"
@@ -390,9 +280,7 @@ class TestNoInlineStoreKeyLiterals:
 
 
 class TestTheAllowlistIsOfShapesNotOfSyntaxes:
-    """alpha-engine-config-I9899: each of these three synthetic sites returned
-    ZERO hits under the `Constant`/`JoinedStr` denylist. Each must now produce
-    exactly one."""
+    """Each of these shapes would slip past a check that only knew string literals and f-strings."""
 
     def test_string_concatenation_is_a_hit(self, tmp_path: Path) -> None:
         source = "def f(store, gate):\n    store.list_keys('gates/' + gate + '/')\n"
@@ -420,10 +308,9 @@ class TestTheAllowlistIsOfShapesNotOfSyntaxes:
         ]
 
     def test_a_key_function_call_a_name_and_an_attribute_are_not_hits(self, tmp_path: Path) -> None:
-        """The shapes a correctly-written call site uses. `release.
-        wheel_key(...)` is accepted by NAME — `test_key_construction_placement.py`
-        is what guarantees that every `*_key` callee is either in
-        `crucible/keys.py` or registered there with a reason."""
+        """The shapes a correct call site uses. `release.wheel_key(...)` is accepted by name,
+        because the placement guard accounts for every `*_key` function.
+        """
         source = (
             "def f(store, ctx, gate, day, published):\n"
             "    store.list_keys(gate_prefix(gate))\n"
@@ -437,18 +324,14 @@ class TestTheAllowlistIsOfShapesNotOfSyntaxes:
     def test_a_call_to_a_non_key_function_is_a_hit_even_when_it_returns_a_key(
         self, tmp_path: Path
     ) -> None:
-        """`build_it(gate)` may well return a correct key — but the shape is
-        then owned by a function this package's naming convention does not
-        mark as a key builder, which is the placement guard's blind spot
-        restated at the call site."""
+        """`build_it(gate)` may return a correct key, but its name hides it from the placement
+        guard.
+        """
         source = "def f(store, gate):\n    store.list_keys(build_it(gate))\n"
         assert _hits_for_source(tmp_path, source) == [("list_keys", "call to build_it(...)")]
 
     def test_the_callee_convention_matches_the_placement_guards(self) -> None:
-        """Two guards, one class: the callee shapes this file accepts must be
-        exactly the definition shapes `test_key_construction_placement.py`
-        accounts for, or a function could satisfy one guard and evade the
-        other."""
+        """If the two patterns differed, a function could satisfy one guard and evade the other."""
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(
@@ -462,10 +345,9 @@ class TestTheAllowlistIsOfShapesNotOfSyntaxes:
 
 
 class TestANameIsResolvedNotTrusted:
-    """Round-1 review of alpha-engine-config-I9899: accepting every bare
-    `Name` was a total launder — `k = f'drift/{d}'` one line above
-    `store.get_bytes(k)` scored zero — and a keyword-passed key was never
-    inspected at all."""
+    """Accepting every bare name would let `k = f'drift/{d}'` one line above the call go unseen;
+    keys passed by keyword are checked too.
+    """
 
     def test_a_keyword_passed_literal_is_a_hit(self, tmp_path: Path) -> None:
         source = (
@@ -498,9 +380,7 @@ class TestANameIsResolvedNotTrusted:
         assert _hits_for_source(tmp_path, source) == [("exists", "k = IfExp[literal 'a/b']")]
 
     def test_a_conditional_between_two_accepted_shapes_is_accepted(self, tmp_path: Path) -> None:
-        """`POINTER_KEY if target == "current" else TRADER_PIN_KEY`
-        (`crucible/release.py::pin`): both arms are names this scope never
-        binds, so both are accepted and so is the choice."""
+        """Both arms are names this scope never binds, as in `crucible/release.py::pin`."""
         source = (
             "def f(store, target):\n"
             "    key = POINTER_KEY if target == 'current' else TRADER_PIN_KEY\n"
@@ -540,9 +420,7 @@ class TestANameIsResolvedNotTrusted:
         assert _hits_for_source(tmp_path, source) == []
 
     def test_a_module_level_literal_used_inside_a_function_is_a_hit(self, tmp_path: Path) -> None:
-        """Module scope is the fallback for a name the function never binds:
-        `_KEY = "champions/x.json"` at the top of the file is the inline
-        literal moved up forty lines, not a key owned by `crucible.keys`."""
+        """A literal moved to a module constant is still not a key owned by `crucible.keys`."""
         source = "_KEY = 'champions/x.json'\ndef f(store):\n    store.get_bytes(_KEY)\n"
         assert _hits_for_source(tmp_path, source) == [
             ("get_bytes", "_KEY = literal 'champions/x.json'")

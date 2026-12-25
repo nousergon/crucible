@@ -1,45 +1,8 @@
-r"""Every workflow that runs against the LIVE store declares every required
-environment variable the package will refuse to run without.
+"""Every workflow that runs against the live store declares every environment variable the package
+requires; a missing one stops the run or leaves a gate clause unmeasurable.
 
-Normative source: `crucible/AGENTS.md` (Visibility), `alpha-engine-config-I10156`.
-
-## The defect this file exists to make impossible
-
-`alpha-engine-config-I10156` moved five role names and two topic names out of
-this public tree and into required environment, in one commit. Nothing then
-declared them to a workflow. `Board` failed 2026-09-07T23:37Z and `Gate close`
-failed 2026-09-08T00:56Z, both on `RuntimeError: CRUCIBLE_MUTED_TOPIC is
-unset` — so the v2 board and the phase-exit filer were dark on the two days
-phase 0 and phase 1 turned MET.
-
-The repair declared the two TOPIC names to those workflows. It did not declare
-`CRUCIBLE_MACHINE_PRINCIPALS`, extracted by the same commit for the same
-reason, and so phase 2's `zero_human_mutating_calls` clause read UNMEASURABLE
-in EVERY context from that day on — including `board.yml`, the only scheduled
-identity that evaluates the ladder at all. A phase-2 exit clause that no
-scheduled reader can ever measure is not a slow clause; it is a clause that
-cannot turn green, and nothing said so, because `_unmeasurable` is the honest
-rendering of exactly that state.
-
-Fixing two of the three instances of one's own class is the failure
-`engagement-protocol-policy` §5 names: the fix must survive the class, not the
-instance. So this test derives BOTH sides rather than listing either.
-
-## Both sides are derived, so a sixth extraction is caught by the commit
-
-* **The required set** comes from AST call sites of
-  :func:`crucible.required.require_env` across `crucible/`, resolving a
-  `SOMETHING_VAR` module constant to its literal. Routing a new value through
-  that resolver — which is the only way to get the refuse-rather-than-guess
-  behaviour — automatically enrols it here.
-* **The workflows** are those whose steps run a crucible command with
-  `--run-mode live`. That is the property that matters: a job reading or
-  writing the production store can reach a required resolver, and a job that
-  cannot is not at risk. It is read from the file, so a new live workflow is
-  covered on the commit that adds it.
-
-Declaring a variable a given job never reads costs nothing and is the safe
-direction to err in; the reverse is a dark board.
+Both sides are derived: the variables from :func:`crucible.required.require_env` call sites, the
+workflows from steps that run crucible with `--run-mode live`.
 """
 
 from __future__ import annotations
@@ -66,14 +29,9 @@ LIVE_MARKER = "--run-mode live"
 def _required_variables() -> dict[str, list[str]]:
     """Variable name -> the ``crucible/`` files whose call sites require it.
 
-    A call site passing something this cannot resolve to a literal — a
-    computed name, a parameter — FAILS the test rather than being skipped: an
-    unresolvable required variable is precisely the one that would slip
-    through, and silence about it would rebuild the hole this file fills.
-
-    Cached for the session (the tree does not change while the suite runs);
-    callers only read the result. A failing parse is not cached, so it fails
-    every test that asks, as before.
+    A call whose argument cannot be resolved to a literal fails the test, since that variable
+    would otherwise slip through. Cached; a failing parse is not, so it fails every test that
+    asks.
     """
     found: dict[str, list[str]] = {}
     for path in sorted(PACKAGE.rglob("*.py")):
@@ -118,10 +76,7 @@ def _live_workflows() -> list[Path]:
 def _declared(text: str) -> set[str]:
     """Variables the workflow binds in an ``env:`` mapping, comments excluded.
 
-    Read with a regex on purpose: the point is what the FILE declares, and a
-    YAML load would also accept a name that only appears inside a comment
-    block explaining why it is absent — which is how this class survived its
-    first repair.
+    Read with a regex, so a name that appears only in a comment does not count.
     """
     stripped = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     return set(re.findall(r"^\s*(CRUCIBLE_[A-Z0-9_]+):", stripped, flags=re.MULTILINE))

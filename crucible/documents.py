@@ -1,31 +1,13 @@
-"""The ONE guarded JSON reader every surface parses a stored artifact with.
+"""The ONE guarded JSON reader every surface parses a stored artifact with
+(`alpha-engine-config-I9869`, `-I9900`).
 
-Normative source: `alpha-engine-config-I9869` (which built this shape inside
-`crucible.gate`) and `alpha-engine-config-I9900` (which is why it now lives
-here rather than there).
+A gate, a console page and a board exist to *publish a reading*. An exception while parsing one
+artifact would publish NOTHING, so a bad document becomes a fault row instead.
 
-A surface — the gate, the console page, the board — exists to *publish a
-reading*. An exception raised while parsing one artifact does not fail one
-row of that reading: it propagates out of the builder and publishes NOTHING,
-which is the absence-instead-of-red failure every one of those surfaces was
-built to refuse. I9900 is that failure observed live: one `message.txt`
-sitting beside a run manifest took the whole board down, so no board and no
-ladder were published at all.
+Three outcomes: present and readable, ABSENT, and UNREADABLE, plus whether an unreadable one is
+about the artifact or about **our access** to it. Each calls for a different action.
 
-So the contract is three outcomes, never two — present-and-readable, ABSENT,
-and UNREADABLE — plus a fourth bit saying whether an unreadable outcome is a
-statement about the artifact or about **our access** to it. Collapsing any of
-those pairs names the wrong remedy: "no file filed", "the file is corrupt"
-and "we were denied" call for three different actions and only one of them is
-about the system being measured.
-
-This module depends only on `crucible.store` and `crucible.keys` (for the
-manifest-key predicate), neither of which imports anything above it, so any
-module may import it without creating a cycle. `crucible.gate` imports
-these three names rather than defining a second copy, and
-`crucible.console.render` imports them rather than defining a third — a
-contract restated at each surface is a contract one of the surfaces has
-already drifted from.
+Depends only on `crucible.store` and `crucible.keys`, so any module may import it.
 """
 
 from __future__ import annotations
@@ -57,61 +39,33 @@ __all__ = [
 class UnreadableDocumentError(ValueError):
     """A stored document that is present and cannot be read as an object.
 
-    Raised by :func:`load_store_document`, the STRICT face of this reader,
-    for a producer or writer whose correct response to a corrupt input is to
-    stop (AGENTS.md rule 5) rather than to publish a fault row. The message is
-    the same sentence :func:`read_document` would have returned as
-    ``problem``, so the two faces of the reader never disagree about what was
-    wrong — only about who handles it. A `ValueError`, so the call sites that
-    already caught `json.JSONDecodeError` (itself a `ValueError`) still catch
-    this without knowing which face they went through.
+    Raised by the STRICT face, :func:`load_store_document`, with the sentence
+    :func:`read_document` would have returned as ``problem``. A `ValueError`, so callers that
+    catch `json.JSONDecodeError`'s base still catch it.
     """
 
 
 @dataclass(frozen=True)
 class DocumentRead:
-    """One document a surface read, or the reason it could not be read.
+    """One document a surface read, or the reason it could not be read: readable, ABSENT or
+    UNREADABLE.
 
-    Three outcomes, never two: present-and-readable, ABSENT, and
-    UNREADABLE. Collapsing the last two is the defect this exists to prevent
-    — "no filed count" and "the file is corrupt" call for different actions,
-    and only one of them is about the system rather than about us.
-
-    This is the ONE reader for external documents (artifacts written by
-    producers outside this repository) and first-party ones alike
-    (the run manifest, at whichever version wrote it, and the arena artifacts
-    `crucible.runner` writes and
-    validates at write time). A validated-at-write-time schema is not a
-    validated-at-READ-time guarantee — a truncated `run.json` (an interrupted
-    write, a partial multipart upload, a hand-edited artifact) is unreadable
-    regardless of who wrote it, and reading it unguarded was exactly the gap
-    `alpha-engine-config-I9869` closed in the gate and
-    `alpha-engine-config-I9900` closed on the console: `json.loads` plus
-    direct field indexing, raising straight out of the surface.
+    Used for first-party and outside documents alike: a schema checked at WRITE time says nothing
+    about a truncated or hand-edited file at READ time.
     """
 
     document: dict[str, Any] | None
     absent: bool
     problem: str | None
-    #: True when ``problem`` is a statement about OUR ACCESS (the reader
-    #: raised: PermissionError, AccessDenied) rather than about the content
-    #: (unparseable JSON, wrong shape). The distinction is what lets a caller
-    #: report UNMEASURABLE instead of UNMET — round 2 of
-    #: `alpha-engine-config-I9869`: the two were collapsed, so a store outage
-    #: read identically to a broken build.
+    #: True when ``problem`` is about OUR ACCESS (PermissionError, AccessDenied) rather than the
+    #: content, so a caller can report UNMEASURABLE instead of UNMET.
     access_problem: bool = False
 
     def require(self, field: str, kind: type) -> str | None:
-        """``None`` when ``field`` is present and of type ``kind``, else why not.
+        """``None`` when ``field`` is present and of type ``kind``, else a sentence saying why not.
 
-        The fourth failure mode I9900 names: a document that parses to an
-        object and then carries a required field of the wrong type. Reading it
-        unguarded moves the crash one line down from `json.loads` to the first
-        `.get(...)` the caller does arithmetic or a comparison on, which is
-        the same absence-instead-of-red outcome with a less obvious traceback.
-
-        Returns a sentence, not a bool, because every caller renders the fault
-        into a row detail and a bare False names nothing.
+        Catches a document that parses but carries a field of the wrong type, before a caller
+        does arithmetic on it.
         """
         if self.document is None:
             return self.problem
@@ -127,22 +81,11 @@ class DocumentRead:
 
 
 def read_document(source: str, reader: Callable[[], bytes | None]) -> DocumentRead:
-    """Read one document — first-party or written by a producer outside this
-    repository, this module makes no distinction.
+    """Read one document. ``reader`` returns the raw bytes, or ``None`` when the source is absent.
 
-    ``reader`` returns the raw bytes, or ``None`` when the source is absent.
-
-    **An exception raised here does not fail one row — it takes the whole
-    surface down with it.** That is not a hypothetical: `alpha-engine-config-I9900`
-    is a `JSONDecodeError` on a plain-text artifact that stopped `crucible
-    board` publishing anything at all for seven hours. So every failure mode
-    below becomes a returned fault naming the source and the reason.
-
-    The broad `except` is deliberate and is not a swallow: the failure mode
-    caught is "a document cannot be parsed", and the recording surface is the
-    returned :class:`DocumentRead`, which every caller renders into an unmet
-    clause or an unreadable row. Nothing is discarded and nothing degrades
-    silently.
+    Every failure becomes a returned fault naming the source and the reason, because an exception
+    here would take the whole surface down. The broad `except` is not a swallow: every caller
+    renders the returned :class:`DocumentRead`.
     """
     try:
         raw = reader()
@@ -163,14 +106,8 @@ def read_document(source: str, reader: Callable[[], bytes | None]) -> DocumentRe
 
 
 def _parse_object(source: str, raw: bytes | str) -> tuple[dict[str, Any] | None, str | None]:
-    """``(document, None)`` or ``(None, why)``. The ONE place bytes become an object.
-
-    Both faces of the reader — the guarded :func:`read_document` and the
-    strict :func:`load_store_document` — parse through here, so "what counts
-    as unreadable" (not JSON, literal `null`, an array, a string) has exactly
-    one definition. `alpha-engine-config-I9931` is the shape this prevents: a
-    manifest whose body was an array parsed cleanly under `json.loads` and
-    then raised `AttributeError` on the first `.get()`, out of the sweep.
+    """``(document, None)`` or ``(None, why)``. The ONE place bytes become an object, so
+    "unreadable" (not JSON, `null`, an array, a string) has one definition for both faces.
     """
     try:
         document = json.loads(raw)
@@ -198,14 +135,8 @@ def read_store_document(store: Store, key: str) -> DocumentRead:
 def read_listed_document(store: Store, key: str) -> DocumentRead:
     """:func:`read_document` over a key the caller obtained FROM A LISTING.
 
-    Differs from :func:`read_store_document` in exactly one outcome: a key
-    that was listed and is then gone at read time is a **fault**, never
-    ``absent``. A reader that has just seen the key cannot honestly report
-    "nothing filed"; what it observed is a listing/read race — a concurrent
-    delete, an eventually-consistent listing, a retention sweep — and that is
-    a fact about the store worth a row of its own. `alpha-engine-config-I9931`
-    item 2 measured the console recording this race in one loop and silently
-    dropping it in the other (`ManifestRead(None, None, {})`).
+    A key that was listed and is then gone is a **fault**, never ``absent``: the caller just saw
+    it.
     """
 
     def reader() -> bytes:
@@ -238,25 +169,19 @@ def read_listed_document(store: Store, key: str) -> DocumentRead:
 def load_store_document(store: Store, key: str) -> dict[str, Any]:
     """The STRICT face: the object at ``key``, or a raise that names why not.
 
-    For producers and writers, where AGENTS.md rule 5 wants a corrupt input to
-    stop the job — with the cause in the manifest — rather than to become a
-    fault row on a page that may not exist. Absence propagates as the store's
-    own `KeyError` (the documented contract of `Store.get_bytes`); a present
-    document that is not an object raises :class:`UnreadableDocumentError`
-    carrying the same sentence the guarded face would have published.
-
-    This exists so that "every read of stored JSON goes through one reader"
-    is true for the whole package and not only for the surfaces
-    (`alpha-engine-config-I9931` closes-when: no `json.loads(store.get_bytes(`
-    outside this module).
+    For producers and writers, where a corrupt input must stop the job. Absence propagates as the
+    store's own `KeyError`; a present document that is not an object raises
+    :class:`UnreadableDocumentError`. No `json.loads(store.get_bytes(` belongs outside this
+    module.
     """
     return load_document_bytes(key, store.get_bytes(key))
 
 
 def load_store_jsonl(store: Store, key: str) -> list[dict[str, object]]:
-    """The STRICT face for a JSON-lines document: one object per non-blank
-    line, ``[]`` when the key is absent. A line that is not an object raises
-    :class:`UnreadableDocumentError` naming the key and line."""
+    """The STRICT face for a JSON-lines document: one object per non-blank line, ``[]`` when the key
+    is absent. A line that is not an object raises :class:`UnreadableDocumentError` naming the
+    key and line.
+    """
     if not store.exists(key):
         return []
     rows: list[dict[str, object]] = []
@@ -269,14 +194,9 @@ def load_store_jsonl(store: Store, key: str) -> list[dict[str, object]]:
 def load_document_bytes(source: str, raw: bytes | str) -> dict[str, Any]:
     """The STRICT face over bytes the caller ALREADY HOLDS.
 
-    For the caller that has fetched an object once — to record it as lineage,
-    to compare-and-swap against its version, to hash it — and must decide on
-    exactly those bytes. Re-fetching through :func:`load_store_document` would
-    read the object a second time, and on the one object built to move under
-    concurrent writers (`releases/current`, CAS-flipped by `crucible.deploy`)
-    the lineage and the decision could then describe two different versions
-    (crucible-PR81 review, B1). Same parser, same sentence, same exception as
-    the store face; only the fetch is the caller's.
+    For a caller that fetched an object once and must decide on exactly those bytes: re-reading
+    an object that moves under concurrent writers (`releases/current`) could describe a different
+    version.
     """
     document, problem = _parse_object(source, raw)
     if problem is not None:
@@ -289,20 +209,12 @@ def load_document_bytes(source: str, raw: bytes | str) -> dict[str, Any]:
 class PrefixRead:
     """Every manifest under one prefix, and every key there that could not be read.
 
-    ``documents`` is ``(key, document)`` in listing order for each key that
-    :func:`crucible.keys.is_manifest_key` accepts and that read as an object.
-    ``faults`` is ``{key: why}`` for each manifest key that did not — corrupt,
-    wrong shape, vanished between list and read, or denied. Non-manifest keys
-    under the prefix (a job's own evidence filed beside its manifest, such as
-    `report.morning`'s `message.txt`) appear in neither: a manifest prefix is a
-    namespace, not a manifest list (`alpha-engine-config-I9900`).
+    ``documents`` is ``(key, document)`` in listing order for each key
+    :func:`crucible.keys.is_manifest_key` accepts. ``faults`` is ``{key: why}`` for each manifest
+    key that did not read as an object. Other files under the prefix appear in neither.
 
-    ``listing_problem`` is set, and both other fields are empty, when the
-    PREFIX ITSELF could not be listed. That is not "no manifests are there";
-    it is "we could not ask", and the two must not collapse — the same
-    distinction `crucible.gate._list_store_keys` draws
-    (`alpha-engine-config-I9960`). A caller that ignores it and reads the
-    empty `documents` as an answer is claiming a fact it does not have.
+    ``listing_problem`` is set, and both others are empty, when the PREFIX ITSELF could not be
+    listed. That is "we could not ask", not "no manifests are there".
     """
 
     documents: tuple[tuple[str, dict[str, Any]], ...] = ()
@@ -316,27 +228,18 @@ class PrefixRead:
 
 
 def read_manifests_under(store: Store, prefix: str) -> PrefixRead:
-    """List ``prefix``, keep manifest keys only, read each through the guard.
-
-    The one implementation of "read the manifests under this prefix" that
-    every surface and sweep shares, so a new consumer cannot reintroduce the
-    `json.loads`-every-listed-key shape that took the board down for seven
-    hours (`alpha-engine-config-I9900`, `-I9929`). Listing order is preserved
-    (sorted, as `Store.list_keys` documents) so callers that pick "the last
-    manifest" keep their deterministic choice.
+    """List ``prefix``, keep manifest keys only, read each through the guard. Every surface and
+    sweep shares this. Sorted listing order is preserved, so "the last manifest" is
+    deterministic.
     """
     documents: list[tuple[str, dict[str, Any]]] = []
     faults: dict[str, str] = {}
     try:
         listed = sorted(store.list_keys(prefix))
     except Exception as exc:
-        # NOT a swallow, and not an empty result: the failure mode is a
-        # listing denial reading as "no manifests here", which is an ABSENCE
-        # page about a job that may well have delivered. It is carried out as
-        # `listing_problem`, and the recording surface is the caller's — the
-        # sweep pages what it DID observe and then fails with this in its own
-        # manifest (`alpha-engine-config-I9960`); `raise_if_unlistable` is
-        # there for every caller with nowhere honest to put it.
+        # NOT a swallow: a listing denial must not read as "no manifests here", which would page
+        # about a job that may have delivered. The caller renders `listing_problem`, or calls
+        # `raise_if_unlistable`.
         return PrefixRead(
             listing_problem=(
                 f"listing {prefix!r} could not be read: {type(exc).__name__}: {exc}. That "

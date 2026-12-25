@@ -1,49 +1,20 @@
-"""`crucible fault.probe` — the dispatched job that induces plan §10.7 fault 3.
+"""`crucible fault.probe`: the dispatched job that induces plan §10.7 fault 3, a failing LLM router
+(`alpha-engine-config-I10343`).
 
-Normative source: `alpha-engine-config-I10343` (`chaos_probe` is declared as a
-model group and no crucible call site could ask for it), whose parent
-`-I10126` recorded fault 3 as having "no authorized production seam": the unit
-suite induces a router failure by `monkeypatch`-ing `krepis.llm.LLMClient`,
-which is a pytest-only seam, and nothing in the CLI or the environment
-redirected a real dispatched job to a broken transport.
+**A JOB, not a test hook**, because §10.7 asks about the real dispatched path: `status: failed`
+with the right reason, full telemetry and exactly one page. The job reaches the router once,
+through the same door every LLM arm uses, and reports what happened.
 
-**Why this is a JOB and not a test hook.** §10.7 asks that the fault produce
-`status: failed` with the right reason, full telemetry and exactly one page —
-properties of the real dispatched path, none of which a pytest monkeypatch can
-evidence. The only thing that can produce them is a process the v2
-dispatcher launches onto a spot box, installed from `releases/current`,
-running through `crucible.runner.run_job` and swept by
-`crucible.alerts`. This module is that process, and it is deliberately the
-SMALLEST thing that is one: it reaches the router once, through the same door
-every future LLM arm reaches it through, and reports what happened.
+**It cannot serve, and it cannot spend.** Its call site (`faults.router_probe` in
+`crucible/llm_callsites.yaml`) uses the `chaos_probe` group, whose members name models their
+hosts never answer for.
 
-**It cannot serve, and it cannot spend.** Its registered call site
-(`faults.router_probe` in `crucible/llm_callsites.yaml`) declares
-`capability_class: chaos_probe` — a group whose registry contract is that
-every member routes to a real upstream host with a model string that host will
-never answer. So there is no invocation of this job that reaches a serving
-model, and none that produces a bill: the call fails at the provider before a
-completion exists to be charged for. Both properties are what make a
-permanently-failing job in a production CLI acceptable rather than a liability.
+**The manifest records that the failure was arranged.** `--fault-capability-class` is REQUIRED
+and lands on the manifest as `fault_capability_class`. `crucible.llm.call` reads the same
+attribute, so any job can be pointed at a fault-injection class.
 
-**The request is explicit, and the manifest records it.**
-`--fault-capability-class` is REQUIRED (`crucible.cli`), validated by
-`crucible.llm.parse_fault_capability_class`, and written onto the manifest as
-`fault_capability_class` by `run_job` — the `now_override_utc` shape from
-`-I10125`, for the same reason. A fault record filed as `induced` names a
-FAILED manifest; a reader has to be able to tell that particular failure was
-arranged rather than observed, and the field is the only thing that says so.
-Because `crucible.llm.call` reads the same context attribute, the mechanism
-generalises: pointing `experiment.run` at a fault-injection class in phase 5
-faults a job that knows nothing about fault injection, which is how a real
-router outage arrives.
-
-**A probe that SUCCEEDS is a failure of the seam**, and raises. A completion
-from a group contracted never to serve means the fault-injection target has
-started serving — the seam is gone, and every future `induced` record written
-against it would be evidence about nothing. That is a louder defect than the
-transport failure this job exists to produce, so it is reported as its own
-error rather than as an `ok` run.
+**A probe that SUCCEEDS raises**: a completion means the group has started serving, and every
+later `induced` record would be evidence about nothing.
 """
 
 from __future__ import annotations
@@ -71,52 +42,32 @@ __all__ = [
     "probe_outcome_from_reason",
 ]
 
-#: The job name registered in `crucible.cli.JOBS`, `crucible/components.yaml`
-#: and `crucible.models.JOB_VALUES` — a constant imported by `cli.py` rather
-#: than a literal restated at each of those sites, the same shape
-#: `crucible.faults.FAULT_RECORD_JOB` uses.
+#: The registered job name. A constant, so its registration sites cannot drift.
 FAULT_PROBE_JOB = "fault.probe"
 
-#: The registered call site this job reaches the router through. It must be a
-#: literal at the `crucible.llm.call` keyword itself for
-#: `crucible.llm.audit_call_sites` to resolve it statically, so the literal
-#: below is the one the audit reads and this constant is what every other
-#: reader (and the containment test) compares against.
+#: The registered call site this job reaches the router through. `crucible.llm.audit_call_sites`
+#: needs the literal at the call itself; everything else compares against this constant.
 FAULT_PROBE_CALLSITE_ID = "faults.router_probe"
 
-#: The one message the probe sends. Fixed and content-free: it is never
-#: answered, and a prompt that looked like real work would invite somebody to
-#: reuse this call site for real work.
+#: The one message the probe sends. Content-free, so nobody reuses this call site for real work.
 PROBE_MESSAGES: tuple[dict[str, str], ...] = (
     {"role": "user", "content": "crucible fault-injection probe; no answer is expected"},
 )
 
 
-#: **The three ways this probe's one router call can end**
-#: (`alpha-engine-config-I10367` deliverable 3), and only one of them is
-#: evidence of plan §10.7 fault 3.
-#:
-#: Fault 3 is "the LLM router returns 500". The retry class it exists to
-#: exercise is keyed on `provider_5xx`/`provider_timeout`
-#: (`crucible.runner.TRANSIENT_CLASSIFIERS`), so a failure outside that class
-#: is a fact about something else — and two of the three cases below are
-#: exactly that, both of them measured live rather than imagined.
+#: **The three ways this probe's one router call can end** (`alpha-engine-config-I10367`). Only the
+#: second is evidence of fault 3.
 
-#: **(i)** Nothing upstream was ever contacted. `crucible.llm` refusing the
-#: capability class, `krepis.router` refusing the group, the edge answering
-#: 401 before LiteLLM sees the request, a connect timeout, or LiteLLM failing
-#: to reach its own upstream. It says the route is broken, which is a real
-#: finding and is not this fault.
+#: **(i)** Nothing upstream was contacted: the capability class or group was refused, the edge
+#: answered 401, or the connection never came up. The route is broken, which is a real finding and
+#: not this fault.
 PROBE_OUTCOME_ROUTING_REFUSAL = "routing_refusal"
 
-#: **(ii)** An upstream answered with a 5xx, or was reached and then timed
-#: out. The ONLY honest `induced` evidence for fault 3.
+#: **(ii)** An upstream answered with a 5xx, or was reached and then timed out. The ONLY honest
+#: `induced` evidence for fault 3.
 PROBE_OUTCOME_UPSTREAM_TRANSPORT_FAILURE = "upstream_transport_failure"
 
-#: **(iii)** An upstream answered and refused with a 4xx. This is what the
-#: `chaos_probe` group produced through the live edge on 2026-09-10 — both
-#: chain members walked, both refused at the provider's REQUEST VALIDATOR.
-#: A record filed off it would be evidence about that validator.
+#: **(iii)** An upstream answered and refused with a 4xx: evidence about its request validator.
 PROBE_OUTCOME_UPSTREAM_REFUSAL = "upstream_refusal"
 
 #: The closed vocabulary. A fourth case is a PR that has to argue for it.
@@ -126,31 +77,16 @@ PROBE_OUTCOMES: tuple[str, ...] = (
     PROBE_OUTCOME_UPSTREAM_REFUSAL,
 )
 
-#: How the outcome reaches a reader. The manifest's `reason` is the durable
-#: record of why a run failed, and `crucible.faults` re-reads it rather than
-#: trusting anything the recording operator typed — so the classification is
-#: carried IN that string, as a marker no ordinary failure message produces.
-#:
-#: Deliberately not a new manifest FIELD: `run_manifest.v2.json` is the
-#: contract every already-written manifest is read against, and a field only
-#: one of thirteen jobs ever sets would be a schema change bought for one
-#: consumer. The marker is greppable, is preserved verbatim by
-#: `crucible.runner._reason_from`, and cannot be forged by a job that did not
-#: classify anything, because nothing else writes it.
+#: How the outcome reaches a reader: a marker inside the manifest's `reason`, which
+#: `crucible.faults` re-reads rather than trusting the operator. Not a manifest FIELD, because one
+#: job would be its only user. `crucible.runner._reason_from` keeps it verbatim.
 PROBE_OUTCOME_MARKER = "fault_probe_outcome="
 
-#: Message substrings that mean the transport never got an answer from an
-#: upstream at all — whatever HTTP status the layer above chose to report.
+#: Message substrings that mean no upstream ever answered, whatever HTTP status was reported.
 #:
-#: **This list is the whole point of the classifier.** Measured 2026-09-10
-#: against `litellm` with the generated `chaos_probe` group pointed at a dead
-#: port: LiteLLM maps its own failure to CONNECT onto an HTTP **500** whose
-#: body reads `OpenAIException - Connection error.`, and
-#: `crucible.runner.classify_transient` correctly reads that as
-#: `provider_5xx` — it is looking at the status, which is all a retry
-#: classifier needs. A fault RECORD needs more: that 500 is a routing refusal
-#: wearing fault 3's clothes, and filing it would attest that the router
-#: surfaced an upstream failure when no upstream was reached.
+#: LiteLLM reports its own failure to CONNECT as an HTTP **500** (`OpenAIException - Connection
+#: error.`). `crucible.runner.classify_transient` may treat that as `provider_5xx` for a retry; a
+#: fault RECORD may not.
 _NO_UPSTREAM_ANSWER_NEEDLES: tuple[str, ...] = (
     "connection error",
     "connection refused",
@@ -162,32 +98,21 @@ _NO_UPSTREAM_ANSWER_NEEDLES: tuple[str, ...] = (
     "connection timed out",
 )
 
-#: Exception type names that mean the connection itself never came up. Kept
-#: separate from the timeout row of `TRANSIENT_CLASSIFIERS` on purpose: that
-#: table puts `ConnectTimeout` and `ReadTimeout` in ONE retry class, correctly
-#: — both are worth one more attempt — while only the second of them reached
-#: an upstream.
+#: Exception type names that mean the connection never came up. Separate from
+#: `TRANSIENT_CLASSIFIERS`, whose timeout row also holds `ReadTimeout`, which did reach an upstream.
 _NO_UPSTREAM_ANSWER_TYPES: tuple[str, ...] = ("ConnectTimeout", "APIConnectionError")
 
-#: Statuses the ROUTER EDGE answers with before the router process is
-#: consulted (`nous-ergon-ops/.../nginx/conf.d/litellm-router.conf`,
-#: `location /`: `if ($router_consumer = "") { return 401; }`). They are 4xx,
-#: but they are not an upstream refusing anything.
+#: Statuses the ROUTER EDGE answers with before the router process is consulted. They are 4xx, but
+#: no upstream refused anything.
 _EDGE_REFUSAL_STATUSES = frozenset({401, 403})
 
 
 def classify_probe_failure(exc: BaseException) -> str:
     """Which of :data:`PROBE_OUTCOMES` ``exc`` is evidence of.
 
-    Ordered so the cheap-and-wrong reading never wins: the connection-level
-    tests run FIRST, because a failure to reach an upstream can arrive
-    carrying any status code the layer above chose, and the status code is
-    the only thing a status-based classifier looks at.
-
-    The fall-through is :data:`PROBE_OUTCOME_ROUTING_REFUSAL`, the outcome
-    that is REFUSED for `induced`. An unrecognised failure is not evidence
-    of fault 3, and a classifier whose default was the accepting answer
-    would turn every unfamiliar exception into an attestation.
+    The connection-level tests run FIRST, because a failure to reach an upstream can carry any
+    status code. The fall-through is :data:`PROBE_OUTCOME_ROUTING_REFUSAL`, which is REFUSED for
+    `induced`: an unfamiliar failure is not evidence of fault 3.
     """
     names = {type(exc).__name__, *(b.__name__ for b in type(exc).__mro__)}
     haystack = f"{type(exc).__name__}: {exc}".lower()
@@ -198,13 +123,10 @@ def classify_probe_failure(exc: BaseException) -> str:
     if any(needle in haystack for needle in _NO_UPSTREAM_ANSWER_NEEDLES):
         return PROBE_OUTCOME_ROUTING_REFUSAL
     if classify_transient(exc) == "provider_timeout":
-        # Everything that reads as a timeout and is NOT a connect timeout:
-        # the upstream was reached and stopped answering, which §10.7's
-        # retry class names alongside a 5xx.
+        # A timeout that is NOT a connect timeout: the upstream was reached and stopped answering.
         return PROBE_OUTCOME_UPSTREAM_TRANSPORT_FAILURE
     if not isinstance(status, int):
-        # No HTTP exchange happened at all — `crucible.llm` or
-        # `krepis.router` refused before a client existed.
+        # No HTTP exchange happened: the call was refused before a client existed.
         return PROBE_OUTCOME_ROUTING_REFUSAL
     if status in _EDGE_REFUSAL_STATUSES:
         return PROBE_OUTCOME_ROUTING_REFUSAL
@@ -216,12 +138,8 @@ def classify_probe_failure(exc: BaseException) -> str:
 
 
 def probe_outcome_from_reason(reason: str) -> str | None:
-    """The outcome a manifest `reason` records, or None.
-
-    None for a reason carrying no marker AND for one carrying a marker whose
-    value is not declared: an undeclared outcome is not a fourth case, it is
-    a string somebody wrote, and reading it as anything else would be the
-    hole this vocabulary exists to close.
+    """The outcome a manifest `reason` records, or None when it carries no marker or an undeclared
+    value.
     """
     _, marker, rest = reason.partition(PROBE_OUTCOME_MARKER)
     if not marker:
@@ -231,13 +149,8 @@ def probe_outcome_from_reason(reason: str) -> str | None:
 
 
 class FaultProbeFailure(RuntimeError):
-    """The probe's router call failed, classified.
-
-    Wraps the transport's own exception rather than replacing it: the
-    manifest `reason` is the only durable record of what the router actually
-    said, and a wrapper that discarded it would leave a reader with a
-    category and no evidence for it. `str(cause)` is appended for that
-    reason, and `__cause__` is set by the `raise ... from` at the call site.
+    """The probe's router call failed, classified. Appends `str(cause)`, because the manifest
+    `reason` is the only durable record of what the router said.
     """
 
     def __init__(self, outcome: str, cause: BaseException) -> None:
@@ -261,43 +174,18 @@ class FaultProbeFailure(RuntimeError):
 class FaultProbeServedError(RuntimeError):
     """A fault-injection capability class returned a completion.
 
-    The seam plan §10.7 fault 3 rests on is a router group contracted NEVER to
-    serve. If it served, that contract has been broken somewhere above this
-    package — a real model added to the group, or a member's `model` string
-    becoming one its upstream host answers — and every `induced` fault record
-    written against this path from now on would be evidence about a fault that
-    no longer exists.
-
-    Raised rather than returned so this run reads `status: failed` and pages:
-    an `ok` here is exactly the "green over no data" reading the harness
-    refuses everywhere else, and the group's purity is enforced in the private
-    registry (`validate_llm_model_registry.py` invariant 21) where this
-    package cannot see it. This is the runtime half of that boundary.
+    The seam rests on a router group that NEVER serves. If one did, every later `induced` record
+    would be about a fault that no longer exists, so this run fails and pages.
     """
 
 
 def probe_body(ctx: RunContext, *, client_factory: Any = None) -> None:
     """Reach the router once, through the door, and refuse a completion.
 
-    Separated from the handler so the whole body is exercisable against a
-    :class:`~crucible.runner.RunContext` without a CLI, a store URI or a
-    provider — the same split `crucible.faults.record_fault` uses.
-
-    ``capability_class`` is read off the context rather than passed: the
-    override is a property of how the RUN was launched, and a call site that
-    took it as an argument would be a call site that could choose to ignore
-    it. `crucible.llm.call` resolves the effective class from the same
-    attribute, so this is the honest statement of what is being asked for
-    rather than a second source of it.
-
-    Classification of a failed router call happens inside `crucible.llm.call`
-    itself now, not here (`alpha-engine-config-I10446`): that door reads the
-    same `ctx.fault_capability_class` attribute this body just read, so it
-    already raises :class:`FaultProbeFailure`, already classified, for ANY
-    run launched with the override — not only this job. This body no longer
-    wraps the call in its own `try`/`except`; there is nothing left for it to
-    do that the door does not already do, and a second wrapper here would
-    only risk double-wrapping the exception the door already raises.
+    Separate from the handler so it can be tested without a CLI, a store or a provider.
+    ``capability_class`` is read off the context, because the override belongs to how the RUN was
+    launched. `crucible.llm.call` classifies a failure and raises :class:`FaultProbeFailure`, so
+    there is no `try` here.
     """
     requested = ctx.fault_capability_class
     if requested is None:
@@ -329,28 +217,15 @@ def probe_body(ctx: RunContext, *, client_factory: Any = None) -> None:
 def fault_probe_handler(args: argparse.Namespace) -> int:
     """`crucible fault.probe --fault-capability-class <class>`.
 
-    Writes nothing but its own manifest — no store artifact, no fault record.
-    Filing the record is `crucible fault.record`'s job and is a separate,
-    deliberate act that re-reads this manifest and refuses if it does not read
-    `status: failed`: a job that both induced a fault and attested to it would
-    be the rubber stamp `crucible.faults`' refusals exist to prevent.
-
-    Exits non-zero, always, by design — `run_job` re-raises after the manifest
-    is on disk.
+    Writes nothing but its own manifest. Filing the fault record is `crucible fault.record`'s
+    separate act, which re-reads this manifest. Always exits non-zero, by design.
     """
     from crucible.cli import _resolve_store
     from crucible.runner import invocation_discriminator, run_job
 
     store = _resolve_store(args)
-    # Already validated by `crucible.cli.main`'s usage block, which refuses a
-    # bad value with `UsageError` (exit 2) BEFORE any handler is reached. It
-    # was validated here, at exit 1, and the box wrapper reports exit 1 as
-    # "if no run manifest exists the harness died before writing one" -- so a
-    # mistyped flag was reported as a dead harness. Re-validated rather than
-    # trusted: `fault_probe_handler` is also called directly by tests and by
-    # anything that builds a Namespace by hand, and `parse_fault_capability_class`
-    # is pure and offline, so the second call costs nothing and the guarantee
-    # is local.
+    # `crucible.cli.main` already refused a bad value with exit 2. Validated again because tests and
+    # other callers build a Namespace by hand.
     requested = llm.parse_fault_capability_class(args.fault_capability_class)
     ctx = run_job(
         FAULT_PROBE_JOB,
@@ -360,17 +235,10 @@ def fault_probe_handler(args: argparse.Namespace) -> int:
         dry_run=bool(args.dry_run),
         run_mode=getattr(args, "run_mode", None),
         fault_capability_class=requested,
-        # One manifest per INVOCATION, not per trading day: this job is on
-        # demand, so nothing bounds how often it runs on one day
-        # (`alpha-engine-config-I11033`; `crucible.runner.invocation_discriminator`).
+        # One manifest per INVOCATION: this job is on demand, so it can run several times a day.
         discriminator=invocation_discriminator,
-        # The FIRST failure is the exercise. A retried probe would write one
-        # manifest carrying two attempts, and `crucible fault.record`
-        # distinguishes `induced` from `absorbed` on exactly that: a transient
-        # retry in `attempts[]` is the signature of an ABSORBED fault, and a
-        # probe whose whole point is a terminal transport failure must not
-        # produce it. The retry path itself is exercised by the fault suite,
-        # which asserts both directions (`tests/faults/`).
+        # The FIRST failure is the exercise. A retry in `attempts[]` is the signature of an ABSORBED
+        # fault, which `crucible fault.record` would not accept as `induced`.
         transient_retry=False,
     )
     print(json.dumps({"run_id": ctx.run_id, "job": ctx.job}, indent=2))
