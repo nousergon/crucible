@@ -31,8 +31,8 @@ queued pin could apply (alpha-engine-config-I12024, T10).
 **Clean** means: that manifest exists and its status is `ok`. A failed
 reconcile, or none filed, is `unclean`.
 
-Reads the store named by `STORE_URI` (the workflow's own variable): lists
-exactly one key and reads it. Writes `session=` and `postclose=` (`clean` / `unclean` /
+Reads the store named by `STORE_URI` (the workflow's own variable). Reads
+exactly one key. Writes `session=` and `postclose=` (`clean` / `unclean` /
 `skip`) to `$GITHUB_OUTPUT` when set.
 
 Exit 0 for every READING, including `unclean`. A non-zero exit means the
@@ -50,7 +50,7 @@ from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
 from crucible.calendar import is_trading_day, resolve_trading_day
-from crucible.documents import read_document
+from crucible.documents import read_store_document
 from crucible.keys import manifest_key
 from crucible.store import Store
 
@@ -102,11 +102,7 @@ def read(now: dt.datetime, store: Store) -> Reading:
             f"{session.isoformat()}): nothing is due tonight",
         )
     key = manifest_key(RECONCILE_JOB, session.isoformat())
-    # Presence by LISTING the exact key, never a HEAD: this identity's list
-    # grant is prefix-conditioned, so a HEAD on an absent key is a 403, not a
-    # 404 (the same reason `crucible.release` lists the pin keys).
-    listed = key in set(store.list_keys(key))
-    found = read_document(key, lambda: store.get_bytes(key) if listed else None)
+    found = read_store_document(store, key)
     if found.problem is not None:
         raise UnreadableReconcileError(f"{key} could not be read: {found.problem}")
     if found.document is None:
