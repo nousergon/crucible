@@ -1089,7 +1089,7 @@ class TestTheWorkflowItself:
             for name, job in workflow["jobs"].items()
             if (job.get("permissions") or {}).get("id-token") == "write"
         }
-        assert minting == {"release", "release-staging"}
+        assert minting == {"replay", "release"}
 
     def test_a_deploy_asks_the_dispatcher_to_resume_only_a_failed_week(
         self, workflow: dict
@@ -1113,30 +1113,12 @@ class TestTheWorkflowItself:
             "the dispatcher binds the week; a deploy never names one"
         )
 
-    def test_the_staging_release_is_the_prod_release_against_the_staging_store(
-        self, workflow: dict
-    ) -> None:
-        """alpha-engine-config-I12518: `release-staging` runs the SAME steps as
-        `release` (publish, offline-install proof, capture, smoke, flip, record)
-        and differs only in which account, role and store it targets, all from
-        STAGING_* repository variables. It never gates prod: it needs only
-        `build`, and the failure notifier does not wait on it."""
-        jobs = workflow["jobs"]
-        prod, stg = jobs["release"], jobs["release-staging"]
-
-        def dump(steps: list[dict]) -> list[str]:
-            return [
-                json.dumps(x, sort_keys=True).replace("STAGING_AWS_ACCOUNT_ID", "AWS_ACCOUNT_ID")
-                for x in steps
-            ]
-
-        assert dump(stg["steps"]) == dump(prod["steps"])
-        assert stg["needs"] == ["build"]
-        assert set(stg["env"]) == {"AWS_ACCOUNT_ID", "DEPLOY_ROLE_ARN", "STORE_URI"}
-        assert all("vars.STAGING_" in v for v in stg["env"].values())
-        assert "vars.STAGING_CRUCIBLE_STORE_URI" in stg["if"]
-        assert "vars.STAGING_AWS_ACCOUNT_ID" in stg["if"]
-        assert "release-staging" not in jobs["notify-main-failure"]["needs"]
+    def test_a_release_that_failed_its_replay_does_not_go_live(self, workflow: dict) -> None:
+        """Only a green replay, or a person who starts the run with `skip_replay`, lets the
+        release job start. `!cancelled()` alone would let a failed replay through."""
+        condition = workflow["jobs"]["release"]["if"]
+        assert "needs.replay.result == 'success' || inputs.skip_replay" in condition
+        assert workflow["jobs"]["release"]["needs"] == ["build", "replay"]
 
     def test_a_superseded_deploy_is_not_cancelled_mid_smoke(self, workflow: dict) -> None:
         """Cancelling mid-smoke leaves a release published with no verdict,
