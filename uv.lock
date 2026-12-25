@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -232,6 +232,14 @@ wheels = [
 ]
 
 [[package]]
+name = "cronsim"
+version = "2.9"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/84/8e/954a8bfd82ce74157bbcf9f5510152f0f3d3927eed7923e016b97eee6099/cronsim-2.9-py3-none-any.whl", hash = "sha256:fcee664c9a206ac06913d8fc4b41b5fc1bd9c38b8242b0d5cb14d21f142b8bda", size = 14605, upload-time = "2026-11-23T08:30:36.143Z" },
+]
+
+[[package]]
 name = "crucible"
 version = "0.1.0"
 source = { editable = "." }
@@ -268,10 +276,10 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.44.19" },
     { name = "cvxpy", specifier = ">=1.9.4,<1.10" },
     { name = "jsonschema", specifier = ">=4.26.0" },
-    { name = "krepis", extras = ["openai"], specifier = "==0.59.159" },
+    { name = "krepis", extras = ["openai"], specifier = "==0.59.240" },
     { name = "lightgbm", specifier = ">=4.7.0" },
-    { name = "nousergon-lib", extras = ["arcticdb"], marker = "extra == 'arcticdb'", specifier = "==0.124.222" },
-    { name = "nousergon-lib", extras = ["github-app", "gates"], specifier = "==0.124.222" },
+    { name = "nousergon-lib", extras = ["arcticdb"], marker = "extra == 'arcticdb'", specifier = "==0.124.459" },
+    { name = "nousergon-lib", extras = ["github-app", "gates"], specifier = "==0.124.459" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pandas", specifier = ">=2.0" },
     { name = "pyarrow", specifier = ">=25.0.1" },
@@ -533,7 +541,7 @@ wheels = [
 
 [[package]]
 name = "krepis"
-version = "0.59.159"
+version = "0.59.240"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -541,9 +549,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c4/f3/4b094e09af96cb768b81f18e864d82eb2a05d8406d1091ec0685e25b0517/krepis-0.59.159.tar.gz", hash = "sha256:43401bf43680f969a0058988dbf083891c2f01dc84b5c811f243ebf3413c8320", size = 948035, upload-time = "2026-12-16T16:42:40.282Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/79/6d/8d10583e2af15d02d3935fc6bd5c1ba56bf6c0e8b19c408ba84d2a092c59/krepis-0.59.240.tar.gz", hash = "sha256:3e063f213957c984379ded9cd840497e0d3941f944cfe0fc09b608f3e49f8523", size = 1103639, upload-time = "2026-12-24T11:05:11.623Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/1c/1697e469963d32a162df4f7afce54684b404c20f20a1c67a0b2487b00ee9/krepis-0.59.159-py3-none-any.whl", hash = "sha256:eaa6dc7a1fe5cd5746dff36ab839552f2cc0b6e29b5b7db42fb744befdfc997f", size = 590881, upload-time = "2026-12-16T16:42:38.853Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/5b/4d7a99c105fe4c78aea384813cc6da9c772cb828b0e80fe1fa2b1bce8104/krepis-0.59.240-py3-none-any.whl", hash = "sha256:3c1405c888c547dc6cc9c0b99685bde1ec16a2d2a998c453f39105ecfd771702", size = 660360, upload-time = "2026-12-24T11:05:10.01Z" },
 ]
 
 [package.optional-dependencies]
@@ -634,18 +642,20 @@ wheels = [
 
 [[package]]
 name = "nousergon-lib"
-version = "0.124.222"
+version = "0.124.459"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
+    { name = "cronsim" },
     { name = "krepis" },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "requests" },
+    { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3d/c6/175c2489deb2b85cabafe58eb3db22e7b0c20cf411e38085dce884da7810/nousergon_lib-0.124.222.tar.gz", hash = "sha256:1b15fa83596027daa733eb67c6bcaec1b3e0b5814c89dd73374d7e8ae28e8467", size = 1177566, upload-time = "2026-11-16T17:33:55.898Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a8/24/a30816ba2faeb12964fca5be87738e983983febacffe611f78a6ae58db3a/nousergon_lib-0.124.459.tar.gz", hash = "sha256:8d88f133bb0d50699857de509ea8b9dcafd65835ba4a0d92a05f3e7c6de8b7b3", size = 2213079, upload-time = "2026-12-25T18:18:51.424Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/06/ff3625a98eae348e011fae026c8e15208751518bd6332fa52091aedc3627/nousergon_lib-0.124.222-py3-none-any.whl", hash = "sha256:72d6f2c843974a20e415a619fe141a80a43ebed9fdceeb1c195d7dc4977025b0", size = 785272, upload-time = "2026-11-16T17:33:54.09Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/bf/d11ad6b6cfcaa2ea3ce195f289173142304865f94eff4b87a1140209b7a6/nousergon_lib-0.124.459-py3-none-any.whl", hash = "sha256:d8350075c9b4029423bd8815c9213b3d05df963ceb3f21e07a93d254eb62678c", size = 1196087, upload-time = "2026-12-25T18:18:49.137Z" },
 ]
 
 [package.optional-dependencies]
