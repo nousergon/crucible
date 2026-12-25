@@ -430,7 +430,8 @@ def audit_account_vs_template(
     *, stack: str, cfn: Any, tagging: Any, iam: Any = None
 ) -> AccountTemplateAudit:
     """Comparison (a). Raises `StackNotAppliedError` if the stack does not
-    exist yet — the same UNMEASURABLE-never-a-pass refusal
+    exist yet, or lists only untaggable resources so that nothing is compared
+    — the same UNMEASURABLE-never-a-pass refusal
     `crucible.tags.audit_stack_tags` already gives, reused rather than
     reimplemented (a stack with no resources is vacuous truth either way).
 
@@ -748,8 +749,9 @@ def _previous_week_findings(store: Store, trading_day: dt.date) -> tuple[bool | 
     """Whether last week's `iac.conformance` manifest recorded a BREACH on
     either comparison: ``True``, ``False``, or ``None`` when it cannot be told.
 
-    ``None`` covers an absent manifest (the first Saturday this job ran) and an
-    unreadable one. Neither is evidence about last week, so neither is read as
+    ``None`` covers an absent manifest (the first Saturday this job ran), an
+    unreadable one, and one where neither comparison measured anything (no
+    BREACH and no OK). None is evidence about last week, so none is read as
     "no finding": missing data is unknown, never healthy (strategy#108). The
     caller reports the persistence metric UNMEASURABLE in that case and does
     not page, because a page needs a finding confirmed in both weeks. The
@@ -763,13 +765,17 @@ def _previous_week_findings(store: Store, trading_day: dt.date) -> tuple[bool | 
     if read.document is None:
         return None, f"{key} is unreadable"
     metrics: list[object] = read.document.get("metrics") or []
-    had = any(
-        m.get("name") in (COMPARISON_ACCOUNT_VS_TEMPLATE, COMPARISON_TEMPLATE_VS_DECLARED)
-        and m.get("status") == "BREACH"
+    statuses = [
+        m.get("status")
         for m in metrics
         if _is_mapping(m)
-    )
-    return had, f"read from {key}"
+        and m.get("name") in (COMPARISON_ACCOUNT_VS_TEMPLATE, COMPARISON_TEMPLATE_VS_DECLARED)
+    ]
+    if "BREACH" in statuses:
+        return True, f"read from {key}"
+    if "OK" not in statuses:
+        return None, f"{key} measured neither comparison"
+    return False, f"read from {key}"
 
 
 def _persistence_status(

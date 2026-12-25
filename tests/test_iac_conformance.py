@@ -876,3 +876,24 @@ class TestTheWeeklyJob:
             audit_account_vs_template(
                 stack="crucible-v2", cfn=cfn, tagging=_FakeTagging([]), iam=_FakeIam({})
             )
+
+
+class TestPreviousWeekThatMeasuredNothing:
+    def test_a_prior_week_with_only_unmeasurable_comparisons_is_unknown_not_clean(
+        self, tmp_path
+    ) -> None:
+        """strategy#108: a week that read nothing is no evidence that last week was clean."""
+        from crucible.iac_conformance import _previous_week_findings  # noqa: PLC0415
+
+        store = LocalStore(tmp_path)
+        key = manifest_key(IAC_CONFORMANCE_JOB, PRIOR_FRIDAY.isoformat())
+        metrics = [
+            {"name": name, "status": "unmeasurable"}
+            for name in (COMPARISON_ACCOUNT_VS_TEMPLATE, COMPARISON_TEMPLATE_VS_DECLARED)
+        ]
+        store.put_bytes(key, json.dumps({"status": "ok", "metrics": metrics}).encode())
+        had, reason = _previous_week_findings(store, FRIDAY)
+        assert had is None and "measured neither" in reason
+        metrics[0]["status"] = "OK"
+        store.put_bytes(key, json.dumps({"status": "ok", "metrics": metrics}).encode())
+        assert _previous_week_findings(store, FRIDAY)[0] is False
