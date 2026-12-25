@@ -56,7 +56,8 @@ clause exists to keep true.
 closes-when). A stack mid-`UPDATE_IN_PROGRESS` reads a plausible partial
 result once and heals itself the next Saturday; requiring persistence is
 what keeps that from being indistinguishable from real drift. See
-`iac_conformance_handler` and `_previous_week_had_findings`.
+`iac_conformance_handler` and `_previous_week_findings`. A week with a
+finding and no readable record of the week before reads UNMEASURABLE, not OK.
 
 Both readings are always written to the store (`iac_conformance_key`) and
 onto the manifest's own `metrics`, whether or not they persist far enough to
@@ -429,7 +430,8 @@ def audit_account_vs_template(
     *, stack: str, cfn: Any, tagging: Any, iam: Any = None
 ) -> AccountTemplateAudit:
     """Comparison (a). Raises `StackNotAppliedError` if the stack does not
-    exist yet — the same UNMEASURABLE-never-a-pass refusal
+    exist yet, or lists only untaggable resources so that nothing is compared
+    — the same UNMEASURABLE-never-a-pass refusal
     `crucible.tags.audit_stack_tags` already gives, reused rather than
     reimplemented (a stack with no resources is vacuous truth either way).
 
@@ -440,6 +442,13 @@ def audit_account_vs_template(
     """
     try:
         stack_audit = audit_stack_tags(stack=stack, cfn=cfn, tagging=tagging, iam=iam)
+        if not stack_audit.resources:
+            # Every listed resource was an untaggable type: nothing was compared,
+            # and an empty comparison must read UNMEASURABLE, never met.
+            raise StackNotAppliedError(
+                f"stack {stack!r} lists no taggable resources, so comparison (a) read "
+                "nothing to compare; that is unknown, not conforming"
+            )
         stack_ids = {physical for _, _, physical in stack_audit.resources}
 
         live = tagged_resources(tagging)
@@ -736,34 +745,55 @@ def _previous_trading_day_one_week_back(trading_day: dt.date) -> dt.date:
     return subtract_trading_days(trading_day, TRADING_DAYS_PER_WEEK)
 
 
-def _previous_week_had_findings(store: Store, trading_day: dt.date) -> bool:
+def _previous_week_findings(store: Store, trading_day: dt.date) -> tuple[bool | None, str]:
     """Whether last week's `iac.conformance` manifest recorded a BREACH on
-    either comparison.
+    either comparison: ``True``, ``False``, or ``None`` when it cannot be told.
 
-    **Absent and unreadable are both treated as "not confirmed persisted",
-    deliberately** (the swallow rule 5 requires naming): the first Saturday
-    this job ever ran has no prior manifest, and a corrupt or inaccessible
-    prior manifest is a fact about read access, not about whether a finding
-    is real. Reading either as "persisted" would page on a finding this
-    process cannot actually confirm was there last week — the SAFE direction
-    is to treat both as "not yet two weeks", which under-pages by at most one
-    week rather than paging on an unconfirmed premise. The read outcome
-    (absent vs. unreadable) is recorded on this week's own
-    `iac_conformance_persisted` metric's `status_reason`, so the swallow is
-    never silent.
+    ``None`` covers an absent manifest (the first Saturday this job ran), an
+    unreadable one, and one where neither comparison measured anything (no
+    BREACH and no OK). None is evidence about last week, so none is read as
+    "no finding": missing data is unknown, never healthy (strategy#108). The
+    caller reports the persistence metric UNMEASURABLE in that case and does
+    not page, because a page needs a finding confirmed in both weeks. The
+    second element says which read outcome it was, for the metric's reason.
     """
     previous_day = _previous_trading_day_one_week_back(trading_day)
     key = manifest_key(IAC_CONFORMANCE_JOB, previous_day.isoformat())
     read = read_store_document(store, key)
-    if read.absent or read.document is None:
-        return False
+    if read.absent:
+        return None, f"{key} is absent"
+    if read.document is None:
+        return None, f"{key} is unreadable"
     metrics: list[object] = read.document.get("metrics") or []
-    return any(
-        m.get("name") in (COMPARISON_ACCOUNT_VS_TEMPLATE, COMPARISON_TEMPLATE_VS_DECLARED)
-        and m.get("status") == "BREACH"
+    statuses = [
+        m.get("status")
         for m in metrics
         if _is_mapping(m)
-    )
+        and m.get("name") in (COMPARISON_ACCOUNT_VS_TEMPLATE, COMPARISON_TEMPLATE_VS_DECLARED)
+    ]
+    if "BREACH" in statuses:
+        return True, f"read from {key}"
+    if "OK" not in statuses:
+        return None, f"{key} measured neither comparison"
+    return False, f"read from {key}"
+
+
+def _persistence_status(
+    *, measured: int, findings: list[str], prev_had_findings: bool | None
+) -> str:
+    """The persistence metric's status: BREACH, OK or unmeasurable.
+
+    OK needs a reading: at least one comparison measured this week, and either
+    no finding this week or last week's manifest read clean. Anything less is
+    unmeasurable, never OK (strategy#108: an empty read reported OK).
+    """
+    if measured == 0:
+        return "unmeasurable"
+    if not findings:
+        return "OK"
+    if prev_had_findings is None:
+        return "unmeasurable"
+    return "BREACH" if prev_had_findings else "OK"
 
 
 def _cfn_client() -> Any:
@@ -881,24 +911,24 @@ def iac_conformance_handler(args: argparse.Namespace) -> int:
             if not template_audit.met:
                 findings.append(COMPARISON_TEMPLATE_VS_DECLARED)
 
-        prev_had_findings = _previous_week_had_findings(store, ctx.trading_day)
-        this_week_has_findings = bool(findings)
-        persisted = this_week_has_findings and prev_had_findings
-        prev_day = _previous_trading_day_one_week_back(ctx.trading_day)
-        prev_key = manifest_key(IAC_CONFORMANCE_JOB, prev_day.isoformat())
+        prev_had_findings, prev_read = _previous_week_findings(store, ctx.trading_day)
+        status = _persistence_status(
+            measured=len(readings), findings=findings, prev_had_findings=prev_had_findings
+        )
+        persisted = status == "BREACH"
         persistence_reason = (
-            f"findings this week: {findings or 'none'}; prior week had findings: "
-            f"{prev_had_findings} (read from {prev_key}, absent/unreadable treated as "
-            "not-yet-persisted, per this function's docstring)"
+            f"comparisons measured this week: {len(readings)} of 2; findings this week: "
+            f"{findings or 'none'}; prior week had findings: "
+            f"{'unknown' if prev_had_findings is None else prev_had_findings} ({prev_read})"
         )
         metrics.append(
             _metric(
                 COMPARISON_PERSISTED,
-                status="BREACH" if persisted else "OK",
+                status=status,
                 status_reason=persistence_reason,
                 now=now,
                 source_path=f"{IAC_CONFORMANCE_MODULE}.iac_conformance_handler",
-                value=1.0 if persisted else 0.0,
+                value=None if status == "unmeasurable" else float(persisted),
                 unit="bool",
             )
         )
