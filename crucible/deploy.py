@@ -697,8 +697,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--run-mode", choices=list(RUN_MODES), default=None)
 
     args = parser.parse_args(argv)
-    # `alpha-engine-config-I10506`: `--sha` is OPERATOR-TYPED on
-    # `deploy.yml`'s `workflow_dispatch` (`inputs.sha || github.sha`), so a
+    # `alpha-engine-config-I10506`: an operator can type `--sha`, so a
     # malformed value here is a real, reachable path -- refused once, before
     # ANY step runs, rather than let it reach `record`'s manifest as the
     # all-zero placeholder that used to validate and answer nothing, or

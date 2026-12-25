@@ -56,9 +56,6 @@ on:
     paths-ignore: ['**/*.md', 'docs/**']
   workflow_dispatch:
     inputs:
-      sha:
-        description: 'Release sha to re-verify and re-promote (defaults to HEAD)'
-        required: false
       skip_replay:
         description: 'Go live without the replay of a past day, for an urgent fix'
         type: boolean
@@ -166,7 +163,7 @@ jobs:
       # from drifting by `tests/test_release.py::test_base_version_matches_pyproject`.
       - name: Set the release version
         run: |
-          sha='${{ inputs.sha || github.sha }}'
+          sha='${{ github.sha }}'
           sed -i "s/^version = .*/version = \"0.1.0+g${sha:0:12}\"/" pyproject.toml
           grep '^version = ' pyproject.toml
 
@@ -222,7 +219,7 @@ jobs:
       - name: Name the artifact by its commit
         id: meta
         run: |
-          sha='${{ inputs.sha || github.sha }}'
+          sha='${{ github.sha }}'
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           mkdir -p out
           cp dist/*.whl out/
@@ -260,7 +257,7 @@ jobs:
           }, indent=2, sort_keys=True))
           PY
         env:
-          SHA: ${{ inputs.sha || github.sha }}
+          SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           BUILT_AT: ${{ github.event.repository.updated_at }}
