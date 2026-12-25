@@ -585,29 +585,22 @@ class TestPerWriterRows:
         assert set(run_rows) == {f"experiment.run[{slot}]" for slot in slots}
         assert all(row["state"] != "HEALTHY" for row in run_rows.values())
 
-    def test_the_row_count_is_not_hand_listed_it_grows_with_dispatchable_slots(
+    def test_the_slot_rows_follow_dispatchable_slots_and_are_not_a_list_in_the_renderer(
         self, tmp_path, monkeypatch
     ) -> None:
-        """Rows come from `dispatchable_slots()`, not a list kept in the renderer."""
+        """Two slots, not all of them: every slot is dispatchable today, so a list of all four
+        written into the renderer would agree.
+        """
         import crucible.console.render as render_mod
-        from crucible.slots import SLOTS
 
         monkeypatch.setattr(
-            render_mod, "dispatchable_slots", lambda: dict.fromkeys(SLOTS, object())
+            render_mod, "dispatchable_slots", lambda: dict.fromkeys(("u", "m"), object())
         )
-        store = LocalStore(tmp_path)
-        for slot in SLOTS:
-            store.put_bytes(
-                manifest_key("experiment.run", FRIDAY.isoformat(), discriminator=slot),
-                json.dumps(
-                    self._manifest_for("ok", f"01JG00000000000000000000{slot.upper()}")
-                ).encode(),
-            )
-        page = build_page(store, now=SATURDAY_NIGHT)
+        page = build_page(LocalStore(tmp_path), now=SATURDAY_NIGHT)
         run_rows = {
             r["component"] for r in page.rows if r["component"].startswith("experiment.run[")
         }
-        assert run_rows == {f"experiment.run[{slot}]" for slot in SLOTS}
+        assert run_rows == {"experiment.run[u]", "experiment.run[m]"}
 
     def test_a_failed_slot_manifest_is_masked_by_a_healthy_sibling_before_the_fix(
         self, tmp_path

@@ -260,10 +260,11 @@ class TestFindings:
         client = _FakeS3Client()
         store = _store(client)
         client.put(f"crucible/{release_json_key(SHA_LOCKED)}", locked=True)
+        client.put("crucible/releases/current", locked=False)
 
         findings = release_lock_findings(store)
 
-        assert all(f.key != "releases/current" for f in findings)
+        assert [f.key for f in findings] == [release_json_key(SHA_LOCKED)]
 
     def test_a_provenance_record_is_never_checked(self) -> None:
         client = _FakeS3Client()

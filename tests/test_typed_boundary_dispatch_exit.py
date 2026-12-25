@@ -150,9 +150,10 @@ class TestTheClassifier:
     def test_dying_before_the_job_started_is_a_bootstrap_failure(self) -> None:
         assert classify_exit(1, reclaimed=False, job_started=False) == "bootstrap_failed"
 
-    def test_the_shell_fallback_class(self) -> None:
+    def test_a_box_with_no_wheel_is_a_bootstrap_failure_whatever_else_was_reported(self) -> None:
+        """`job_started=True`, because without a job the class would be the same with a wheel."""
         assert (
-            classify_exit(1, reclaimed=False, job_started=False, crucible_installed=False)
+            classify_exit(1, reclaimed=False, job_started=True, crucible_installed=False)
             == "bootstrap_failed"
         )
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -555,18 +556,25 @@ class TestTheMechanismHasOnlyOneDoor:
                         offenders.append(f"{relative}:{node.lineno}")
         assert offenders == [], offenders
 
-    def test_the_guard_fires_on_a_second_door(self, tmp_path) -> None:
-        """A guard nobody has seen fail is a guard nobody knows works."""
-        source = "from crucible.keys import strategy_holdout_key\nx = strategy_holdout_key()\n"
-        tree = ast.parse(source)
-        hits = [
-            node.lineno
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "strategy_holdout_key"
-        ]
-        assert hits == [2]
+    def test_no_other_module_reaches_the_key_through_an_alias_or_an_attribute(self) -> None:
+        """`keys.strategy_holdout_key()` and `import strategy_holdout_key as k` open the same second
+        door, and the walk above sees only a call by the plain name.
+        """
+        package = Path(crucible.__file__).parent
+        allowed = set(holdout_key_readers())
+        offenders = []
+        for path in sorted(package.rglob("*.py")):
+            relative = str(path.relative_to(package.parent))
+            if relative in allowed:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if (isinstance(node, ast.Attribute) and node.attr == "strategy_holdout_key") or (
+                    isinstance(node, ast.alias)
+                    and node.name == "strategy_holdout_key"
+                    and node.asname is not None
+                ):
+                    offenders.append(f"{relative}:{node.lineno}")
+        assert offenders == [], offenders
 
     def test_the_module_declares_no_parallel_reserved_event_list(self) -> None:
         """Reserved actions have one config surface, `Settings.autonomy_reserved_events`; a second
@@ -574,21 +582,21 @@ class TestTheMechanismHasOnlyOneDoor:
         """
         source = (Path(crucible.__file__).parent / "holdout.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
-        docstrings = {
-            # `clean=False`: the cleaned form differs from the raw `ast.Constant` value below, so
-            # every docstring would count as a string literal.
-            ast.get_docstring(node, clean=False)
+        lists = [
+            node.id
             for node in ast.walk(tree)
-            if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef))
-        }
-        literals = [
+            if isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Store)
+            and re.search(r"reserved|events?\b|actions?\b", node.id.lower().replace("_", " "))
+        ]
+        # An API event such as `PutRolePolicy`, under whatever name the list is given.
+        events = [
             node.value
             for node in ast.walk(tree)
             if isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and node.value not in docstrings
+            and re.fullmatch(
+                r"(?:Add|Attach|Create|Delete|Detach|Put|Set|Update)[A-Z]\w+", node.value
+            )
         ]
-        assert not [text for text in literals if text.startswith("PutRolePolicy")]
-        assert "autonomy_reserved_events" not in "".join(
-            text for text in literals if "reserved_events" in text
-        )
+        assert (lists, events) == ([], [])

@@ -15,7 +15,6 @@ from crucible.documents import UnreadableDocumentError
 from crucible.features.depth import (
     FEATURES_PREFIX,
     PROVENANCE_SAMPLE_SIZE,
-    check_feature_layer_completeness,
     check_feature_layer_provenance,
     sample_coverage_sentence,
     sample_sessions,
@@ -189,18 +188,18 @@ class TestContract:
         assert reading.unreadable
         assert "could not be parsed" in reading.detail
 
-    def test_both_sampled_readings_state_their_coverage_identically(self, store) -> None:
-        """Two readings over the same layer that describe their coverage
-        differently is how one of them quietly stops being true."""
+    @pytest.mark.parametrize("source", [PRODUCTION_FUNDAMENTALS_SOURCE, "v1-snapshots"])
+    def test_a_green_and_a_red_reading_both_carry_the_shared_coverage_sentence(
+        self, store, source
+    ) -> None:
+        """A reading with its own wording could understate the band the sample can miss."""
         days = _sessions(120)
+        _build(store, days, dict.fromkeys(days, source))
+
+        reading = check_feature_layer_provenance(store, live_version=VERSION)
+
         sampled = sample_sessions(days, PROVENANCE_SAMPLE_SIZE)
-
-        sentence = sample_coverage_sentence(days, sampled)
-
-        assert sentence.startswith(f"{len(sampled)} of {len(days)} session(s)")
-        assert check_feature_layer_completeness.__module__ == (
-            check_feature_layer_provenance.__module__
-        )
+        assert sample_coverage_sentence(days, sampled) in reading.detail
 
 
 class TestTheProductionConstructorBuildsTheDeclaredSource:
