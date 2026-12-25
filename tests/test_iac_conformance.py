@@ -659,7 +659,9 @@ class TestTheWeeklyJob:
         names = {m["name"]: m["status"] for m in read.document["metrics"]}
         assert names[COMPARISON_ACCOUNT_VS_TEMPLATE] == "BREACH"
         assert names[COMPARISON_TEMPLATE_VS_DECLARED] == "OK"
-        assert names[COMPARISON_PERSISTED] == "OK"
+        # No record of the week before: whether the finding persisted is
+        # unknown, never OK (strategy#108), and unknown does not page.
+        assert names[COMPARISON_PERSISTED] == "unmeasurable"
 
     def test_a_missing_grant_costs_one_metric_not_the_whole_arc(
         self, tmp_path, monkeypatch
@@ -835,3 +837,63 @@ class TestTheWeeklyJob:
         )
         code = iac_conformance_handler(_args(tmp_path, trading_day=FRIDAY))
         assert code == 0
+
+    def test_a_week_that_measured_nothing_reads_unmeasurable_not_ok(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """strategy#108: both comparisons unmeasurable means nothing was read,
+        so the persistence metric is unmeasurable, not a clean OK."""
+        monkeypatch.delenv("CRUCIBLE_IAC_DECLARED_INVENTORY_PARAM", raising=False)
+        _patch_clients(
+            monkeypatch,
+            cfn=_FakeCfn(
+                [_summary("RuntimeRole", "AWS::IAM::Role", "test-runtime")], TEMPLATE_TWO_ROLES
+            ),
+            tagging=_FakeTagging([]),
+            iam=_DenyingIam({"test-runtime": True, "admin": False}, denied="admin"),
+            ssm=_FakeSsm(None),
+        )
+        assert iac_conformance_handler(_args(tmp_path, trading_day=FRIDAY)) == 0
+        read = read_store_document(
+            LocalStore(tmp_path), manifest_key(IAC_CONFORMANCE_JOB, FRIDAY.isoformat())
+        )
+        assert read.document is not None
+        by_name = {m["name"]: m for m in read.document["metrics"]}
+        assert by_name[COMPARISON_ACCOUNT_VS_TEMPLATE]["status"] == "unmeasurable"
+        assert by_name[COMPARISON_TEMPLATE_VS_DECLARED]["status"] == "unmeasurable"
+        persisted = by_name[COMPARISON_PERSISTED]
+        assert persisted["status"] == "unmeasurable"
+        assert persisted["value"] is None
+        assert "measured this week: 0 of 2" in persisted["status_reason"]
+
+    def test_a_stack_of_only_untaggable_resources_is_unmeasurable(self) -> None:
+        """Every listed resource skipped as untaggable leaves nothing compared:
+        comparison (a) refuses rather than reading as met."""
+        cfn = _FakeCfn(
+            [_summary("Nightly", "AWS::Scheduler::Schedule", "test-nightly")], TEMPLATE_TWO_ROLES
+        )
+        with pytest.raises(StackNotAppliedError, match="no taggable resources"):
+            audit_account_vs_template(
+                stack="crucible-v2", cfn=cfn, tagging=_FakeTagging([]), iam=_FakeIam({})
+            )
+
+
+class TestPreviousWeekThatMeasuredNothing:
+    def test_a_prior_week_with_only_unmeasurable_comparisons_is_unknown_not_clean(
+        self, tmp_path
+    ) -> None:
+        """strategy#108: a week that read nothing is no evidence that last week was clean."""
+        from crucible.iac_conformance import _previous_week_findings  # noqa: PLC0415
+
+        store = LocalStore(tmp_path)
+        key = manifest_key(IAC_CONFORMANCE_JOB, PRIOR_FRIDAY.isoformat())
+        metrics = [
+            {"name": name, "status": "unmeasurable"}
+            for name in (COMPARISON_ACCOUNT_VS_TEMPLATE, COMPARISON_TEMPLATE_VS_DECLARED)
+        ]
+        store.put_bytes(key, json.dumps({"status": "ok", "metrics": metrics}).encode())
+        had, reason = _previous_week_findings(store, FRIDAY)
+        assert had is None and "measured neither" in reason
+        metrics[0]["status"] = "OK"
+        store.put_bytes(key, json.dumps({"status": "ok", "metrics": metrics}).encode())
+        assert _previous_week_findings(store, FRIDAY)[0] is False
