@@ -82,7 +82,7 @@ MAX_SPREAD_RATIO = 2
 #: Far above any order, so that no order is cut.
 NO_CAP_USD = "1e12"
 STEP_TIMEOUT_S = 20 * 60
-WEEKLY_TIMEOUT_S = 4 * 60 * 60  # production needs 85 minutes
+WEEKLY_TIMEOUT_S = 3 * 60 * 60  # production needs 85 minutes; the sign-in lasts four hours
 #: The trader's module is imported by its own scripts and does nothing under `-m`.
 RUN_THE_SESSION = "from crucible_trader.daily_session import main; raise SystemExit(main())"
 DAILY_STEPS = {
