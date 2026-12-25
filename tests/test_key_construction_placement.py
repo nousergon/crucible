@@ -42,14 +42,6 @@ _KNOWN_ARCHITECTURAL_EXCEPTIONS: dict[str, dict[str, str]] = {
             "predicate scopes."
         ),
     },
-    "migrate": {
-        "V1Source.series_prefix": (
-            "a v1 listing prefix — everything before the `{date}` placeholder in a "
-            "declared v1 source key. The v1 layout is the migration's own, frozen, "
-            "and deliberately literal in migrate.py (its docstring says why); "
-            "crucible.keys is the v2 grammar and must not learn v1 shapes."
-        ),
-    },
     "slots.model": {
         "FeatureLayerSource.key": (
             "a METHOD that delegates to crucible.keys.features_key with the source's "

@@ -788,32 +788,6 @@ def test_gate_close(integration_store_uri: str, integration_store: Store) -> Non
     _assert_ok(integration_store, GATE_CLOSE_JOB)
 
 
-# ── migrate.history — read-only against a v1 source; the dedicated store
-#    itself, which holds no v1 artifacts, so `--allow-missing` names that
-#    honestly instead of failing on an absence this tier cannot supply ─────
-
-
-def test_migrate_history(integration_store_uri: str, integration_store: Store) -> None:
-    cli_main(
-        [
-            "migrate.history",
-            "--v1-store",
-            # A sub-prefix of the dedicated store, not the store itself: the
-            # handler refuses a v1 store equal to the v2 store, which is how
-            # every source used to read as absent in production.
-            f"{integration_store_uri.rstrip('/')}/v1-source",
-            "--allow-missing",
-            "--store",
-            integration_store_uri,
-            "--run-mode",
-            "live",
-            "--date",
-            INTEGRATION_TRADING_DAY,
-        ]
-    )
-    _assert_ok(integration_store, "migrate.history")
-
-
 # ── fault.record / fault.probe — plan §10.7's own exercise machinery ───────
 
 

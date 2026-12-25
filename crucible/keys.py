@@ -44,7 +44,6 @@ __all__ = [
     "FAULT_INJECTION_ROOT",
     "INTEGRATION_STORE_SUBPREFIX",
     "MANIFEST_BASENAME",
-    "MIGRATIONS_ROOT",
     "MONEY_PATH_CLAIMS_PREFIX",
     "POINTER_KEY",
     "PREDICTIONS_PREFIX",
@@ -124,7 +123,6 @@ __all__ = [
     "manifest_key",
     "manifest_prefix",
     "manifest_ran_on",
-    "migration_key",
     "money_path_claim_key",
     "morning_history_row_key",
     "morning_report_key",
@@ -136,7 +134,6 @@ __all__ = [
     "parse_dispatch_key",
     "parse_fault_injection_key",
     "parse_manifest_key",
-    "parse_migration_key",
     "parse_weekly_backstop_exhausted_key",
     "predictions_key",
     "reopen_record_key",
@@ -964,31 +961,6 @@ def iac_conformance_key(trading_day: str) -> str:
 
 
 # -- one-shot / repair jobs --------------------------------------------------
-
-#: Root of every :func:`migration_key` record. For the jobs in
-#: `crucible.cli.NON_JOB_HANDLERS` it is the only durable record: they write no manifest
-#: (`alpha-engine-config-I11022`).
-MIGRATIONS_ROOT = "migrations/"
-
-
-def migration_key(trading_day: str, run_id: str) -> str:
-    """One result per attempt of `crucible migrate.history`. Keyed by `run_id` too, so a rerun
-    on the same day keeps the first attempt's record.
-    """
-    if not run_id:
-        raise ValueError("run_id must be non-empty — see manifest_key's discriminator for why.")
-    return f"{MIGRATIONS_ROOT}{trading_day}/{run_id}.json"
-
-
-def parse_migration_key(key: str) -> tuple[str, str] | None:
-    """The inverse of :func:`migration_key`: ``(trading_day, run_id)``."""
-    if not key.startswith(MIGRATIONS_ROOT) or not key.endswith(".json"):
-        return None
-    parts = key.split("/")
-    if len(parts) != 3:
-        return None
-    _, trading_day, filename = parts
-    return trading_day, filename[: -len(".json")]
 
 
 def heal_key(trading_day: str, run_id: str) -> str:

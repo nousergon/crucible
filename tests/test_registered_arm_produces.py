@@ -423,7 +423,7 @@ class TestProducedOnceIsNotProducing:
         assert f"{scanner} waits on predicted_alpha_ratio" in clause.detail
 
     def test_read_production_keeps_its_meaning(self, store) -> None:
-        """Migration admission still asks whether an arm has ever produced."""
+        """The carry-over clause still asks whether an arm has ever produced."""
         arm = "r:no_agent_quant:0123456789ab"
         _produce(store, arm, "2026-03-02")
         assert read_production(store, arm).produced is True

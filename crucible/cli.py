@@ -19,7 +19,6 @@ import json
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from crucible import __version__, morning, track_c, track_e, track_f  # track-C, track-E, track-F
@@ -54,9 +53,7 @@ from crucible.track_a import HANDLERS as TRACK_A_HANDLERS
 from crucible.track_a import add_track_a_arguments
 
 if TYPE_CHECKING:
-    from crucible.migrate import V1ModelTree
     from crucible.runner import RunContext
-    from crucible.slots.arms import ArmSpec
     from crucible.store import Store
 
 __all__ = [
@@ -358,173 +355,6 @@ def _fault_record(args: argparse.Namespace) -> int:
     return 0
 
 
-def _migrate_code_sha(args: argparse.Namespace) -> int:
-    """`crucible migrate.code_sha [--dry-run] [--store URI]`: prints the report of
-    `crucible.migrate.run_migrate_code_sha`.
-
-    Not run through `run_job`: it corrects other jobs' manifests and has none of its own.
-    """
-    from crucible.migrate import run_migrate_code_sha
-
-    store = _resolve_store(args)
-    report = run_migrate_code_sha(store, dry_run=bool(getattr(args, "dry_run", False)))
-    print(f"crucible migrate.code_sha: {report.summary_line()}")
-    for row in report.rewritten:
-        print(
-            f"  rewrote {row['key']}: {row['old_code_sha']} -> {row['new_code_sha']} "
-            f"(from {row['source_key']})"
-        )
-    for row in report.refused:
-        print(f"  refused {row['key']}: {row['reason']}")
-    return 0
-
-
-def _migrate_arm_filed_on(args: argparse.Namespace) -> int:
-    """`crucible migrate.arm_filed_on [--dry-run] [--store URI]`: prints the report of
-    `crucible.migrate.run_migrate_arm_filed_on`, a one-time, date-only repair of `registered`
-    rows. Not run through `run_job`, like `migrate.code_sha`.
-    """
-    from crucible.migrate import run_migrate_arm_filed_on
-
-    store = _resolve_store(args)
-    report = run_migrate_arm_filed_on(store, dry_run=bool(getattr(args, "dry_run", False)))
-    print(f"crucible migrate.arm_filed_on: {report.summary_line()}")
-    for row in report.corrected:
-        print(
-            f"  corrected {row['arm_id']} in {row['key']}: {row['old_date']} -> "
-            f"{row['new_date']} (evidence: object version {row['evidence_version_id']} "
-            f"LastModified {row['evidence_last_modified']})"
-        )
-    for row in report.refused:
-        print(f"  refused {row['arm_id']}: {row['reason']}")
-    return 0
-
-
-def _migrate_history(args: argparse.Namespace) -> int:
-    """`crucible migrate.history [--v1-store URI] [--strategy-dir DIR] [--allow-missing]`.
-
-    Imports v1's champion pointers into the v2 register and `champions/{slot}/current.json`
-    (plan §9.8, `alpha-engine-config-I10713`). Every slot in `MIGRATABLE_SLOTS` is considered,
-    and `crucible.migrate.admission_refusal` admits or DEFERS it against the live store.
-
-    * Recipes come from the published strategy tree through `load_arm_specs`. A v1 champion
-      maps to the recipe of the same name, and a champion with no recipe fails the run.
-    * v1 is read through a read-only store: `--v1-store`, or else the data bucket. It is a
-      usage error when neither resolves, and when the v1 store is the v2 store.
-    * `--dry-run` resolves everything, prints what would be written and writes nothing.
-    """
-    from crucible.config import settings as resolve_settings
-    from crucible.config import store_from_uri
-    from crucible.migrate import MIGRATABLE_SLOTS, run_migrate_history
-    from crucible.runner import run_job
-    from crucible.slots.arms import FOREIGN_RECIPE_LOADERS, load_arm_specs
-    from crucible.store import read_only
-
-    dry_run = bool(getattr(args, "dry_run", False))
-    config = resolve_settings(
-        store_uri=getattr(args, "store", None),
-        strategy_dir=getattr(args, "strategy_dir", None),
-        dry_run=dry_run,
-    )
-    try:
-        store = config.store()
-    except ValueError as exc:
-        raise UsageError(str(exc)) from exc
-    v1_uri = getattr(args, "v1_store", None) or (
-        f"s3://{config.arctic_bucket}" if config.arctic_bucket else None
-    )
-    if not v1_uri:
-        raise UsageError(
-            "crucible migrate.history needs the v1 source: pass --v1-store URI, or set "
-            "CRUCIBLE_ARCTIC_BUCKET (the data bucket v1 writes its champion pointers to). "
-            "There is no default — reading v1 from the v2 store finds nothing and reports "
-            "every source absent."
-        )
-    if v1_uri.rstrip("/") == str(config.store_uri).rstrip("/"):
-        raise UsageError(
-            f"crucible migrate.history: --v1-store {v1_uri!r} is the v2 store itself. The "
-            "v1 pointers live in the v1 data bucket; reading them here finds nothing."
-        )
-    v1_store = read_only(store_from_uri(v1_uri), reason="migrate.history reads v1 read-only")
-
-    recipes: dict[str, ArmSpec] = {}
-    model_tree = None
-    # `MIGRATABLE_SLOTS`, never a literal, so that a slot whose arms arrive later is picked up
-    # (`alpha-engine-config-I10961`).
-    for slot in MIGRATABLE_SLOTS:
-        if slot == "m":
-            # v1 names its M champion by the model VERSION it serves, not by an arm, so M is handed
-            # over as its whole tree and `crucible.migrate.served_model_recipe` resolves it over the
-            # recipes' `supersedes_v1`. `load_arm_specs` refuses M's recipes by name.
-            model_tree = _model_tree(store=store, strategy_dir=config.strategy_dir)
-            continue
-        if slot in FOREIGN_RECIPE_LOADERS:
-            # Another slot whose recipes are a different kind of document. It is still considered,
-            # and is recorded `deferred` naming the recipe that was not supplied.
-            continue
-        for recipe in load_arm_specs(slot, store=store, strategy_dir=config.strategy_dir):
-            if recipe.name in recipes:
-                raise ValueError(
-                    f"recipe name {recipe.name!r} is published in both slot "
-                    f"{recipes[recipe.name].slot!r} and slot {slot!r}; a v1 champion name "
-                    "cannot be mapped to one of them without guessing."
-                )
-            recipes[recipe.name] = recipe
-
-    def job(ctx: RunContext) -> None:
-        result = run_migrate_history(
-            ctx,
-            v1_store=v1_store,
-            # Not a tuple: passing slots ASSERTS them, and an asserted slot whose source or recipe
-            # is absent RAISES instead of deferring.
-            slots=None,
-            arm_recipes=recipes,
-            model_tree=model_tree,
-            allow_missing=bool(getattr(args, "allow_missing", False)),
-            dry_run=dry_run,
-        )
-        print(json.dumps(result, indent=2, sort_keys=True))
-
-    run_job(
-        "migrate.history",
-        job,
-        store=store,
-        trading_day=args.trading_day,
-        dry_run=dry_run,
-        run_mode=getattr(args, "run_mode", None),
-    )
-    return 0
-
-
-def _model_tree(*, store: Store, strategy_dir: Path | str | None) -> V1ModelTree:
-    """The M slot's recipe tree for `migrate.history`.
-
-    ``declared`` is every filed recipe, ``registrable``/``refused`` the release's own
-    partition. A slot where nothing registers becomes an empty registrable half, so the
-    migration defers M instead of raising and stopping the arc.
-    """
-    from crucible.migrate import V1ModelTree
-    from crucible.registration import load_registrable_recipes
-    from crucible.slots.inputs import SlotUnservableError
-    from crucible.slots.model import read_model_recipes
-
-    directory = Path(strategy_dir) / "arms" / "m" if strategy_dir else None
-    declared = read_model_recipes(directory, store=None if directory is not None else store)
-    try:
-        load = load_registrable_recipes("m", strategy_dir=strategy_dir, store=store)
-    except SlotUnservableError as exc:
-        return V1ModelTree(
-            declared=declared,
-            registrable=(),
-            refused={refusal.arm: refusal.reason for refusal in exc.refusals},
-        )
-    return V1ModelTree(
-        declared=declared,
-        registrable=load.specs,
-        refused={refusal.arm: refusal.reason for refusal in load.refusals},
-    )
-
-
 def _record_written(ctx: RunContext, store: Store, keys: Iterable[str]) -> None:
     """Record artifacts the job wrote through the store directly.
 
@@ -595,11 +425,6 @@ JOBS: dict[str, JobSpec] = {
         BENCH_JOB,
         "File a ruled bench: a slot temporarily served at zero weight",
         False,
-    ),
-    # A weekly arc stage, so a deferred slot is tried again without an operator
-    # (`alpha-engine-config-I10961`).
-    "migrate.history": JobSpec(
-        "migrate.history", "Import v1 arm history with its provenance", True
     ),
     "release.pin": JobSpec("release.pin", "Repoint a release, or pin the trader to one", False),
     # `release.pin_request` is on demand and moves no pointer. `release.pin_apply` runs every
@@ -695,21 +520,10 @@ JOBS: dict[str, JobSpec] = {
 #: `fault.probe` it is required. Add a job here on the day it calls a model.
 FAULT_CAPABILITY_CLASS_JOBS: frozenset[str] = frozenset({FAULT_PROBE_JOB})
 
-#: Handlers deliberately NOT in `JOBS`: one-off repairs of documents another job wrote, with
-#: no manifest or `components.yaml` row of their own. `tests/test_cli_and_alerts.py` exempts
-#: only these names, so any other handler missing from `JOBS` is still caught.
-NON_JOB_HANDLERS: frozenset[str] = frozenset({"migrate.code_sha", "migrate.arm_filed_on"})
-
-
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     # The data, experiment and explain jobs live in `crucible.track_a.HANDLERS`, merged in below.
     "promote": _promote,
     "report": track_e.report_handler,
-    "migrate.history": _migrate_history,
-    # Not in `JOBS`, see NON_JOB_HANDLERS.
-    "migrate.code_sha": _migrate_code_sha,
-    # alpha-engine-config-I10948 — same shape, same reason (see NON_JOB_HANDLERS).
-    "migrate.arm_filed_on": _migrate_arm_filed_on,
     HOLDOUT_JOB: holdout_handler,
     BENCH_JOB: bench_handler,
     "release.pin": track_c.release_pin_handler,
@@ -1024,31 +838,6 @@ def build_parser() -> argparse.ArgumentParser:
                     "$CRUCIBLE_REPLAY_STORE; neither set, or one overlapping --store, is refused."
                 ),
             )
-        if spec.name == "migrate.history":
-            sub.add_argument(
-                "--strategy-dir",
-                help=(
-                    "Checkout of alpha-engine-config/strategy/. Absent, recipes are read "
-                    "from the strategy tree published into the store."
-                ),
-            )
-            sub.add_argument(
-                "--v1-store",
-                metavar="URI",
-                help=(
-                    "Store URI of the v1 artifacts, opened read-only. Absent, the data "
-                    "bucket setting (CRUCIBLE_ARCTIC_BUCKET) is read at its root; neither "
-                    "set, or a URI equal to --store, is refused."
-                ),
-            )
-            sub.add_argument(
-                "--allow-missing",
-                action="store_true",
-                help=(
-                    "Import the sources that are present. Every absent source is named in "
-                    "the result; without this flag an absent source fails the run."
-                ),
-            )
         if spec.name == HOLDOUT_JOB:
             add_holdout_arguments(sub)
         if spec.name == BENCH_JOB:
@@ -1152,68 +941,8 @@ def build_parser() -> argparse.ArgumentParser:
                 ),
             )
 
-        # track-A: the data, feature, U/R, explain and migrate jobs' own flags.
+        # track-A: the data, feature, U/R and explain jobs' own flags.
         add_track_a_arguments(spec.name, sub)
-
-    # `migrate.code_sha` (`alpha-engine-config-I10626`) is not in `JOBS`, see NON_JOB_HANDLERS,
-    # so its parser is built by hand with the flags every other command has. The help text names
-    # no issue because `tests/test_no_stale_tracker_literals.py` forbids that.
-    migrate_code_sha_help = (
-        "One-off: derive and rewrite the all-zero code_sha placeholder on existing run manifests"
-    )
-    migrate_code_sha_sub = subparsers.add_parser(
-        "migrate.code_sha", help=migrate_code_sha_help, description=migrate_code_sha_help
-    )
-    migrate_code_sha_sub.add_argument(
-        "--run-mode",
-        choices=list(RUN_MODES),
-        default=None,
-        help=(
-            "Required by every `crucible` invocation (see `crucible.runmode`); unused by "
-            "this repair, which writes no run-manifest-schema document of its own."
-        ),
-    )
-    migrate_code_sha_sub.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Report what would be rewritten and refused; write nothing.",
-    )
-    migrate_code_sha_sub.add_argument(
-        "--store",
-        metavar="URI",
-        help="Store root: an s3://bucket/prefix URI or a local directory path.",
-    )
-
-    # `migrate.arm_filed_on` (`alpha-engine-config-I10948`) has the same shape. Its record is
-    # the report it files under `migrations/{trading_day}/{run_id}.json`.
-    migrate_arm_filed_on_help = (
-        "One-off: correct the registered-event date on the arm-register rows that were "
-        "stamped from the recipe's created_date instead of the day they were filed"
-    )
-    migrate_arm_filed_on_sub = subparsers.add_parser(
-        "migrate.arm_filed_on",
-        help=migrate_arm_filed_on_help,
-        description=migrate_arm_filed_on_help,
-    )
-    migrate_arm_filed_on_sub.add_argument(
-        "--run-mode",
-        choices=list(RUN_MODES),
-        default=None,
-        help=(
-            "Required by every `crucible` invocation (see `crucible.runmode`); unused by "
-            "this repair, which writes no run-manifest-schema document of its own."
-        ),
-    )
-    migrate_arm_filed_on_sub.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Report what would be corrected and refused; write nothing.",
-    )
-    migrate_arm_filed_on_sub.add_argument(
-        "--store",
-        metavar="URI",
-        help="Store root: an s3://bucket/prefix URI or a local directory path.",
-    )
 
     return parser
 

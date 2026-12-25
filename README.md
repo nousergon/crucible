@@ -41,7 +41,6 @@ representable — the manifest schema forbids them.
 | `promote` | Move a slot's champion pointer, evidence-gated |
 | `report` | Reduce the week's manifests into the attribution table |
 | `explain` | Walk a run_id or verdict back to everything that produced it |
-| `migrate.history` | Import v1 arm history, flagged with its provenance |
 | `release.pin` | Repoint a release, or pin the trader to one |
 | `smoke` | A real end-to-end run that gates a release flip |
 

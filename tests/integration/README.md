@@ -39,13 +39,13 @@ from the plan text:
 uv run python -c "from crucible.cli import JOBS; print(len(JOBS)); [print(k) for k in JOBS]"
 ```
 
-### Exercised for real (25 of 25)
+### Exercised for real (24 of 24)
 
 `experiment.new`, `data.daily`, `data.weekly`, `data.heal`, `experiment.run`,
 `weekly`, `experiment.grade`, `promote`, `explain`, `release.pin`,
 `release.lock`, `smoke`, `alerts.sweep`, `heartbeat`, `drift`, `console`,
 `board`, `gate`, `gate.close`, `report`, `report.morning`, `fault.record`,
-`fault.probe`, `migrate.history`, `test.integration` — each invoked through
+`fault.probe`, `test.integration` — each invoked through
 the real
 `crucible.cli.main` entry point (not the handler function directly — this is
 the wire a spot instance actually dispatches), against the dedicated store,

@@ -148,11 +148,10 @@ __all__ = [
 
 #: Where v1's artifact store is: the data bucket setting every other v1 read
 #: already resolves (`crucible.config.Settings.arctic_bucket`, which the box
-#: exports from the stack's `DataBucketName` and `migrate.history` reads v1's
-#: pointers from). One name for one bucket — a second variable naming the same
-#: store is two settings that can disagree. NO default: a bucket name is an
-#: infrastructure identifier this public repo may not carry, so unset reads
-#: UNMEASURABLE, naming this variable.
+#: exports from the stack's `DataBucketName`). One name for one bucket — a
+#: second variable naming the same store is two settings that can disagree. NO
+#: default: a bucket name is an infrastructure identifier this public repo may
+#: not carry, so unset reads UNMEASURABLE, naming this variable.
 V1_BUCKET_VAR = "CRUCIBLE_ARCTIC_BUCKET"
 
 #: The version this module grades and the private tree authors.
@@ -610,8 +609,7 @@ def _zoo_champion(key: str, document: dict[str, Any]) -> set[str]:
     a FIELD of the leaderboard, and the leaderboard's own `champion` key is a
     metrics block, not a name. `champion_arch` is the serving architecture and
     `serving_champion.served_version` the exact model it resolves to; the arm
-    NAME v2 disposes of is the architecture, and the version is lineage the
-    import carries (`crucible.migrate`). Both fields are required to be
+    NAME v2 disposes of is the architecture. Both fields are required to be
     present: a leaderboard missing either is a document of the wrong shape,
     not a system with no champion.
     """
@@ -813,10 +811,7 @@ def read_production(
     grading production against it is the `-I10714` defect one more time
     (`-I10964`).
 
-    The one production predicate in the codebase, because two callers ask it —
-    the phase-3 clause, and the migration's admission rule, which must not
-    point a slot at an arm that emits nothing (`-I10961`). A listing that
-    cannot be run makes production UNKNOWN, never absent.
+    A listing that cannot be run makes production UNKNOWN, never absent.
     """
     import itertools  # noqa: PLC0415 - one call site
 
@@ -870,16 +865,16 @@ def read_latest_production(
     """When did ``arm_id`` LAST produce? (`alpha-engine-config-I12539`.)
 
     :func:`read_production` answers "ever", which is the right question for
-    the migration's admission rule and the carry-over clause, and the wrong
-    one for a detector of SILENCE: an arm that produced once and then went
-    quiet reads produced forever. Measured 2026-10-21: two stacked M arms
+    the carry-over clause, and the wrong one for a detector of SILENCE: an arm
+    that produced once and then went quiet reads produced forever. Measured
+    2026-10-21: two stacked M arms
     last wrote `arm_predictions.v1` on 2026-09-25 and 2026-08-12, every weekly
     `experiment.run[m]` refused them, and `every_registered_arm_produces`
     stayed MET throughout. This reads the same two prefixes in full and
     returns the newest dated session under either.
 
-    A sibling rather than a change to :func:`read_production`, whose two
-    callers keep their meaning. A listing that cannot be run makes production
+    A sibling rather than a change to :func:`read_production`, whose
+    caller keeps its meaning. A listing that cannot be run makes production
     UNKNOWN, never absent — the same reading :func:`read_production` gives.
     """
     from crucible.keys import (  # noqa: PLC0415 - cycle: keys is light, this stays local
@@ -1229,7 +1224,8 @@ def _grade_champions(
                         f"the deferral has CLEARED: {v2_slot}:{row.target} is registered and "
                         f"producing, and {pointer.key} is still absent. v1's champion lineage "
                         f"is lost the moment slot {v2_slot} promotes on its own evidence — "
-                        f"run `crucible migrate.history` ({row.reference})",
+                        f"seat it with `crucible promote --slot {v2_slot} --revert-to`, or "
+                        f"give the row another disposition ({row.reference})",
                     )
                 )
             continue

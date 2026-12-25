@@ -51,7 +51,6 @@ from crucible.documents import (
 from crucible.keys import (
     ALERTS_ROOT,
     DISPATCH_ROOT,
-    MIGRATIONS_ROOT,
     RUNS_ROOT,
     TRADER_SHADOW_BOOKS_PREFIX,
     arena_cycle_key,
@@ -64,7 +63,6 @@ from crucible.keys import (
     parse_bus_key,
     parse_dispatch_key,
     parse_manifest_key,
-    parse_migration_key,
     shadow_books_key,
     slot_bench_key,
 )
@@ -920,47 +918,6 @@ def _manifest_clears_dispatch(
     )
 
 
-#: How `crucible.migrate` stamps `migration_run_id` at the start of a run: the only time a
-#: `NON_JOB_HANDLERS` record carries.
-_MIGRATION_RUN_ID_FORMAT = "%Y%m%dT%H%M%S%fZ"
-
-
-def _parse_migration_run_id(run_id: str) -> dt.datetime | None:
-    """``run_id`` as the UTC instant it encodes, or ``None`` for another shape, such as the ULID
-    `migrate.history` files under the same root.
-    """
-    try:
-        return dt.datetime.strptime(run_id, _MIGRATION_RUN_ID_FORMAT).replace(tzinfo=dt.UTC)
-    except ValueError:
-        return None
-
-
-def _migration_clears_dispatch(store: Store, dispatched_at: dt.datetime) -> _ClearingVerdict:
-    """Does any migration record under :data:`crucible.keys.MIGRATIONS_ROOT` postdate
-    ``dispatched_at``?
-
-    A `crucible.cli.NON_JOB_HANDLERS` member writes no run manifest, only such a record, under
-    a trading day the box takes from its own clock. So the whole root is listed
-    (`alpha-engine-config-I11022`).
-
-    The record names no job, so one of these handlers can clear a dispatch of another.
-    """
-    listed = _list_manifest_keys(store, MIGRATIONS_ROOT)
-    if listed.problem is not None:
-        return _ClearingVerdict(False, "the migrations prefix could not be listed", listed.problem)
-    for key in sorted(listed.keys or ()):
-        parsed = parse_migration_key(key)
-        if parsed is None:
-            continue
-        _trading_day, run_id = parsed
-        written_at = _parse_migration_run_id(run_id)
-        if written_at is None:
-            continue
-        if written_at >= dispatched_at:
-            return _ClearingVerdict(True, f"{key} was written after this dispatch")
-    return _ClearingVerdict(False, "no migration record newer than this dispatch")
-
-
 @dataclass(frozen=True)
 class IndistinguishableInvocation:
     """One manifest key that cannot tell N invocations of a job apart."""
@@ -1097,9 +1054,6 @@ def evaluate_dispatch_absence(
     ``access_faults`` works as in :func:`evaluate_absence`. ``describe_instance_state_reason``
     and ``read_box_log_tail`` are for tests.
     """
-    # `crucible.cli` imports this module through `crucible.gate`.
-    from crucible.cli import NON_JOB_HANDLERS  # noqa: PLC0415 - avoids an import cycle
-
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     oldest_graded_day = resolve_trading_day(moment)
     for _ in range(CATCH_UP_TRADING_DAYS):
@@ -1159,12 +1113,8 @@ def evaluate_dispatch_absence(
         if resolve_trading_day(dispatched_at) < oldest_graded_day:
             continue
         trading_day = _dispatch_target_trading_day(job, args, dispatched_at)
-        if job in NON_JOB_HANDLERS:
-            prefix = MIGRATIONS_ROOT
-            verdict = _migration_clears_dispatch(store, dispatched_at)
-        else:
-            prefix = manifest_prefix(job, trading_day.isoformat())
-            verdict = _manifest_clears_dispatch(store, prefix, dispatched_at)
+        prefix = manifest_prefix(job, trading_day.isoformat())
+        verdict = _manifest_clears_dispatch(store, prefix, dispatched_at)
         if verdict.listing_problem is not None:
             if access_faults is None:
                 raise StoreAccessError(verdict.listing_problem)

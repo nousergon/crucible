@@ -353,6 +353,11 @@ TRADER_JOB_VALUES: tuple[str, ...] = (
 #: checked in both directions by `tests/test_components_registry.py`.
 WORKFLOW_JOB_VALUES: tuple[str, ...] = ("deploy",)
 
+#: Jobs that no longer exist. Nothing writes these names, but stored manifests carry them, and
+#: `crucible.manifest.validate` must still accept those: a refused one drops out of
+#: `crucible explain` and, if it wrote a champion pointer, stops the money-path chain.
+RETIRED_JOB_VALUES: tuple[str, ...] = ("migrate.history",)
+
 
 JOB_VALUES: tuple[str, ...] = (
     "data.daily",
@@ -371,7 +376,7 @@ JOB_VALUES: tuple[str, ...] = (
     "explain",
     "holdout",
     "bench",
-    "migrate.history",
+    *RETIRED_JOB_VALUES,
     "release.pin",
     "release.pin_request",
     "release.pin_apply",

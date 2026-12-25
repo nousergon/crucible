@@ -18,7 +18,7 @@ from crucible.manifest import (
     load_schema,
     validate,
 )
-from crucible.models import RunManifestV2
+from crucible.models import RETIRED_JOB_VALUES, RunManifestV2
 
 SCHEMA_PATH = (
     pathlib.Path(__file__).resolve().parents[1] / "crucible" / "schemas" / "run_manifest.v2.json"
@@ -603,3 +603,12 @@ class TestAMalformedV2ManifestNamesTheFieldAtTheBoundary:
             validate(doc)
 
         assert "served_deployment" in str(excinfo.value)
+
+    @pytest.mark.parametrize("job", RETIRED_JOB_VALUES)
+    def test_a_stored_manifest_of_a_retired_job_still_validates(self, job: str) -> None:
+        """`crucible explain` drops a manifest that does not validate, and the money-path chain
+        stops at one that wrote a champion pointer.
+        """
+        doc = _valid_manifest()
+        doc["job"] = job
+        validate(doc)

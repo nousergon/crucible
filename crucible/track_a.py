@@ -1036,7 +1036,7 @@ def handle_experiment_grade(args: argparse.Namespace) -> int:
     return 0
 
 
-# -- transparency and migration --------------------------------------------
+# -- transparency ----------------------------------------------------------
 
 
 def _lineage_keys(node: Any) -> list[str]:

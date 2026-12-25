@@ -31,7 +31,6 @@ from crucible.keys import (
     gate_prefix,
     heal_key,
     manifest_key,
-    migration_key,
     predictions_key,
     runs_prefix,
     shadow_key,
@@ -152,16 +151,13 @@ class TestGatePrefix:
             gate_prefix("")
 
 
-class TestMigrationAndHealKeys:
-    """`migration_key` and `heal_key` name real store writes that no other test pins."""
+class TestHealKey:
+    """`heal_key` names a real store write that no other test pins."""
 
-    def test_the_shapes_are_literal(self) -> None:
-        assert migration_key("2026-08-28", "run-42") == "migrations/2026-08-28/run-42.json"
+    def test_the_shape_is_literal(self) -> None:
         assert heal_key("2026-08-28", "run-42") == "heals/2026-08-28/run-42.json"
 
-    def test_an_empty_run_id_raises_for_both(self) -> None:
-        with pytest.raises(ValueError):
-            migration_key("2026-08-28", "")
+    def test_an_empty_run_id_raises(self) -> None:
         with pytest.raises(ValueError):
             heal_key("2026-08-28", "")
 

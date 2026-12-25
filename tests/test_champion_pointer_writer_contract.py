@@ -1,29 +1,25 @@
 """Every writer of `champion_key(slot)` writes a document `ChampionPointer.from_dict` accepts.
 
-A scan of the package fails on any writer outside the known two, and each known writer's real
-output is read back.
+A scan of the package fails on any writer but the known one, whose real output is read back.
 """
 
 from __future__ import annotations
 
 import ast
 import json
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from crucible.champion import ChampionPointer, read_champion_etag, write_champion
 from crucible.keys import champion_key
-from crucible.migrate import run_migrate_history
-from crucible.runner import run_job
 from crucible.store import LocalStore
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRUCIBLE_SRC = REPO_ROOT / "crucible"
 
-#: `champion.py` holds `write_champion`; `migrate.py` imports v1 pointers. Any other file the scan
-#: finds is an unreviewed writer of `champions/{slot}/current.json`.
-KNOWN_WRITER_MODULES = frozenset({"champion.py", "migrate.py"})
+#: `champion.py` holds `write_champion`. Any other file the scan finds is an unreviewed writer of
+#: `champions/{slot}/current.json`.
+KNOWN_WRITER_MODULES = frozenset({"champion.py"})
 
 _WRITE_ATTRS = ("put_bytes", "compare_and_swap", "record_output_cas", "record_output")
 
@@ -104,19 +100,6 @@ def _from_dict_accepts(store: LocalStore, slot: str) -> ChampionPointer:
     return ChampionPointer.from_dict(payload)
 
 
-def _seed_admissible(store: LocalStore, recipe: Any, *, slot: str = "r") -> None:
-    """Make ``recipe`` a slot the migration will admit: its arms have arrived and the v1 champion's
-    arm has produced.
-    """
-    from crucible.keys import shadow_key
-    from crucible.slots.arms import read_register, register_arms, write_register
-
-    seated = recipe
-    register, _ = register_arms(read_register(store, slot), [seated], filed_on="2026-07-13")
-    write_register(store, slot, register)
-    store.put_bytes(shadow_key(seated.arm_id, "2026-07-13"), json.dumps({"names": []}).encode())
-
-
 class TestKnownWritersRoundTrip:
     def test_write_champion_produces_a_document_from_dict_accepts(self, tmp_path) -> None:
         store = LocalStore(tmp_path / "store")
@@ -134,86 +117,3 @@ class TestKnownWritersRoundTrip:
         write_champion(store, pointer, expected=read_champion_etag(store, "u"))
         round_tripped = _from_dict_accepts(store, "u")
         assert round_tripped.arm_id == "u:momentum_sleeve:1"
-
-    def test_migrate_history_produces_a_document_from_dict_accepts(
-        self, tmp_path, strategy_dir, cycle_date
-    ) -> None:
-        from crucible.slots.arms import load_arm_specs
-
-        v1 = LocalStore(tmp_path / "v1")
-        v1.put_bytes(
-            "config/producer_champion.json",
-            json.dumps(
-                {
-                    "champion": "momentum_sleeve",
-                    "promoted_at": "2026-07-13T22:07:09Z",
-                    "promotion_source": "operator_bootstrap",
-                }
-            ).encode(),
-        )
-        store = LocalStore(tmp_path / "store")
-        # The fixture recipes are for U and the v1 pointer is R's, so declare them R.
-        recipes = {
-            s.name: replace(s, slot="r") for s in load_arm_specs("u", strategy_dir=strategy_dir)
-        }
-        _seed_admissible(store, recipes["momentum_sleeve"])
-
-        def job(ctx: Any) -> None:
-            run_migrate_history(
-                ctx,
-                v1_store=v1,
-                slots=("r",),
-                arm_recipes=recipes,
-                allow_missing=True,
-            )
-
-        run_job("migrate.history", job, store=store, trading_day=cycle_date)
-        pointer = _from_dict_accepts(store, "r")
-        assert pointer.promotion_source == "operator_bootstrap"
-        assert pointer.attestation is not None and pointer.attestation["status"] == "UNKNOWN", (
-            "an import carries no contamination attestation; UNKNOWN is the refusal "
-            "the S slot would apply to this same shape, not a fabricated PASS"
-        )
-
-    def test_migrate_history_maps_an_unrecognized_v1_promotion_source(
-        self, tmp_path, strategy_dir, cycle_date
-    ) -> None:
-        """A v1 value outside the closed set, such as `gate_engine`, is mapped to an operator
-        decision; left unmapped, it would fail the whole migration.
-        """
-        from crucible.slots.arms import load_arm_specs
-
-        v1 = LocalStore(tmp_path / "v1")
-        v1.put_bytes(
-            "config/producer_champion.json",
-            json.dumps(
-                {
-                    "champion": "momentum_sleeve",
-                    "promoted_at": "2026-07-13T22:07:09Z",
-                    "promotion_source": "gate_engine",
-                }
-            ).encode(),
-        )
-        store = LocalStore(tmp_path / "store")
-        # The fixture recipes are for U and the v1 pointer is R's, so declare them R.
-        recipes = {
-            s.name: replace(s, slot="r") for s in load_arm_specs("u", strategy_dir=strategy_dir)
-        }
-        _seed_admissible(store, recipes["momentum_sleeve"])
-
-        def job(ctx: Any) -> None:
-            run_migrate_history(
-                ctx,
-                v1_store=v1,
-                slots=("r",),
-                arm_recipes=recipes,
-                allow_missing=True,
-            )
-
-        run_job("migrate.history", job, store=store, trading_day=cycle_date)
-        pointer = _from_dict_accepts(store, "r")
-        assert pointer.promotion_source == "operator_bootstrap", (
-            "an unrecognized v1 value must never be mistaken for `evidence` — a "
-            "migration did not re-run the arena"
-        )
-        assert "gate_engine" in pointer.evidence["reason"]

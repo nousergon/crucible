@@ -31,6 +31,7 @@ from crucible.slots.model import (
     evaluate_input_completeness,
     grade_arm,
     load_model_recipes,
+    read_model_recipes,
     settled_training_days,
     train_arm,
 )
@@ -837,6 +838,33 @@ class TestRecipeLoading:
         loaded = load_model_recipes(tmp_path, feature_columns=("mom_21d_ratio",))
         assert loaded.refused == ()
         assert len(loaded.registered) == 1
+
+    def test_supersedes_v1_is_provenance_and_never_moves_the_arm_id(self, tmp_path) -> None:
+        path = tmp_path / "residual_momentum.yaml"
+        arm_ids = set()
+        for version in ("spec-one", "spec-other"):
+            path.write_text(
+                "\n".join(
+                    [
+                        "slot: m",
+                        "name: residual_momentum",
+                        "spec:",
+                        "  features: [mom_21d_ratio]",
+                        "  estimator: {kind: ridge, alpha: 1.0}",
+                        "  label_horizon_trading_days: 21",
+                        "  refit_cadence_trading_days: 5",
+                        "  training_window: {kind: expanding, min_trading_days: 504}",
+                        "  cpcv: {n_groups: 6, k_test: 2, embargo_trading_days: 2}",
+                        "registered_at: '2026-06-01'",
+                        f"supersedes_v1: {version}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (recipe,) = read_model_recipes(tmp_path)
+            assert recipe.supersedes_v1 == version, "the loader must carry it, not drop it"
+            arm_ids.add(recipe.arm_id)
+        assert len(arm_ids) == 1
 
     def test_arm_id_is_independent_of_which_feature_layer_version_is_resolved(
         self, tmp_path

@@ -15,7 +15,12 @@ from pydantic import ValidationError
 
 from crucible.cli import JOBS
 from crucible.manifest import SCHEMA_PATH
-from crucible.models import TRADER_JOB_VALUES, WORKFLOW_JOB_VALUES, derived_log_location
+from crucible.models import (
+    RETIRED_JOB_VALUES,
+    TRADER_JOB_VALUES,
+    WORKFLOW_JOB_VALUES,
+    derived_log_location,
+)
 
 COMPONENTS_PATH = Path(__file__).resolve().parents[1] / "crucible" / "components.yaml"
 
@@ -167,15 +172,16 @@ class TestVocabulary:
             assert row.get("lifecycle", "ACTIVE") in ("ACTIVE", "DISABLED", "RETIRED"), name
 
     def test_the_manifest_schema_job_enum_matches_the_registry(self, components: dict) -> None:
-        """The schema's `job` enum, the CLI's table and the registry are one closed set, with no
-        exceptions.
+        """The schema's `job` enum, the CLI's table and the registry are one closed set. Only a
+        retired job is in the enum alone, so that its stored manifests still validate.
         """
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         enum = set(schema["properties"]["job"]["enum"])
         registry = set(components["components"])
-        assert enum - registry == set(), (
+        assert enum - registry == set(RETIRED_JOB_VALUES), (
             "the manifest schema's job enum and the registry are one closed set. "
-            f"In the enum and unregistered: {sorted(enum - registry)}. `deploy` was "
+            "In the enum and unregistered: "
+            f"{sorted(enum - registry - set(RETIRED_JOB_VALUES))}. `deploy` was "
             "the one asserted exception until it was given a row of its own; it is "
             "admitted as a job by crucible.models.WORKFLOW_JOB_VALUES, "
             "in both directions, not by a literal here."
