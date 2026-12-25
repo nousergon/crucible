@@ -61,8 +61,11 @@ from crucible.keys import (
     declared_universe_prefix,
     feature_registry_key,
     features_key,
+    parse_manifest_key,
+    runs_prefix,
 )
 from crucible.slots import attribution_factor_symbols, declared_benchmark_symbols
+from crucible.store import sha256_hex
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -75,10 +78,15 @@ __all__ = [
     "COVERAGE_FLOOR_RATIO",
     "DEFAULT_LOOKBACK_DAYS",
     "MIN_PANEL_TRADING_DAYS",
+    "FIT_JOB",
     "CoverageError",
+    "FittedDayRewriteError",
     "PanelDepthError",
     "UndeclaredUniverseError",
+    "fits_that_read",
+    "refuse_rewriting_a_fitted_day",
     "run_daily",
+    "serialize_panel",
     "write_panel",
 ]
 
@@ -159,8 +167,105 @@ class UndeclaredUniverseError(RuntimeError):
     """
 
 
-def write_panel(ctx: RunContext, panel: pd.DataFrame, key: str) -> bytes:
-    """Serialize ``panel`` to parquet, write it, and record it as an output."""
+class FittedDayRewriteError(RuntimeError):
+    """The compile would change a feature day the serving fit was trained on.
+
+    `serve.daily` rebuilds the week's fit from the inputs that fit recorded and
+    refuses to serve when the rebuild does not reproduce the published
+    predictions. A feature day rewritten after the fit is therefore a broken
+    serve on every session until the week is refit: measured 2026-11-30, when a
+    rerun of `data.daily` for 11-27 rewrote the day the 11-27 fit had read and
+    `serve.daily` m failed (aec#16381). Refused rather than recorded: the write
+    is the fault, and nothing downstream can undo it. A deliberate rewrite
+    passes `--rewrite-fitted-day` and then refits the week.
+    """
+
+
+#: The job whose manifests record what each week's fit read.
+FIT_JOB = "experiment.run"
+
+
+def fits_that_read(store: Store, feature_key: str, trading_day: dt.date) -> list[tuple[str, str]]:
+    """``(fit manifest, recorded sha256)`` for each current fit that read ``feature_key``.
+
+    Only the NEWEST fit week on or after ``trading_day`` whose fits recorded
+    the day counts: it is the one serving, and the one `serve.daily` rebuilds.
+    A newer week whose fits did not read the day (the U and R fits of a week
+    whose M fit has not run yet, or failed) does not hide the older M fit that
+    did. A superseded fit (its discriminator carries a ``.``, as in
+    ``m.superseded-...``) serves nothing. A compile of a day after the newest
+    fit week lists once and reads nothing.
+    """
+    day = trading_day.isoformat()
+    weeks: dict[str, list[str]] = {}
+    for key in store.list_keys(runs_prefix(FIT_JOB)):
+        parsed = parse_manifest_key(key)
+        if parsed is None:
+            continue
+        job, week, discriminator = parsed
+        if job != FIT_JOB or discriminator is None or "." in discriminator or week < day:
+            continue
+        weeks.setdefault(week, []).append(key)
+    for week in sorted(weeks, reverse=True):
+        found: list[tuple[str, str]] = []
+        for key in sorted(weeks[week]):
+            manifest = load_store_document(store, key)
+            inputs = manifest.get("inputs")
+            for item in cast("list[object]", inputs) if isinstance(inputs, list) else []:
+                if isinstance(item, dict):
+                    entry = cast("dict[str, object]", item)
+                    if entry.get("key") == feature_key:
+                        found.append((key, str(entry.get("sha256") or "no recorded hash")))
+        if found:
+            return found
+    return []
+
+
+def refuse_rewriting_a_fitted_day(
+    ctx: RunContext,
+    feature_key: str,
+    payload: bytes,
+    trading_day: dt.date,
+    *,
+    rewrite_fitted_day: bool,
+) -> None:
+    """Raise :class:`FittedDayRewriteError` when ``payload`` would change a fitted day."""
+    new = sha256_hex(payload)
+    changed = [
+        (key, sha) for key, sha in fits_that_read(ctx.store, feature_key, trading_day) if sha != new
+    ]
+    if not changed:
+        return
+    named = ", ".join(f"{key} (read {sha[:12]})" for key, sha in changed)
+    if not rewrite_fitted_day:
+        raise FittedDayRewriteError(
+            f"{feature_key} would change from what the serving fit read: {named}; this "
+            f"compile writes {new[:12]}. serve.daily rebuilds that fit from its recorded "
+            "inputs, so the rewrite would fail every session until the week is refit "
+            "(aec#16381). Nothing was written. To rewrite on purpose, rerun with "
+            "--rewrite-fitted-day, then refit the week with experiment.run."
+        )
+    ctx.record_metric(
+        {
+            "name": "data.daily.fitted_day_rewritten",
+            "module": "crucible.data.daily",
+            "metric_type": "gauge",
+            "value": float(len(changed)),
+            "unit": "count",
+            "n_floor": 0,
+            "status": "WATCH",
+            "status_reason": (
+                f"{feature_key} rewritten on purpose under {named}; refit that week "
+                "before the next serve.daily"
+            ),
+            "source_path": feature_key,
+            "last_updated_utc": _utc_now(),
+        }
+    )
+
+
+def serialize_panel(panel: pd.DataFrame) -> bytes:
+    """``panel`` as the exact parquet bytes :func:`write_panel` writes."""
     import io
 
     buffer = io.BytesIO()
@@ -169,7 +274,15 @@ def write_panel(ctx: RunContext, panel: pd.DataFrame, key: str) -> bytes:
     # and a content hash that moved because pyarrow chose a different codec
     # would make every replay diff unattributable.
     panel.to_parquet(buffer, index=False, compression="snappy")
-    payload = buffer.getvalue()
+    return buffer.getvalue()
+
+
+def write_panel(
+    ctx: RunContext, panel: pd.DataFrame, key: str, payload: bytes | None = None
+) -> bytes:
+    """Serialize ``panel`` to parquet (or take ``payload``, its serialization),
+    write it, and record it as an output."""
+    payload = serialize_panel(panel) if payload is None else payload
     ctx.record_output(key, payload, schema_version="panel.v1")
     return payload
 
@@ -183,6 +296,7 @@ def run_daily(
     expected_symbols: list[str] | None = None,
     coverage_floor: float = COVERAGE_FLOOR_RATIO,
     strategy_dir: Path | str | None = None,
+    rewrite_fitted_day: bool = False,
 ) -> dict[str, object]:
     """Compile the day. Called through `crucible.runner.run_job`, never directly.
 
@@ -449,7 +563,16 @@ def run_daily(
     feature_version = registry["feature_version"]
 
     feature_key = features_key(feature_version, trading_day.isoformat())
-    write_panel(ctx, features, feature_key)
+    # One serialization, so the bytes the guard hashed are the bytes written.
+    feature_payload = serialize_panel(features)
+    refuse_rewriting_a_fitted_day(
+        ctx,
+        feature_key,
+        feature_payload,
+        trading_day,
+        rewrite_fitted_day=rewrite_fitted_day,
+    )
+    write_panel(ctx, features, feature_key, feature_payload)
 
     registry_key = feature_registry_key(feature_version)
     ctx.record_output(

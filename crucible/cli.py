@@ -1155,6 +1155,17 @@ def build_parser() -> argparse.ArgumentParser:
                     "holds it, file an `ok` no-op and run nothing."
                 ),
             )
+        if spec.name == "data.daily":
+            sub.add_argument(
+                "--rewrite-fitted-day",
+                dest="rewrite_fitted_day",
+                action="store_true",
+                help=(
+                    "Rewrite a feature day that the serving fit was trained on. Refused "
+                    "without this flag, because serve.daily rebuilds that fit from its "
+                    "recorded inputs (aec#16381). Refit the week afterwards."
+                ),
+            )
         if spec.name == "release.pin":
             sub.add_argument("sha", metavar="RELEASE_SHA")
             sub.add_argument("--target", choices=["current", "trader"], default="current")
