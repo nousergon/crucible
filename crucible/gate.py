@@ -8499,8 +8499,13 @@ def _register_filing_dates(register: ArmRegister | None) -> dict[str, str]:
     dates: dict[str, str] = {}
     for event in register.to_dicts():
         arm_id = event.get("arm_id")
-        record = event.get("record") or {}
-        date = record.get("created_date") or event.get("date")
+        record = event.get("record")
+        created = (
+            cast("dict[str, object]", record).get("created_date")
+            if isinstance(record, dict)
+            else None
+        )
+        date = created or event.get("date")
         if isinstance(arm_id, str) and isinstance(date, str):
             dates.setdefault(arm_id, date)
     return dates

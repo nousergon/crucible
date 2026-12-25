@@ -531,7 +531,7 @@ class MorningInputs:
     #: checkout: that would print the branch the job ran from as though it
     #: were `main`'s reading (`alpha-engine-config-I9902` builds the
     #: producer).
-    acceptance: dict[str, object] | None
+    acceptance: report.JSONDocument | None
     #: A presigned GET on `board/index.html`, or `None` when there is no page
     #: to link to (`BOARD_URL_UNAVAILABLE` says so in the message). The
     #: message is a POINTER; this is what it points at.
@@ -738,7 +738,8 @@ def read_inputs(
             "so the readings quoted here are from whichever earlier render last succeeded"
         )
     else:
-        code_sha = run.get("code_sha") or None
+        raw_sha = run.get("code_sha")
+        code_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
         note = "" if code_sha else "the board run manifest carries no code_sha"
         if run.get("status") == "failed":
             operator_action = (
@@ -969,7 +970,7 @@ def _moved_lines_plain(inputs: MorningInputs) -> list[str]:
 
 
 def _defer_not_yet_due(
-    was_row: dict[str, object] | None, now_row: dict[str, object] | None
+    was_row: report.JSONDocument | None, now_row: report.JSONDocument | None
 ) -> bool:
     """`alpha-engine-config-I10872`'s schedule-phase predicate, over whole rows.
 
@@ -1014,7 +1015,7 @@ def _moved_count(inputs: MorningInputs) -> str:
     return str(result.count)
 
 
-def _acceptance_line(reading: dict[str, object] | None, *, denied_code: str | None) -> str:
+def _acceptance_line(reading: report.JSONDocument | None, *, denied_code: str | None) -> str:
     """§12 rule 3's one progress figure — read, honestly absent, or denied.
 
     A reading missing any of the four fields the producer contract declares
@@ -1048,7 +1049,7 @@ def _acceptance_line(reading: dict[str, object] | None, *, denied_code: str | No
 
 
 def _acceptance_lines_plain(
-    reading: dict[str, object] | None, *, denied_code: str | None
+    reading: report.JSONDocument | None, *, denied_code: str | None
 ) -> list[str]:
     """The acceptance count, then the clause ids behind it, for the full update.
 
