@@ -7,12 +7,10 @@ day. We should make all decisions based on trading days."*
 **Thin on purpose.** The NYSE calendar — holidays, observed holidays, early
 closes, the 16:00 ET close threshold — has exactly one implementation in the
 fleet, in `krepis.trading_calendar`, and this module never re-derives any of
-it. What it adds is the three things v2 needs and krepis does not owe it:
+it. What it adds is the two things v2 needs and krepis does not owe it:
 
 * a single `resolve_trading_day` that every job calls, so "which day is this
   run for" is answered in one place rather than per job;
-* `trading_weeks_between`, because a ladder rung is five trading days and a
-  holiday week is still one rung;
 * `assert_trading_day` and :class:`NonTradingDayKeyError`, the failure the
   §4.12 contract test raises when a key does not bind to a session.
 
@@ -42,13 +40,13 @@ __all__ = [
     "NonTradingDayKeyError",
     "TRADING_DAYS_PER_WEEK",
     "assert_trading_day",
+    "count_trading_days",
     "is_trading_day",
     "is_week_final_trading_day",
     "next_trading_day",
     "previous_trading_day",
     "resolve_trading_day",
     "subtract_trading_days",
-    "trading_weeks_between",
 ]
 
 #: §4.12: "Ladder rungs, promote_min_weeks, grace_weeks,
@@ -128,30 +126,6 @@ def resolve_trading_day(now: dt.datetime | None = None) -> dt.date:
     stages without walking backwards one session per stage.
     """
     return last_closed_trading_day(now)
-
-
-def trading_weeks_between(start: dt.date, end: dt.date, *, rungs: bool = False) -> float | int:
-    """Trading weeks in the half-open interval ``(start, end]``.
-
-    ``rungs=False`` (default) returns the fractional count — trading days
-    divided by five — which is what a duration wants.
-
-    ``rungs=True`` returns the number of ladder rungs, counting a partial
-    week as a whole one. §4.12 is explicit that "a holiday week is still one
-    rung": the week of 2026-07-03 has four sessions, and a ladder that
-    counted it as 0.8 of a rung would stretch every arm's eligibility clock
-    by whatever holidays happened to fall inside it.
-
-    Returns 0 when ``end <= start`` rather than a negative count: a negative
-    number of weeks is not a thing a caller can act on, and an interval given
-    backwards is a caller bug the caller should see as an empty window.
-    """
-    days = count_trading_days(start, end)
-    if days <= 0:
-        return 0 if rungs else 0.0
-    if rungs:
-        return -(-days // TRADING_DAYS_PER_WEEK)  # ceiling division
-    return days / TRADING_DAYS_PER_WEEK
 
 
 def assert_trading_day(day: dt.date | str, *, context: str) -> bool:

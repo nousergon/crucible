@@ -85,7 +85,6 @@ from crucible.slots.grading import CROSS_SECTION_MIN_NAMES, RankICSkip, spearman
 from crucible.store import Store
 
 __all__ = [
-    "ATTRIBUTION_GRADES",
     "ATTRIBUTION_SCHEMA_VERSION",
     "GRADE_RANK",
     "ROWS",
@@ -177,12 +176,6 @@ GRADE_RANK: dict[str, int] = {
     "N/A-LOW-N": 3,
     "N/A-MISSING-INPUT": 3,
 }
-
-#: The closed set `attribution_grade` returns. `UNVERIFIED` rather than one
-#: of the four `N/A-*` spellings: the grade is ABOUT THE TABLE, not about one
-#: row, and multiple rows in different not-measured states would otherwise
-#: force a choice between them that means nothing.
-ATTRIBUTION_GRADES: tuple[str, ...] = ("GREEN", "WATCH", "RED", "UNVERIFIED")
 
 
 @dataclass(frozen=True)

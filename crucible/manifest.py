@@ -398,7 +398,7 @@ def money_path_manifests(store: Store) -> list[tuple[str, dict[str, Any]]]:
 
     **Membership is decided before validation, and that ordering is
     load-bearing.** This function runs on the WRITE path
-    (:func:`money_path_link_for`), so validating every manifest under `runs/`
+    (:func:`write_manifest`), so validating every manifest under `runs/`
     would let one malformed document anywhere in the store veto the write of
     an unrelated run's manifest — inverting `AGENTS.md` rule 1
     (manifest-or-it-didn't-happen) for a document the chain makes no claim
@@ -437,31 +437,6 @@ def digest_of_stored(store: Store, key: str) -> str:
     `Store.etag` at all.
     """
     return sha256_hex(store.get_bytes(key))
-
-
-def money_path_link_for(store: Store, manifest: dict[str, Any]) -> dict[str, Any] | None:
-    """The `money_path_link` ``manifest`` should carry, or ``None``.
-
-    ``None`` for a run that wrote nothing on the money path — which is the
-    overwhelming majority, and which costs no store round-trip at all: the
-    membership test is :func:`money_path_writes` over the manifest already in
-    hand, so the listing below only ever happens on a run that is joining the
-    chain.
-
-    **Failures propagate.** A store whose head cannot be listed or read is a
-    store the manifest write that follows would not survive either, and a
-    linkless money-path manifest written "to be safe" is precisely the break
-    :func:`crucible.explain.verify_money_path_chain` is built to refuse. There
-    is no degraded link.
-
-    **A read, not a reservation.** Two writers calling this at the same moment
-    get the same index; :func:`write_manifest` is what makes only one of them
-    able to USE it (`alpha-engine-config-I12020`).
-    """
-    writes = money_path_writes(manifest)
-    if not writes:
-        return None
-    return _next_link(store, manifest, writes)[0]
 
 
 def _next_link(

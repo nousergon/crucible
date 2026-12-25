@@ -84,7 +84,6 @@ __all__ = [
     "attempt_event_key",
     "attribution_key",
     "backfill_key",
-    "board_html_key",
     "board_key",
     "calendar_day_discriminator",
     "champion_key",
@@ -1859,10 +1858,6 @@ def trader_broker_statement_key(trading_day: str) -> str:
 def board_key(trading_day: str) -> str:
     """Where one day's board is filed. Keyed by trading day like everything else."""
     return f"board/{trading_day}/board.json"
-
-
-def board_html_key() -> str:
-    return BOARD_HTML_KEY
 
 
 # -- the v1 weekly pipeline, read by phase 0's exit gate --------------------
