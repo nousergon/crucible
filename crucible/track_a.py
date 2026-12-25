@@ -335,6 +335,7 @@ def _data_daily_body(args: argparse.Namespace, config: Any, store: Any, today: d
             source=source,
             point_in_time=point_in_time,
             expected_symbols=_expected_symbols(declared, c),
+            rewrite_fitted_day=bool(getattr(args, "rewrite_fitted_day", False)),
         ),
         store=store,
         trading_day=args.trading_day,
