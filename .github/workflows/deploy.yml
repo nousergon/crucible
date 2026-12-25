@@ -60,7 +60,7 @@ on:
         description: 'Release sha to re-verify and re-promote (defaults to HEAD)'
         required: false
       skip_replay:
-        description: 'Go live without the replay of a past day: an urgent fix, or the champion moved since the last session'
+        description: 'Go live without the replay of a past day, for an urgent fix'
         type: boolean
         default: false
 

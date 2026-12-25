@@ -229,6 +229,7 @@ class Store(ABC):
     #: the failure.
     READERS: tuple[str, ...] = (
         "get_bytes",
+        "versions",
         "exists",
         "list_keys",
         "etag",
@@ -267,6 +268,10 @@ class Store(ABC):
         Never returns ``None`` for a missing key: a caller that cannot tell
         "absent" from "empty" is the shape of a silent no-op.
         """
+
+    def versions(self, key: str) -> Iterator[bytes]:
+        """What ``key`` has held, newest first; a backend without a history has the last alone."""
+        yield self.get_bytes(key)
 
     @abstractmethod
     def exists(self, key: str) -> bool:
@@ -971,6 +976,15 @@ class S3Store(Store):
                     f"{key!r} is not present in s3://{self.bucket}/{self.prefix}"
                 ) from exc
             raise
+
+    def versions(self, key: str) -> Iterator[bytes]:
+        s3_key = self._s3_key(key)
+        pages = self.client.get_paginator("list_object_versions")
+        for page in pages.paginate(Bucket=self.bucket, Prefix=s3_key):
+            for kept in page.get("Versions", []):
+                if kept["Key"] == s3_key:
+                    one = {"Bucket": self.bucket, "Key": s3_key, "VersionId": kept["VersionId"]}
+                    yield self.client.get_object(**one)["Body"].read()
 
     def exists(self, key: str) -> bool:
         """True/False for present/absent; RAISES for unreadable.
