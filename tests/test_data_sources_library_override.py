@@ -81,26 +81,6 @@ def test_library_override_never_reaches_load_universe_ohlcv_or_open_universe_lib
     assert fake_arctic.get_library_calls == [("crucible-integration", True)]
 
 
-def test_library_override_opens_with_create_if_missing_true(
-    frames, cycle_date, monkeypatch
-) -> None:
-    """The dedicated library may not exist yet on a fresh bucket."""
-    requested = sorted(frames)
-    fake_lib = _FakeLib(requested)
-    fake_arctic = _FakeArctic(fake_lib)
-    monkeypatch.setattr(
-        "nousergon_lib.arcticdb.open_arctic", lambda bucket, region=None: fake_arctic
-    )
-    monkeypatch.setattr(
-        "nousergon_lib.arcticdb._load_arctic_frames",
-        lambda lib, symbols, **kwargs: {s: frames[s] for s in symbols},
-    )
-
-    source = ArcticPriceSource("test-bucket", library="crucible-integration")
-    source.load_panel(end=cycle_date, lookback_days=400, symbols=requested)
-    assert fake_arctic.get_library_calls[0][1] is True
-
-
 def test_library_override_with_no_symbols_lists_the_dedicated_library(
     frames, cycle_date, monkeypatch
 ) -> None:

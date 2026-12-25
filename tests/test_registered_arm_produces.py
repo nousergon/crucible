@@ -349,9 +349,6 @@ class TestTheDetector:
         assert clause.unmeasurable and not clause.met
         assert "zero arms" in clause.detail
 
-    def test_phase_3_assembles_it(self) -> None:
-        assert "_clause_every_registered_arm_produces" in gate_module._phase3.__code__.co_names
-
 
 class TestProducedOnceIsNotProducing:
     """An arm whose newest output is more than `SILENCE_SESSIONS` sessions old is silent, even

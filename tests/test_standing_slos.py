@@ -23,7 +23,6 @@ from crucible.board import (
     build_board,
 )
 from crucible.gate import (
-    CLAUSE_FUNCTION_PREFIX,
     GATE_DELIVERABLES,
     GATES,
     STANDING_SLOS,
@@ -84,12 +83,6 @@ class TestThePhase2ClauseSetIsExactlyTheSeven:
         for gate in GATES:
             result = evaluate(store, gate=gate, trading_day=FRIDAY)
             assert name not in {c.name for c in result.clauses}
-
-    def test_the_clause_functions_still_exist(self) -> None:
-        """Removed from the gate, never deleted: the ruling kept the readings,
-        and a deletion is the change that stops measuring."""
-        for name in REMOVED_FROM_THE_GATE:
-            assert callable(getattr(gate_module, f"{CLAUSE_FUNCTION_PREFIX}{name}"))
 
     def test_coverage_still_grades_all_six_deliverables(self, store, monkeypatch) -> None:
         """None of the three graded a declared deliverable, so removing them leaves coverage

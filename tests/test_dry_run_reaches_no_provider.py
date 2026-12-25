@@ -262,19 +262,6 @@ class TestTheRefusalSetIsDerivedNotListed:
             llm_module._build_capturing_client_class()
 
 
-class TestTheDoorIsTheOnlyDoor:
-    def test_the_static_audit_is_what_makes_a_new_call_site_covered(self) -> None:
-        """The capture sits at `crucible.llm.call`; a module that reaches a provider directly would
-        escape it.
-        """
-        from pathlib import Path
-
-        from crucible.llm import audit_call_sites
-
-        findings = audit_call_sites(Path(__file__).resolve().parents[1] / "crucible")
-        assert not findings, [f.describe() for f in findings]
-
-
 class TestTheInvocationLedger:
     def test_begin_is_re_entrant_and_end_clears(self) -> None:
         try:

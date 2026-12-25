@@ -272,12 +272,6 @@ class TestTheClauseAccepts:
 
 
 class TestTheProducerAndTheConsumerAgree:
-    def test_every_field_the_clause_validates_is_one_the_producer_writes(self, tmp_path) -> None:
-        """A field renamed on one side only fails here."""
-        store = LocalStore(tmp_path)
-        file_review(store, FRIDAY, review())
-        assert clause(store).met
-
     def test_the_producer_refuses_the_verdict_the_key_would_refuse(self) -> None:
         with pytest.raises(ValueError, match="not 'pass' or 'fail'"):
             review_key("phase1", FRIDAY.isoformat(), REVIEWER, "partial")

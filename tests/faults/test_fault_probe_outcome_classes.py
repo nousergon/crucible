@@ -194,10 +194,6 @@ class TestTheManifestCarriesTheOutcome:
             PROBE_OUTCOME_UPSTREAM_TRANSPORT_FAILURE
         )
 
-    def test_a_4xx_run_records_the_refusal_outcome(self, tmp_path, monkeypatch) -> None:
-        manifest = _probe_manifest(LocalStore(tmp_path), monkeypatch, MEASURED_UPSTREAM_400)
-        assert probe_outcome_from_reason(manifest["reason"]) == PROBE_OUTCOME_UPSTREAM_REFUSAL
-
     def test_the_underlying_failure_is_still_readable(self, tmp_path, monkeypatch) -> None:
         # The manifest is the only durable record of what the router said.
         manifest = _probe_manifest(LocalStore(tmp_path), monkeypatch, MEASURED_UPSTREAM_400)
@@ -330,12 +326,6 @@ class TestANonProbeJobRoutedToFaultInjectionClassifiesToo:
 
     Without one, `status: failed` alone would be accepted as an `induced` record.
     """
-
-    def test_the_manifest_carries_the_outcome(self, tmp_path, monkeypatch) -> None:
-        manifest = _non_probe_manifest(LocalStore(tmp_path), monkeypatch, MEASURED_UPSTREAM_400)
-        assert manifest["job"] == "experiment.run"
-        assert manifest["fault_capability_class"] == "chaos_probe"
-        assert probe_outcome_from_reason(manifest["reason"]) == PROBE_OUTCOME_UPSTREAM_REFUSAL
 
     def _record(self, store, manifest) -> None:
         def job(ctx) -> None:

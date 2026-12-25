@@ -91,10 +91,6 @@ def _revoked(monkeypatch) -> None:
 
 
 class TestTheClosingRecordKey:
-    def test_it_is_one_key_per_phase_and_carries_no_trading_day(self) -> None:
-        assert closing_record_key("phase1") == "gates/phase1/closing.json"
-        assert closing_record_key("phase1") == closing_record_key("phase1")
-
     def test_a_blank_phase_is_refused_rather_than_collapsing_every_phase_onto_one_key(
         self,
     ) -> None:

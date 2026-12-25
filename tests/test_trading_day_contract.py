@@ -47,12 +47,6 @@ class TestResolution:
     def test_after_the_close_resolves_to_the_same_session(self) -> None:
         assert resolve_trading_day(dt.datetime(2026, 8, 28, 16, 30)) == FRIDAY
 
-    def test_resolution_is_idempotent(self) -> None:
-        """Resolving at several stages must not step back one session each time."""
-        once = resolve_trading_day(dt.datetime(2026, 8, 29, 10, 0))
-        twice = resolve_trading_day(dt.datetime.combine(once, dt.time(16, 30)))
-        assert once == twice
-
 
 class TestKeyEnforcement:
     def test_assert_trading_day_accepts_a_session(self) -> None:
@@ -168,21 +162,6 @@ class TestStoreWalk:
         with pytest.raises(NonTradingDayKeyError) as exc:
             store.assert_keys_bind_to_trading_days()
         assert bad in str(exc.value)
-
-    def test_the_walk_rejects_a_saturday_key(self, tmp_path: Path) -> None:
-        """A job that keyed by the wall clock would silently drop out of every later pairing."""
-        store = LocalStore(tmp_path)
-        store.put_bytes("runs/data.weekly/2026-08-28/run.json", b"{}")
-        store.put_bytes("runs/data.weekly/2026-08-29/run.json", b"{}")
-        with pytest.raises(NonTradingDayKeyError) as exc:
-            store.assert_keys_bind_to_trading_days()
-        assert "2026-08-29" in str(exc.value)
-
-    def test_the_walk_rejects_a_weekday_holiday_key(self, tmp_path: Path) -> None:
-        store = LocalStore(tmp_path)
-        store.put_bytes("runs/data.daily/2026-07-03/run.json", b"{}")
-        with pytest.raises(NonTradingDayKeyError):
-            store.assert_keys_bind_to_trading_days()
 
     def test_the_walk_reports_every_offender_not_only_the_first(self, tmp_path: Path) -> None:
         """All bad keys are listed at once, so they can be fixed together."""

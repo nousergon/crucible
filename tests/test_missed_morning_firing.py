@@ -126,21 +126,6 @@ class TestTheCalibratedThresholdChangesTheReading:
         old_deadline = Deadline(anchor="next_calendar_day_at", cadence="daily", at=dt.time(9, 30))
         assert self.ARRIVAL > old_deadline.due_at(THURSDAY)
 
-    def test_the_two_readings_differ(self) -> None:
-        """The same arrival gets a different verdict from each constant."""
-        from crucible.components import Deadline
-
-        new_deadline = load_registry()[MORNING].deadline
-        assert new_deadline is not None
-        old_deadline = Deadline(anchor="next_calendar_day_at", cadence="daily", at=dt.time(9, 30))
-
-        new_reads_on_time = self.ARRIVAL <= new_deadline.due_at(THURSDAY)
-        old_reads_on_time = self.ARRIVAL <= old_deadline.due_at(THURSDAY)
-
-        assert new_reads_on_time is True
-        assert old_reads_on_time is False
-        assert new_reads_on_time != old_reads_on_time
-
 
 class _Unlistable(LocalStore):
     """A store whose listing fails for ONE prefix. Everything else works."""

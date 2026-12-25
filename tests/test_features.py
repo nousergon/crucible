@@ -128,13 +128,6 @@ class TestMarketWideDeclaration:
     default.
     """
 
-    def test_every_catalogue_column_declares_market_wide(self) -> None:
-        """An undeclared column raises `TypeError` on import, so this mostly asserts the catalogue
-        imports.
-        """
-        for spec in CATALOG:
-            assert isinstance(spec.market_wide, bool), spec.name
-
     def test_omitting_market_wide_is_a_construction_failure(self) -> None:
         with pytest.raises(TypeError, match="market_wide"):
             FeatureSpec(

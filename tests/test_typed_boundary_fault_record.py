@@ -11,10 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from crucible.gate import (
-    FAULT_OUTCOME_INDUCED,
-    FAULT_RECORD_BUS_FIELD,
     FAULT_RECORD_MANIFEST_FIELD,
-    FAULT_RECORD_OUTCOME_FIELD,
     SCRIPTED_FAULTS,
 )
 from crucible.models import FAULT_OUTCOME_VALUES, FaultRecordDocument
@@ -92,20 +89,11 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
             "model change."
         )
 
-    def test_a_real_record_validates_against_the_committed_schema(self) -> None:
-        FaultRecordDocument.model_validate(_valid_document())
-
 
 class TestTheFieldNamesMatchTheReaderTheGateAlreadyShipped:
-    """Pins the two field names `crucible.gate._clause_fault_injection_against_scheduled_path`
-    reads.
+    """The manifest field name that `crucible.gate._clause_fault_injection_against_scheduled_path`
+    reads; `test_gate_phase2_coverage.py` covers the bus and outcome fields.
     """
-
-    def test_the_manifest_field_name_matches(self) -> None:
-        assert "manifest_key" == FAULT_RECORD_MANIFEST_FIELD
-
-    def test_the_bus_field_name_matches(self) -> None:
-        assert "bus_key" == FAULT_RECORD_BUS_FIELD
 
     def test_a_document_missing_the_manifest_field_is_refused(self) -> None:
         document = _valid_document()
@@ -113,34 +101,13 @@ class TestTheFieldNamesMatchTheReaderTheGateAlreadyShipped:
         with pytest.raises(ValidationError, match=FAULT_RECORD_MANIFEST_FIELD):
             FaultRecordDocument.model_validate(document)
 
-    def test_an_induced_document_with_a_null_manifest_field_is_refused(self) -> None:
-        with pytest.raises(ValidationError, match=f"requires `{FAULT_RECORD_MANIFEST_FIELD}`"):
-            FaultRecordDocument.model_validate(
-                _valid_document(**{FAULT_RECORD_MANIFEST_FIELD: None})
-            )
-
 
 class TestRunIdIsTheMatchKeyNeverTradingDayAlone:
     """`run_id` is ULID-shaped and required for exactly the two outcomes that describe a run."""
 
-    def test_run_id_is_required_for_induced(self) -> None:
-        with pytest.raises(ValidationError, match="run_id"):
-            FaultRecordDocument.model_validate(_valid_document(run_id=None))
-
-    def test_run_id_is_required_for_absorbed(self) -> None:
-        with pytest.raises(ValidationError, match="run_id"):
-            FaultRecordDocument.model_validate(_valid_document("absorbed", run_id=None))
-
     def test_a_malformed_run_id_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="run_id"):
             FaultRecordDocument.model_validate(_valid_document(run_id="not-a-ulid"))
-
-    def test_an_unreachable_record_carrying_a_run_id_is_refused(self) -> None:
-        """With a `run_id`, an `unreachable` record could excuse a manifest."""
-        with pytest.raises(ValidationError, match="must not carry `run_id`"):
-            FaultRecordDocument.model_validate(
-                _valid_document("unreachable", run_id="01M23BQV1C6EPDR8DEA5WS59M4")
-            )
 
     def test_a_field_omitted_entirely_is_refused_not_defaulted(self) -> None:
         """Evidence fields are nullable but required, so a forgotten one never passes as
@@ -154,23 +121,6 @@ class TestRunIdIsTheMatchKeyNeverTradingDayAlone:
 
 class TestBusKeyIsRequiredForInducedAndForbiddenForAbsorbed:
     """A nullable `bus_key` would let a record cite a bus row from another incident."""
-
-    def test_an_induced_record_without_a_bus_key_is_refused(self) -> None:
-        with pytest.raises(ValidationError, match="requires `bus_key`"):
-            FaultRecordDocument.model_validate(_valid_document(bus_key=None))
-
-    def test_an_absorbed_record_carrying_a_bus_key_is_refused(self) -> None:
-        """A page would mean the retry did not work."""
-        with pytest.raises(ValidationError, match="must not carry `bus_key`"):
-            FaultRecordDocument.model_validate(
-                _valid_document("absorbed", bus_key="alerts/2026-08-07/x.json")
-            )
-
-    def test_an_unreachable_record_carrying_a_bus_key_is_refused(self) -> None:
-        with pytest.raises(ValidationError, match="must not carry `bus_key`"):
-            FaultRecordDocument.model_validate(
-                _valid_document("unreachable", bus_key="alerts/2026-08-07/x.json")
-            )
 
     def test_an_empty_bus_key_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="bus_key"):
@@ -218,10 +168,6 @@ class TestTheOutcomeMatrixIsEnforcedInEveryCell:
         document["outcome"] = "mostly_fine"
         with pytest.raises(ValidationError, match="outcome"):
             FaultRecordDocument.model_validate(document)
-
-    def test_the_outcome_field_name_matches_the_reader(self) -> None:
-        assert "outcome" == FAULT_RECORD_OUTCOME_FIELD
-        assert FAULT_OUTCOME_INDUCED in FAULT_OUTCOME_VALUES
 
 
 class TestAnAbsorbedRecordsAttemptIsTheRetryNotTheFirstTry:

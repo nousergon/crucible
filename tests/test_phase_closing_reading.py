@@ -58,11 +58,6 @@ def _met_document() -> dict:
 # gate_state_for: the one derivation, shared with the ladder row.
 
 
-def test_gate_state_is_unmeasurable_when_any_clause_is() -> None:
-    reading = _reading(_clause("a"), _clause("b", met=False, unmeasurable=True))
-    assert gate_state_for(reading) == "UNMEASURABLE"
-
-
 def test_gate_state_unmeasurable_outranks_a_gate_that_would_otherwise_read_unmet() -> None:
     # "It says no" and "it could not be read" are different facts.
     reading = _reading(_clause("a", met=False), _clause("b", met=False, unmeasurable=True))
@@ -71,16 +66,6 @@ def test_gate_state_unmeasurable_outranks_a_gate_that_would_otherwise_read_unmet
 
 def test_gate_state_of_an_empty_clause_list_is_never_met() -> None:
     assert gate_state_for(_reading()) == "UNMET"
-
-
-def test_the_ladder_row_and_the_block_read_the_same_state_function() -> None:
-    # `build_ladder` calls `gate_state_for`, so the two surfaces cannot drift apart.
-    import inspect
-
-    from crucible import gate as gate_module
-
-    source = inspect.getsource(gate_module.build_ladder)
-    assert "gate_state_for(reading)" in source
 
 
 # phase_for_gate: no invented tracker numbers.

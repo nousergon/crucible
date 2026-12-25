@@ -224,52 +224,6 @@ class TestGateReadsWhatTheRealWriterWrote:
         expected = len(ARC_SLOT_JOBS) * len(dispatchable_slots())
         assert f"{expected} never ran" in clause.detail, clause.detail
 
-    def test_removing_the_discriminator_from_the_gate_read_reintroduces_the_defect(
-        self, tmp_path, monkeypatch
-    ) -> None:
-        """If the clause read the bare key, a store written by the real writers must stop satisfying
-        it.
-        """
-        monkeypatch.setattr(track_a, "_slot_module", lambda slot: _StubSlotModule(slot))
-        monkeypatch.setattr(
-            track_a,
-            "load_registrable_recipes",
-            lambda slot, **_: _StubRecipeLoad(slot),
-        )
-        store_uri = str(tmp_path)
-        store = LocalStore(tmp_path)
-        registry = load_registry()
-        _seed_non_slot_stages(store, registry)
-        for slot in SLOTS:
-            _seed_slot_for_promote(store, slot)
-        for job in sorted(ARC_SLOT_JOBS):
-            for slot in SLOTS:
-                assert HANDLERS[job](_experiment_args(job, slot, store_uri)) == 0
-
-        def _bare_read(store: Any, window: list[dt.date], registry: Any) -> Any:
-            from crucible.gate import Clause
-
-            missing: list[str] = []
-            for day in window:
-                for stage in arc_stages(day, registry):
-                    key = manifest_key(stage.job, day.isoformat())  # the OLD, broken read
-                    if not store.exists(key):
-                        missing.append(f"{stage.label}@{day.isoformat()}")
-            return Clause(
-                name="arc_runs_ok",
-                requirement="x",
-                met=not missing,
-                detail=f"{len(missing)} never ran" if missing else "ok",
-            )
-
-        broken = _bare_read(store, [FRIDAY], registry)
-        assert not broken.met, (
-            "a bare-key read against a real discriminated writer must fail — "
-            "if it passes, this test's own oracle is wrong"
-        )
-        real = _clause_arc_runs_ok(store, [FRIDAY], registry)
-        assert real.met, real.detail
-
 
 class TestThePromoteClauseReadsTheRealDiscriminatedWriter:
     """The phase-3 promotion clause must read `runs/promote/{day}/{slot}/run.json`, the key

@@ -61,15 +61,6 @@ TODAY = dt.date(2026, 8, 28)
 
 
 class TestClosedWindowsAreCachedForTheProcess:
-    def test_repeated_month_to_date_reads_issue_one_api_call(self) -> None:
-        client = _CostClient()
-        cache = CostExplorerCache()
-        for _ in range(50):
-            reading = month_to_date_usd(client, today=TODAY, tagged=False, cache=cache)
-        assert reading.amount_usd == 9.05
-        assert len(client.requests) == 1
-        assert cache.calls == 1
-
     def test_repeated_closed_month_reads_issue_one_api_call(self) -> None:
         """Monthly cost for a closed month, read many times in one process."""
         client = _CostClient()

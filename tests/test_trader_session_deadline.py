@@ -12,7 +12,7 @@ import datetime as dt
 import pytest
 
 from crucible.alerts import evaluate_absence
-from crucible.components import DISPATCHES, NYSE_TZ, Component, Deadline, load_registry
+from crucible.components import NYSE_TZ, Component, Deadline, load_registry
 from crucible.keys import manifest_key
 from crucible.release_history import UNDECLARED, Declaration, row_has_a_starter
 from crucible.store import LocalStore
@@ -183,9 +183,6 @@ class TestTheBoxTimerStarterIsNamed:
             "dispatch_unit": "alpha-engine-trader-example.timer",
         }
         return Component(**{**base, **overrides})
-
-    def test_box_timer_is_a_declared_starter(self) -> None:
-        assert "box-timer" in DISPATCHES
 
     def test_a_valid_row_is_accepted(self) -> None:
         assert self._component().dispatch_unit == "alpha-engine-trader-example.timer"

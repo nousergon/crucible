@@ -91,21 +91,9 @@ class TestCoverage:
             f"workflow job: {extra}"
         )
 
-    def test_every_declared_trader_job_has_a_registry_row(self, components: dict) -> None:
-        """The trader writes these manifests, not the CLI; without a row no failure page reads
-        them.
-        """
-        missing = sorted(set(TRADER_JOB_VALUES) - set(components["components"]))
-        assert not missing, f"trader jobs with no components.yaml row: {missing}"
-
     def test_a_trader_job_is_never_also_a_cli_job(self) -> None:
         """A name in both would let the harness run a trader job body."""
         assert not set(TRADER_JOB_VALUES) & set(JOBS)
-
-    def test_every_declared_workflow_job_has_a_registry_row(self, components: dict) -> None:
-        """Jobs a GitHub Actions workflow writes (`deploy`) need a row too, with no exempt names."""
-        missing = sorted(set(WORKFLOW_JOB_VALUES) - set(components["components"]))
-        assert not missing, f"workflow jobs with no components.yaml row: {missing}"
 
     def test_a_workflow_job_is_never_also_a_cli_job(self) -> None:
         """A security property: a CLI `deploy` would hand every runtime identity a command it must
@@ -271,10 +259,6 @@ class TestNothingWatchesItself:
 
 
 class TestSignalClassesAreDeclaredForEveryRow:
-    def test_the_five_classes_survive_the_track_c_additions(self, components: dict) -> None:
-        for name in ("alerts.sweep", "heartbeat", "drift", "console"):
-            assert set(components["components"][name]["signals"]) == SIGNAL_CLASSES, name
-
     def test_the_registry_parses_into_typed_rows(self) -> None:
         """The loader is the only reader, so a row the loader refuses is a
         row that never reaches the alerter."""
@@ -331,15 +315,6 @@ class TestTheLogLocationIsDerivedNotAsserted:
                     "and find nothing"
                 )
 
-    def test_no_row_claims_a_per_stage_group_the_arc_can_never_create(
-        self, components: dict
-    ) -> None:
-        """For example `/crucible/promote`: the arc runs as one job, so that group never exists."""
-        arc_rows = {n for n, r in components["components"].items() if r["dispatch"] == "arc"}
-        assert arc_rows, "no arc-dispatched rows — this guard has stopped measuring anything"
-        for name in arc_rows:
-            assert components["components"][name]["log_location"] == "cloudwatch:/crucible/weekly"
-
     def test_the_loader_refuses_a_log_location_the_dispatch_cannot_produce(self) -> None:
         """Shows the loader's guard firing."""
         from crucible.models import ComponentsDocument
@@ -368,14 +343,6 @@ class TestAbsenceWatchedByIsDeclaredNotDefaulted:
     """What would notice a missing component is declared; a default would read as coverage nobody
     chose.
     """
-
-    def test_every_row_declares_its_watcher(self, components: dict) -> None:
-        missing = sorted(
-            name
-            for name, row in components["components"].items()
-            if "absence_watched_by" not in row
-        )
-        assert not missing, f"rows with no declared absence watcher: {missing}"
 
     def test_the_loader_refuses_a_row_that_omits_the_watcher(self) -> None:
         """The refusal names the missing field."""

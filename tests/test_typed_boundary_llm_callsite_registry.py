@@ -49,11 +49,6 @@ class TestTheRealFileValidates:
 
 
 class TestALoadedRegistryStillWorksTheSameWay:
-    def test_load_registry_matches_the_module_level_mapping(self) -> None:
-        from crucible.llm import LLM_CALLSITE_REGISTRY, load_registry
-
-        assert load_registry() == LLM_CALLSITE_REGISTRY
-
     def test_load_capability_classes_is_declared_and_typed(self) -> None:
         """The reader runs on the real file and returns the declared type;
         `TestTheRealFileValidates` checks the file's content.

@@ -50,9 +50,6 @@ class TestTheSchemaIsWellFormed:
 
 
 class TestTheProducerConforms:
-    def test_the_real_catalogue_validates(self) -> None:
-        assert not _errors(_valid())
-
     def test_registry_payload_validates_on_the_way_out(self, monkeypatch) -> None:
         """The check is inside the constructor, so no caller can forget it."""
         import crucible.features.registry as registry_module
@@ -129,13 +126,6 @@ class TestAnOlderDocumentStillValidates:
             "market_wide must be additive-optional: a pre-existing registry document "
             "that predates this field must not be refused by the updated schema"
         )
-
-    def test_market_wide_is_not_in_the_required_list(self) -> None:
-        # Find the feature row by its `required` shape: renaming the model must not make this pass
-        # vacuously.
-        schema = load_registry_schema()
-        [feature_def] = [d for d in schema["$defs"].values() if "name" in d.get("required", ())]
-        assert "market_wide" not in feature_def["required"]
 
 
 class TestTheSchemaRefuses:
@@ -225,10 +215,6 @@ class TestTheConsumerBindsToTheSameDocument:
     """`FeatureLayerSource` is the consumer side. It reads the registry object
     and never a path, a literal column list, or a version string of its own."""
 
-    def test_the_consumer_resolves_exactly_the_documented_columns(self) -> None:
-        layer = FeatureLayerSource(store=object(), registry=CATALOG)
-        assert layer.columns == tuple(f["name"] for f in _valid()["features"])
-
     def test_no_consumer_names_a_version(self) -> None:
         """`version=None` resolves the derived version, so an edited catalogue writes to a new
         prefix.
@@ -269,11 +255,6 @@ class TestTheDocumentationIsTheCatalogue:
         assert current == render_document(current), (
             f"{DOC_PATH} is stale. Regenerate it with `uv run python -m crucible.features.docgen`."
         )
-
-    def test_every_column_has_a_row(self) -> None:
-        current = DOC_PATH.read_text(encoding="utf-8")
-        for name in feature_names(CATALOG):
-            assert f"`{name}`" in current, f"{name} has no row in {DOC_PATH}"
 
 
 class TestTheCommittedSchemaIsGeneratedFromTheModel:

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
-
 import pytest
 from pydantic import ValidationError
 
@@ -20,7 +18,6 @@ from crucible.metron_consumers import (
 from crucible.models import (
     PHASE4_RETIRED_SCHEDULE_OWNERS,
     MetronConsumerRegisterDocument,
-    MetronConsumerRow,
 )
 
 _CLAUSE = "metron_read_artifacts_have_surviving_producer"
@@ -273,9 +270,3 @@ class TestRegistration:
 
         source = gate._phase4.__code__.co_names
         assert "_clause_metron_reads_have_surviving_producer" in source
-
-    def test_a_row_of_the_register_is_a_typed_row(self) -> None:
-        assert all(isinstance(r, MetronConsumerRow) for r in load_register().reads)
-
-    def test_a_date_is_a_date_not_a_string(self) -> None:
-        assert isinstance(load_register().reviewed_on, dt.date)

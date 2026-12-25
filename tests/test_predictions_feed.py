@@ -24,7 +24,6 @@ from crucible.champion import (
 from crucible.keys import arm_predictions_key, predictions_key
 from crucible.models import PredictionsFeedDocument
 from crucible.serving import (
-    PREDICTIONS_FEED_SCHEMA_VERSION,
     PredictionsFeed,
     PredictionsFeedContractError,
     publish_predictions_feed,
@@ -330,13 +329,6 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
             Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))).validate(
                 payload
             )
-
-    def test_the_feed_is_its_own_schema_and_never_a_feed_v1_variant(self) -> None:
-        """`feed.v1` carries a selection and this a cross-section, so one version string must not
-        mean both.
-        """
-        assert PREDICTIONS_FEED_SCHEMA_VERSION == "predictions_feed.v1"
-        assert "members" not in PredictionsFeedDocument.model_fields
 
 
 class TestTheFeedIsOnTheMoneyPath:

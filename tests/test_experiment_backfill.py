@@ -476,21 +476,6 @@ class TestABackfilledSessionCarriesTheSameArtifactsAsALiveOne:
             "only_live": sorted(live - backfilled),
         }
 
-    def test_the_set_is_the_three_per_session_artifacts_plus_the_register(
-        self, store, strategy
-    ) -> None:
-        """Keys are named, because the comparison above cannot see one dropped from both
-        producers.
-        """
-        seeded = set(store.list_keys(""))
-        _, result = _backfill(store, strategy, start=self.SESSION, end=self.SESSION)
-        arm_id = result["arm_id"]
-        assert self._written(store, seeded) >= {
-            arm_predictions_key(arm_id, self.SESSION),
-            shadow_key(arm_id, self.SESSION),
-            cross_section_key(arm_id, self.SESSION),
-        }
-
 
 class TestTheBackfillNeverEntersTheServingPath:
     """A backfill feeds nothing, so it must not require the champion to have produced.

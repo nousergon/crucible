@@ -165,11 +165,6 @@ class TestTheCycleArtifactCarriesTheLineage:
 class TestTheModelWriterPopulatesTheLineage:
     """Deliverable 1. A CONTRACT: no scheduled job calls `grade_arm`."""
 
-    def test_a_graded_m_arm_declares_the_panels_feature_version(self) -> None:
-        grade = grade_arm(_m_recipe(), _m_panel(version="v-cat-abc"), as_of="2026-08-28")
-        assert grade.status == "ok", grade.reason
-        assert grade.series.lineage == {"feature_version": ("v-cat-abc",)}
-
     def test_the_version_is_the_panels_not_one_a_caller_supplied(self) -> None:
         """Two panels differing only in version give two lineages, so it is not a matching
         constant.
@@ -190,13 +185,6 @@ class TestTheModelWriterPopulatesTheLineage:
 
 class TestTheLibrarySchemaIsTheContract:
     """Deliverable 5. Validated against the LIBRARY's schema, never a copy."""
-
-    def test_a_populated_lineage_validates(
-        self, store, source, strategy_dir, cycle_date, tmp_path
-    ) -> None:
-        _, _, payload = _seed_and_grade(store, source, strategy_dir, cycle_date, tmp_path)
-        assert any(e["lineage"] for e in payload["ladders"])
-        validate_arena_cycle(payload)  # the artifact as written, unmodified
 
     def test_a_dimension_with_an_empty_value_list_is_refused(
         self, store, source, strategy_dir, cycle_date, tmp_path

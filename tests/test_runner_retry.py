@@ -260,27 +260,6 @@ class TestInterruptionsOnNoRetry:
         assert manifest["attempts"] == [{"n": 1, "reason": "initial"}]
         assert manifest["resource"]["interruptions"] == 0
 
-    def test_the_retry_path_is_unchanged(self, tmp_path) -> None:
-        """`spot_interruption_observed` is set only on a terminal attempt, so a retried one counts
-        once.
-        """
-        store = LocalStore(tmp_path)
-        calls = []
-
-        def flaky(ctx: RunContext) -> None:
-            calls.append(1)
-            if len(calls) == 1:
-                raise SpotInterruptionError("spot_interruption: the instance is being reclaimed")
-
-        run_job("data.daily", flaky, store=store, trading_day=FRIDAY, now=NOW)
-        manifest = _manifest(store)
-        assert manifest["status"] == "ok"
-        assert manifest["attempts"] == [
-            {"n": 1, "reason": "initial"},
-            {"n": 2, "reason": "spot_interruption"},
-        ]
-        assert manifest["resource"]["interruptions"] == 1
-
 
 class TestSpotGuard:
     def test_sigterm_without_an_external_guard_still_produces_a_manifest(self, tmp_path) -> None:

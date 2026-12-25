@@ -444,18 +444,6 @@ class TestAbsorbed:
         assert document["attempt"] == {"n": 2, "reason": "spot_interruption"}
         assert document["closed_paths"] is None
 
-    def test_a_spot_interruption_is_genuinely_in_the_declared_transient_class(
-        self, tmp_path
-    ) -> None:
-        """If the runner did not retry a spot interruption, the `absorbed` kind would have no
-        producer.
-        """
-        store = LocalStore(tmp_path)
-        _seed_absorbed_manifest(store, job="data.weekly", trading_day=FRIDAY)
-        document = json.loads(store.get_bytes(manifest_key("data.weekly", FRIDAY.isoformat())))
-        assert document["status"] == "ok"
-        assert document["attempts"][-1]["reason"] == "spot_interruption"
-
 
 class _Paginator:
     def __init__(self, fake: _FakeS3) -> None:

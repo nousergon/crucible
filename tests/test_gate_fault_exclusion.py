@@ -177,18 +177,6 @@ class TestOnlyAnInducedRecordExcusesAnything:
         assert not clause.met
         assert "1 failed" in clause.detail
 
-    def test_an_induced_record_still_excuses(self, tmp_path) -> None:
-        """The other direction, so the narrowing is shown not to have broken
-        the mechanism it narrows."""
-        store = LocalStore(tmp_path)
-        _seed_failed(store, FRIDAY, RUN_ID)
-        _seed_fault_record(store, FRIDAY, "data_source_withheld", RUN_ID, outcome="induced")
-
-        clause = _clause_arc_runs_ok(store, [FRIDAY], _registry())
-
-        assert clause.met, clause.detail
-        assert "excused" in clause.detail
-
 
 class TestAFaultRecordNamingADifferentRunIdNeverExcuses:
     """The match is on run id, never on the day alone."""

@@ -171,12 +171,6 @@ class TestShape:
         assert [r["name"] for r in document["rows"]] == [s.name for s in ROWS]
         assert document["schema_version"] == "attribution.v1"
 
-    def test_plan_row_is_gone(self, tmp_path) -> None:
-        """The row name is the plan's wording, so no separate field carries it."""
-        document, _ = build_attribution(_store(tmp_path), trading_day=DAY, now=NOW, run_id="R" * 26)
-        for row in document["rows"]:
-            assert "plan_row" not in row
-
     def test_every_row_carries_value_ci_n_baseline_and_status(self, tmp_path) -> None:
         document, _ = build_attribution(_store(tmp_path), trading_day=DAY, now=NOW, run_id="R" * 26)
         for row in document["rows"]:

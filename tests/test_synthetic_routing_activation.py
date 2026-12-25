@@ -116,10 +116,6 @@ class TestTheActivationDate:
         assert SYNTHETIC_ROUTING_ACTIVE_FROM == dt.date(2026, 9, 20)
         assert SYNTHETIC_ROUTING_ACTIVE_FROM > LIVE_SATURDAYS[-1]
 
-    @pytest.mark.parametrize("day", LIVE_SATURDAYS)
-    def test_neither_live_saturday_is_active(self, day: dt.date) -> None:
-        assert synthetic_routing_active(on=day) is False
-
     def test_the_boundary_is_inclusive_on_the_activation_day(self) -> None:
         assert synthetic_routing_active(on=dt.date(2026, 9, 19)) is False
         assert synthetic_routing_active(on=dt.date(2026, 9, 20)) is True

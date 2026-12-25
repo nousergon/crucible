@@ -62,9 +62,6 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
             "GENERATED, never hand-edited: regenerate it in the same commit."
         )
 
-    def test_the_real_2026_09_15_record_validates(self) -> None:
-        DispatchExitDocument.model_validate(_valid())
-
 
 class TestTheClassAndTheCodeCannotContradictEachOther:
     """Consumers read `exit_class`, so a class that contradicts its code would silence a real

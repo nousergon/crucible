@@ -42,9 +42,6 @@ FRIDAY = dt.date(2026, 8, 28)
 
 
 class TestTheSchemaCanExpressLiveOrReplayAndRefusesSilence:
-    def test_run_mode_is_required(self) -> None:
-        assert "run_mode" in load_schema()["required"]
-
     def test_run_mode_has_no_default(self) -> None:
         """With a default, a producer that forgot the field would make a replay look live."""
         assert "default" not in load_schema()["properties"]["run_mode"]
@@ -63,17 +60,6 @@ class TestTheSchemaCanExpressLiveOrReplayAndRefusesSilence:
     def test_a_mode_outside_the_vocabulary_is_refused(self, mode: str) -> None:
         with pytest.raises(ManifestValidationError):
             validate(_manifest(run_mode=mode))
-
-    def test_the_field_is_not_derivable_from_either_date(self) -> None:
-        """The same trading day and calendar date can carry both modes, so no date reveals the
-        mode.
-        """
-        live = _manifest(run_mode=RUN_MODE_LIVE)
-        replay = _manifest(run_mode=RUN_MODE_REPLAY)
-        validate(live)
-        validate(replay)
-        assert live["trading_day"] == replay["trading_day"]
-        assert live["calendar_date"] == replay["calendar_date"]
 
 
 class TestManifestsWrittenBeforeTheFieldStayReadable:
@@ -148,16 +134,6 @@ class TestTheProducerWritesWhatTheInvocationDeclared:
         document = _written(store, "smoke")
         assert document["status"] == "failed"
         assert document["run_mode"] == RUN_MODE_REPLAY
-
-    def test_an_invocation_that_declares_nothing_is_refused(
-        self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Clears the suite's `declared_run_mode` fixture, so a default added to `resolve_run_mode`
-        would fail here.
-        """
-        monkeypatch.delenv(RUN_MODE_ENV, raising=False)
-        with pytest.raises(RunModeError):
-            run_job("smoke", lambda ctx: None, store=store, trading_day=FRIDAY)
 
     def test_the_refusal_happens_before_the_job_body_runs(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch

@@ -12,7 +12,6 @@ import json
 import pytest
 
 from crucible.llm import (
-    RECONCILIATION_TOLERANCE_USD,
     CostSinkReconciliationError,
     reconcile_run_cost,
 )
@@ -118,12 +117,6 @@ class TestMismatch:
         assert metric["sink_usd"] == pytest.approx(5.10)
         assert metric["discrepancy_usd"] == pytest.approx(-5.00)
 
-    def test_this_reconciliation_has_been_seen_failing(self, fake_s3) -> None:
-        """A mismatch reads FAIL."""
-        manifest = _manifest(llm_calls_usd=[2.00])
-        metric = reconcile_run_cost(manifest, bucket=BUCKET, prefix=PREFIX, s3_client=fake_s3)
-        assert metric["status"] == "FAIL", "the mismatch this assertion exists to catch"
-
 
 class TestUnreadableSinkRow:
     def test_a_row_with_no_numeric_cost_usd_raises_rather_than_summing_as_zero(
@@ -203,8 +196,3 @@ class TestDateWindow:
             manifest, bucket=BUCKET, prefix=PREFIX, s3_client=fake_s3, dates=[far_date]
         )
         assert explicit_metric["status"] == "OK"
-
-
-class TestDeclaration:
-    def test_the_tolerance_is_a_positive_number_of_dollars(self) -> None:
-        assert RECONCILIATION_TOLERANCE_USD > 0

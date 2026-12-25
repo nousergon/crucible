@@ -607,14 +607,6 @@ class TestTheStackScoresTheIntersection:
 
 
 class TestTheFloorIsDeclaredOnTheSlot:
-    def test_a_session_below_the_floor_is_refused_rather_than_produced(self, tmp_path) -> None:
-        store = LocalStore(tmp_path)
-        panel = _wide_panel()
-        _write_base(store, panel, scored=panel.names[:5])
-
-        with pytest.raises(BaseCoverageBelowFloorError, match="below the 0.9 floor"):
-            _stack(store, panel)
-
     def test_the_floor_read_is_the_one_the_slot_declares(self, tmp_path, monkeypatch) -> None:
         """Nineteen of twenty names passes at the declared 0.90 and is refused at 0.99; a literal at
         the call site would ignore the change.

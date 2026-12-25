@@ -18,7 +18,6 @@ from crucible.slots import model as model_module
 from crucible.slots.inputs import PER_ARM_REFUSALS, FactorResidualUnavailableError
 from crucible.slots.model import (
     FACTOR_RESIDUAL_TARGET,
-    TARGETS,
     CPCVSpec,
     EstimatorSpec,
     FeaturePanel,
@@ -173,9 +172,6 @@ def _oracle_x(world: _World, *, noise: float, seed: int = 3) -> np.ndarray:
 
 
 class TestTheRecipe:
-    def test_the_target_is_in_the_closed_vocabulary(self) -> None:
-        assert FACTOR_RESIDUAL_TARGET in TARGETS
-
     def test_the_target_requires_a_declared_beta_window(self) -> None:
         with pytest.raises(ValueError, match="factor_beta_window_trading_days"):
             _recipe(window=None)

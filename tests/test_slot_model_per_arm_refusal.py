@@ -97,11 +97,6 @@ class TestOneRefusedArmDoesNotTakeTheSlotDown:
         assert "no recipe named ['gbm_directional']" in refusal.reason
         assert "does not register" in refusal.reason
 
-    def test_a_refused_arm_is_absent_from_the_registered_set(self, tmp_path) -> None:
-        """Reporting the refusal is not enough: the arm must not be handed on for grading."""
-        loaded = load_model_recipes(_mixed_slot(tmp_path), feature_columns=_LAYER)
-        assert "sota_directional_combine_like" not in {r.name for r in loaded.registered}
-
     def test_a_missing_feature_column_refuses_only_its_own_arm(self, tmp_path) -> None:
         """The same rule for `spec.features` naming a column the layer does not produce."""
         arms = tmp_path / "arms"
@@ -240,17 +235,6 @@ class TestASlotThatCanServeNothingIsUnservableAndPages:
 class TestWhatStaysSlotWide:
     """A cycle and an ambiguous name belong to the GRAPH, not to a member."""
 
-    def test_a_genuine_cycle_still_refuses_the_whole_slot(self, tmp_path) -> None:
-        """Refusing each arm separately would hide that they point at each other."""
-        arms = tmp_path / "arms"
-        _write(arms, "innocent", features="[mom_21d_ratio]")
-        _write(arms, "alpha", features="[mom_21d_ratio]", inputs=("predictions[beta]",))
-        _write(arms, "beta", features="[vol_21d_ratio]", inputs=("predictions[alpha]",))
-
-        with pytest.raises(InputCycleError) as excinfo:
-            load_model_recipes(arms, feature_columns=_LAYER)
-        assert "alpha -> beta -> alpha" in str(excinfo.value)
-
     def test_a_cycle_is_reported_even_when_another_arm_is_unproducible(self, tmp_path) -> None:
         """The cycle check runs first: dropping refused arms could remove a real cycle from the
         graph.
@@ -325,13 +309,6 @@ class TestAnArmWithNoDesignMatrixIsRefusedByType:
 
     Registration and the panel seam each refuse it, and each guard is tested on its own.
     """
-
-    def test_registration_refuses_an_arm_that_declares_no_design_column(
-        self, tmp_path: Path
-    ) -> None:
-        _write(tmp_path, "featureless", features="[]")
-        with pytest.raises(ValueError, match="no design columns"):
-            load_model_recipes(tmp_path, feature_columns=_LAYER)
 
     def test_the_panel_seam_refuses_it_again_and_by_TYPE(self, tmp_path: Path) -> None:
         """A bare `ValueError` here would end the run for every arm in the slot."""

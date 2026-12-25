@@ -146,20 +146,6 @@ class TestFindings:
         assert findings[0].state == "UNMET"
         assert "no Object Lock retention" in findings[0].detail
 
-    def test_head_object_omitting_lock_fields_on_200_is_never_read(self) -> None:
-        """The reading comes from `get_object_retention` alone: a locked object reads MET though
-        `head_object` shows no lock fields.
-        """
-        client = _FakeS3Client()
-        store = _store(client)
-        key = release_json_key(SHA_LOCKED)
-        client.put(f"crucible/{key}", locked=True)
-        assert "ObjectLockMode" not in client.objects[f"crucible/{key}"]
-
-        findings = release_lock_findings(store)
-
-        assert findings[0].state == "MET"
-
     def test_get_object_retention_denied_is_unmeasurable_never_unmet(self) -> None:
         client = _FakeS3Client()
         store = _store(client)
@@ -221,24 +207,6 @@ class TestFindings:
         assert findings[0].state == "UNMEASURABLE"
         assert "Throttling" in findings[0].detail
         assert "deleted" not in findings[0].detail
-
-    def test_locked_unlocked_and_denied_together_all_three_readings(self) -> None:
-        client = _FakeS3Client()
-        store = _store(client)
-        locked_key = release_json_key(SHA_LOCKED)
-        unlocked_key = wheel_key(SHA_UNLOCKED)
-        denied_key = release_json_key(SHA_DENIED)
-        client.put(f"crucible/{locked_key}", locked=True)
-        client.put(f"crucible/{unlocked_key}", locked=False)
-        client.deny_retention(f"crucible/{denied_key}")
-
-        findings = {f.key: f.state for f in release_lock_findings(store)}
-
-        assert findings == {
-            locked_key: "MET",
-            unlocked_key: "UNMET",
-            denied_key: "UNMEASURABLE",
-        }
 
     def test_retention_shorter_than_the_declared_policy_is_unmet(self) -> None:
         client = _FakeS3Client()

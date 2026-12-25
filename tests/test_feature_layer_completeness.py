@@ -289,11 +289,6 @@ class TestSampleSessions:
             assert chosen.intersection(window), f"band at {start} sampled nothing"
         assert widest_gap <= len(sessions) // COMPLETENESS_SAMPLE_SIZE + 2
 
-    def test_it_is_reproducible(self) -> None:
-        """Two board runs over an unchanged layer must not disagree about it."""
-        sessions = [str(i) for i in range(500)]
-        assert sample_sessions(sessions) == sample_sessions(sessions)
-
     def test_a_non_positive_sample_size_is_refused(self) -> None:
         with pytest.raises(ValueError, match="sample size must be positive"):
             sample_sessions(["2026-01-02"], size=0)

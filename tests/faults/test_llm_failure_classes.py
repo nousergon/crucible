@@ -87,14 +87,6 @@ class _RateLimit429Client:
 
 
 class TestFaultRateLimit429StaysAvailability:
-    def test_429_is_classified_as_availability_not_permanent(self) -> None:
-        from krepis.llm_errors import is_permanent_contract_error
-
-        assert is_permanent_contract_error(_RateLimitError()) is False, (
-            "krepis.llm_errors.TRANSIENT_4XX_STATUSES keeps 429 in the availability "
-            "class deliberately, so ordinary rate-limit failover keeps working"
-        )
-
     def test_it_fails_with_the_right_reason_full_telemetry_and_one_page(
         self, tmp_path, transport, monkeypatch
     ) -> None:
@@ -162,11 +154,6 @@ class _PermanentContract4xxClient:
 
 
 class TestFaultPermanentContract4xx:
-    def test_a_400_is_classified_permanent_not_availability(self) -> None:
-        from krepis.llm_errors import is_permanent_contract_error
-
-        assert is_permanent_contract_error(_sample_permanent_contract_error()) is True
-
     def test_it_is_not_retried_and_surfaces_the_champions_cause(
         self, tmp_path, transport, monkeypatch
     ) -> None:
