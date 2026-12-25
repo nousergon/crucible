@@ -139,6 +139,17 @@ class TestReading:
             reading = guard.read(run, store)
             assert (reading.session, reading.postclose) == (dt.date(2026, 11, 10), "clean")
 
+    def test_presence_is_a_listing_never_a_head(self, tmp_path) -> None:
+        """The role's list grant is prefix-conditioned, so a HEAD on an absent
+        key is a 403; the guard must answer "missing" from a listing."""
+        store = _store(tmp_path)
+
+        def refuse(key: str) -> bool:
+            raise PermissionError(f"HEAD {key}: 403")
+
+        store.exists = refuse  # type: ignore[method-assign]
+        assert guard.read(ON_TIME, store).postclose == "unclean"
+
     def test_a_naive_instant_is_refused(self, tmp_path) -> None:
         with pytest.raises(ValueError, match="naive"):
             guard.read(dt.datetime(2026, 9, 9, 2, 45), _store(tmp_path))
