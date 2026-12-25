@@ -1,16 +1,17 @@
-"""`scripts/trader_pin_guard.py`: "was tonight's post-close clean", against a
-fake `states:ListExecutions` (alpha-engine-config-I11545).
+"""`scripts/trader_pin_guard.py`: "was tonight's post-close clean", read from
+the trader's own `trader.reconcile` manifest in a local store
+(alpha-engine-config-I11545, I12024).
 
 Fixed date literals only. Tuesday 2026-09-08 is the session (EDT); Monday
 2026-09-07 is Labor Day, the holiday a `weekday() < 5` check gets wrong.
-Tuesday 2026-11-10 is the EST session, with the v2 reconcile execution as it
-was measured that evening (alpha-engine-config-I12024).
+Tuesday 2026-11-10 is the EST session.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import json
 import pathlib
 import sys
 from zoneinfo import ZoneInfo
@@ -36,23 +37,8 @@ LATE = ON_TIME + dt.timedelta(minutes=304)
 _WORKFLOW = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows" / "trader-pin.yml"
 
 
-def _execution(status: str, start_et: dt.datetime, name: str = "x") -> dict:
-    return {"name": name, "status": status, "startDate": start_et.astimezone(dt.UTC)}
-
-
 def _at(day: dt.date, hour: int, minute: int = 5) -> dt.datetime:
     return dt.datetime(day.year, day.month, day.day, hour, minute, tzinfo=ET)
-
-
-def _pages(*pages: list[dict]):
-    calls: list[int] = []
-
-    def list_pages():
-        calls.append(1)
-        for page in pages:
-            yield {"executions": page}
-
-    return list_pages, calls
 
 
 class TestNominalDay:
@@ -98,167 +84,97 @@ class TestTheCronAgainstTheCalendar:
             assert guard.nominal_day(run) == session, run
             assert trader_pin_window_refusal(run) is None, run
 
-    def test_the_on_time_run_is_after_the_reconcile_and_its_backstop(self) -> None:
-        """v2's reconcile starts ~20:30 ET; its backstop fires at 02:15 UTC."""
+    def test_the_on_time_run_is_after_the_trader_reconcile(self) -> None:
+        """The trader's reconcile runs at 16:45 ET on the box and is filed well
+        before 21:00 ET; the on-time cron is at 21:45 EST / 22:45 EDT."""
         minute, hour, _ = self._cron()
-        assert (hour, minute) > (2, 15)
         for fired in (dt.date(2026, 9, 9), dt.date(2026, 11, 11)):
             on_time = dt.datetime(fired.year, fired.month, fired.day, hour, minute, tzinfo=dt.UTC)
             assert on_time.astimezone(ET).time() >= dt.time(21, 0), on_time
 
 
+def _store(tmp_path: pathlib.Path, day: dt.date | None = None, status: str | None = None):
+    from crucible.keys import manifest_key  # noqa: PLC0415
+    from crucible.store import open_store  # noqa: PLC0415
+
+    store = open_store(str(tmp_path / "store"))
+    if day is not None:
+        body = b"{not json" if status is None else json.dumps({"status": status}).encode()
+        store.put_bytes(manifest_key("trader.reconcile", day.isoformat()), body)
+    return store
+
+
 class TestReading:
-    def test_one_succeeded_execution_that_day_is_clean(self) -> None:
-        pages, _ = _pages([_execution("SUCCEEDED", _at(SESSION, 16))])
-        reading = guard.read(ON_TIME, pages)
+    def test_an_ok_reconcile_that_day_is_clean(self, tmp_path) -> None:
+        reading = guard.read(ON_TIME, _store(tmp_path, SESSION, "ok"))
         assert (reading.session, reading.postclose) == (SESSION, "clean")
 
-    def test_a_late_delivery_reads_the_same_session(self) -> None:
-        pages, _ = _pages([_execution("SUCCEEDED", _at(SESSION, 16))])
-        assert guard.read(LATE, pages).session == SESSION
+    def test_a_late_delivery_reads_the_same_session(self, tmp_path) -> None:
+        assert guard.read(LATE, _store(tmp_path, SESSION, "ok")).postclose == "clean"
 
-    def test_a_failure_followed_by_a_successful_redrive_is_clean(self) -> None:
-        pages, _ = _pages(
-            [
-                _execution("SUCCEEDED", _at(SESSION, 17, 30), "redrive"),
-                _execution("FAILED", _at(SESSION, 16), "first"),
-            ]
-        )
-        assert guard.read(ON_TIME, pages).postclose == "clean"
+    def test_a_failed_reconcile_is_not_clean(self, tmp_path) -> None:
+        reading = guard.read(ON_TIME, _store(tmp_path, SESSION, "failed"))
+        assert reading.postclose == "unclean" and "failed" in reading.detail
 
-    def test_a_still_running_execution_is_not_clean(self) -> None:
-        pages, _ = _pages(
-            [
-                _execution("RUNNING", _at(SESSION, 18)),
-                _execution("SUCCEEDED", _at(SESSION, 16)),
-            ]
-        )
-        reading = guard.read(ON_TIME, pages)
-        assert reading.postclose == "unclean" and "RUNNING" in reading.detail
+    def test_no_reconcile_that_day_is_not_clean(self, tmp_path) -> None:
+        """Yesterday's ok does not certify tonight."""
+        reading = guard.read(ON_TIME, _store(tmp_path, dt.date(2026, 9, 4), "ok"))
+        assert reading.postclose == "unclean" and "no trader.reconcile manifest" in reading.detail
 
-    def test_only_failures_is_not_clean(self) -> None:
-        pages, _ = _pages([_execution("FAILED", _at(SESSION, 16))])
-        reading = guard.read(ON_TIME, pages)
-        assert reading.postclose == "unclean" and "FAILED" in reading.detail
+    def test_an_unreadable_manifest_is_no_reading_at_all(self, tmp_path) -> None:
+        with pytest.raises(guard.UnreadableReconcileError):
+            guard.read(ON_TIME, _store(tmp_path, SESSION, None))
 
-    def test_no_execution_that_day_is_not_clean(self) -> None:
-        """Yesterday's success does not certify tonight."""
-        pages, _ = _pages([_execution("SUCCEEDED", _at(dt.date(2026, 9, 4), 16))])
-        reading = guard.read(ON_TIME, pages)
-        assert reading.postclose == "unclean" and "no post-close execution" in reading.detail
-
-    def test_the_next_days_execution_does_not_certify_this_session(self) -> None:
-        """A late delivery must not read the following morning's run as tonight's."""
-        pages, _ = _pages([_execution("SUCCEEDED", _at(dt.date(2026, 9, 9), 0, 1))])
-        assert guard.read(LATE, pages).postclose == "unclean"
-
-    def test_reading_stops_at_the_first_page_that_reaches_before_the_session(self) -> None:
-        pages_seen: list[int] = []
-
-        def list_pages():
-            for n, page in enumerate(
-                [
-                    [_execution("SUCCEEDED", _at(SESSION, 16))],
-                    [_execution("SUCCEEDED", _at(dt.date(2026, 9, 4), 16))],
-                    [_execution("RUNNING", _at(SESSION, 18))],  # never reached
-                ]
-            ):
-                pages_seen.append(n)
-                yield {"executions": page}
-
-        assert guard.read(ON_TIME, list_pages).postclose == "clean"
-        assert pages_seen == [0, 1]
-
-    def test_a_holiday_is_a_skip_and_never_lists_anything(self) -> None:
-        pages, calls = _pages([_execution("SUCCEEDED", _at(dt.date(2026, 9, 7), 16))])
+    def test_a_holiday_is_a_skip(self, tmp_path) -> None:
         labor_day = dt.datetime(2026, 9, 8, 2, 45, tzinfo=dt.UTC)
-        reading = guard.read(labor_day, pages)
+        reading = guard.read(labor_day, _store(tmp_path, dt.date(2026, 9, 7), "ok"))
         assert (reading.session, reading.postclose) == (None, "skip")
-        assert calls == []
 
-    def test_the_measured_est_evening_reads_clean(self) -> None:
-        """2026-11-10: `eod-reconcile-2026-11-10-*` started 01:37Z on the 11th
-        (20:37 EST) and SUCCEEDED; the cron's 02:45Z run reads it clean."""
-        reconcile = {
-            "name": "eod-reconcile-2026-11-10",
-            "status": "SUCCEEDED",
-            "startDate": dt.datetime(2026, 11, 11, 1, 37, 49, tzinfo=dt.UTC),
-        }
-        pages, _ = _pages([reconcile])
+    def test_the_est_evening_reads_its_session(self, tmp_path) -> None:
+        store = _store(tmp_path, dt.date(2026, 11, 10), "ok")
         for run in (
             dt.datetime(2026, 11, 11, 2, 45, tzinfo=dt.UTC),
             dt.datetime(2026, 11, 11, 7, 49, tzinfo=dt.UTC),
         ):
-            reading = guard.read(run, pages)
+            reading = guard.read(run, store)
             assert (reading.session, reading.postclose) == (dt.date(2026, 11, 10), "clean")
 
-    def test_a_naive_instant_is_refused(self) -> None:
-        pages, _ = _pages([])
+    def test_a_naive_instant_is_refused(self, tmp_path) -> None:
         with pytest.raises(ValueError, match="naive"):
-            guard.read(dt.datetime(2026, 9, 9, 2, 45), pages)
-
-
-class _FakeStates:
-    """A stepfunctions client whose only API is `ListExecutions`."""
-
-    def __init__(self, executions: list[dict]):
-        self.executions = executions
-        self.calls: list[dict] = []
-
-    def get_paginator(self, name: str):
-        assert name == "list_executions", (
-            f"the guard called {name}; it may call ListExecutions only"
-        )
-        fake = self
-
-        class _Paginator:
-            def paginate(self, **kwargs):
-                fake.calls.append(kwargs)
-                yield {"executions": fake.executions}
-
-        return _Paginator()
+            guard.read(dt.datetime(2026, 9, 9, 2, 45), _store(tmp_path))
 
 
 class TestMain:
-    ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:postclose"
-
     def test_it_writes_the_reading_to_the_step_outputs(self, tmp_path, monkeypatch) -> None:
         output = tmp_path / "out"
         monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-        monkeypatch.setenv(guard.STATE_MACHINE_ARN_VAR, self.ARN)
-        client = _FakeStates([_execution("SUCCEEDED", _at(SESSION, 16))])
-        assert guard.main([], now=ON_TIME, client=client) == 0
+        assert guard.main([], now=ON_TIME, store=_store(tmp_path, SESSION, "ok")) == 0
         assert output.read_text() == "session=2026-09-08\npostclose=clean\n"
-        assert client.calls[0]["stateMachineArn"] == self.ARN
 
     def test_unclean_is_a_reading_and_exits_zero(self, tmp_path, monkeypatch) -> None:
         output = tmp_path / "out"
         monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-        monkeypatch.setenv(guard.STATE_MACHINE_ARN_VAR, self.ARN)
-        assert guard.main([], now=ON_TIME, client=_FakeStates([])) == 0
+        assert guard.main([], now=ON_TIME, store=_store(tmp_path)) == 0
         assert "postclose=unclean" in output.read_text()
 
     def test_a_holiday_writes_skip(self, tmp_path, monkeypatch) -> None:
         output = tmp_path / "out"
         monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-        monkeypatch.setenv(guard.STATE_MACHINE_ARN_VAR, self.ARN)
         labor_day = dt.datetime(2026, 9, 8, 2, 45, tzinfo=dt.UTC)
-        assert guard.main([], now=labor_day, client=_FakeStates([])) == 0
+        assert guard.main([], now=labor_day, store=_store(tmp_path)) == 0
         assert output.read_text() == "session=\npostclose=skip\n"
 
-    def test_an_unset_state_machine_fails_rather_than_reading_unclean(self, monkeypatch) -> None:
-        monkeypatch.delenv(guard.STATE_MACHINE_ARN_VAR, raising=False)
-        assert guard.main([], now=ON_TIME, client=_FakeStates([])) == 1
+    def test_the_live_path_opens_the_store_named_by_the_variable(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        _store(tmp_path, SESSION, "ok")
+        monkeypatch.setenv(guard.STORE_URI_VAR, str(tmp_path / "store"))
+        monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+        assert guard.main([], now=ON_TIME) == 0
 
-    def test_a_refused_call_propagates(self, monkeypatch) -> None:
-        monkeypatch.setenv(guard.STATE_MACHINE_ARN_VAR, self.ARN)
+    def test_an_unset_store_fails_rather_than_reading_unclean(self, monkeypatch) -> None:
+        monkeypatch.delenv(guard.STORE_URI_VAR, raising=False)
+        assert guard.main([], now=ON_TIME) == 1
 
-        class _Denied(_FakeStates):
-            def get_paginator(self, name):
-                raise PermissionError("AccessDeniedException: states:ListExecutions")
-
-        with pytest.raises(PermissionError):
-            guard.main([], now=ON_TIME, client=_Denied([]))
-
-    def test_it_takes_no_arguments(self) -> None:
-        assert guard.main(["--force"], now=ON_TIME, client=_FakeStates([])) == 2
+    def test_it_takes_no_arguments(self, tmp_path) -> None:
+        assert guard.main(["--force"], now=ON_TIME, store=_store(tmp_path)) == 2

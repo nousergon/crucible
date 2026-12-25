@@ -1,4 +1,4 @@
-"""Read whether this session's post-close pipeline finished cleanly, for
+"""Read whether this session's post-close finished cleanly, for
 `.github/workflows/trader-pin.yml` (alpha-engine-config-I11545).
 
     uv run python scripts/trader_pin_guard.py
@@ -14,45 +14,45 @@ fires at 02:45 UTC Tuesday-Saturday (22:45 EDT / 21:45 EST the previous New
 York evening) and GitHub delivers it up to ~5 hours late (`components.yaml`,
 `gate.close`), so every run lands after midnight UTC and often after midnight
 New York time, and still belongs to the previous evening: the NOMINAL day is
-the New York date of the run, less one day before noon. When that nominal day was not a session (an
-NYSE holiday), this prints `skip` and the workflow does nothing, green — the
-job's absence deadline is trading-calendar relative, so a holiday owes no
-manifest.
+the New York date of the run, less one day before noon. When that nominal day
+was not a session (an NYSE holiday), this prints `skip` and the workflow does
+nothing, green — the job's absence deadline is trading-calendar relative, so a
+holiday owes no manifest.
 
-**The post-close** is v2's `ne-postclose-reconcile-pipeline` (the workflow
-names it; alpha-engine-config-I12024). Its executions start ~20:30 New York
-time, so they carry the session's own New York date.
+**The post-close** is the trader's own day-end reconcile, `trader.reconcile`,
+which the trading box runs at 16:45 New York time on the PINNED release
+(crucible-trader `scripts/trader_reconcile.sh`) and files as
+`runs/trader.reconcile/{session}/run.json`. Until 2026-12 the guard read the
+`ne-postclose-reconcile-pipeline` state machine instead; that pipeline still
+carried v1's end-of-day steps, which fail on most days because v2 trades the
+same account, so it SUCCEEDED on 2 of the 14 sessions to 2026-12-23 and no
+queued pin could apply (alpha-engine-config-I12024, T10).
 
-**Clean** means: at least one execution of the post-close state machine that
-STARTED on the session's New York date SUCCEEDED, and none that started that
-day is still RUNNING. A failed attempt followed by a successful redrive is
-clean; a pipeline still running, or one that never started, is not.
+**Clean** means: that manifest exists and its status is `ok`. A failed
+reconcile, or none filed, is `unclean`.
 
-Reads `POSTCLOSE_STATE_MACHINE_ARN` from the environment (the workflow builds
-it; this public tree carries no account number). Calls exactly one AWS API,
-`states:ListExecutions`, on exactly that state machine. Writes `session=` and
-`postclose=` (`clean` / `unclean` / `skip`) to `$GITHUB_OUTPUT` when set.
+Reads the store named by `STORE_URI` (the workflow's own variable). Reads
+exactly one key. Writes `session=` and `postclose=` (`clean` / `unclean` /
+`skip`) to `$GITHUB_OUTPUT` when set.
 
 Exit 0 for every READING, including `unclean`. A non-zero exit means the
-reading could not be taken at all (unset variable, AWS refused), and the
-workflow fails naming it — "could not ask" never reads as "not clean".
+reading could not be taken at all (unset variable, unreadable manifest, store
+refused), and the workflow fails naming it — "could not ask" never reads as
+"not clean".
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import json
 import os
 import sys
-from collections.abc import Mapping
 from dataclasses import dataclass
-from importlib.resources import files
-from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from jsonschema import Draft202012Validator
-
 from crucible.calendar import is_trading_day, resolve_trading_day
+from crucible.documents import read_store_document
+from crucible.keys import manifest_key
+from crucible.store import Store
 
 ET = ZoneInfo("America/New_York")
 
@@ -63,7 +63,14 @@ ET = ZoneInfo("America/New_York")
 #: splits that band from nothing.
 NOMINAL_DAY_ROLLOVER_ET = dt.time(12, 0)
 
-STATE_MACHINE_ARN_VAR = "POSTCLOSE_STATE_MACHINE_ARN"
+STORE_URI_VAR = "STORE_URI"
+
+#: The trader's day-end reconcile, as crucible-trader files it.
+RECONCILE_JOB = "trader.reconcile"
+
+
+class UnreadableReconcileError(RuntimeError):
+    """The reconcile manifest exists but could not be read as a document."""
 
 
 @dataclass(frozen=True)
@@ -81,64 +88,8 @@ def nominal_day(now: dt.datetime) -> dt.date:
     return local.date()
 
 
-def _started_et_date(execution: dict[str, Any]) -> dt.date:
-    started = execution["startDate"]
-    if started.tzinfo is None:
-        raise ValueError(f"execution {execution.get('name')!r} carries a naive startDate")
-    return started.astimezone(ET).date()
-
-
-def session_executions(pages: Any, session: dt.date) -> list[dict[str, Any]]:
-    """The executions that started on ``session``'s New York date.
-
-    ``pages`` is `ListExecutions` output, newest first (the API's order), so
-    reading stops at the first page reaching back before the session.
-    """
-    found: list[dict[str, Any]] = []
-    for page in pages:
-        older = False
-        for execution in page.get("executions", []):
-            day = _started_et_date(execution)
-            if day == session:
-                found.append(execution)
-            elif day < session:
-                older = True
-        if older:
-            break
-    return found
-
-
-def dispatch_execution(event: Mapping[str, object], state_machine_arn: str) -> str:
-    """Validate the versioned dispatch hint; never accept it as success evidence."""
-    raw = event.get("client_payload", {})
-    schema = json.loads(
-        files("crucible").joinpath("schemas/postclose_dispatch.v1.json").read_text(encoding="utf-8")
-    )
-    if not isinstance(raw, dict):
-        raise ValueError("invalid postclose-reconciled dispatch contract")
-    payload = cast("dict[str, object]", raw)
-    valid = Draft202012Validator(schema).is_valid(  # pyright: ignore[reportUnknownMemberType] - jsonschema's validator methods are untyped
-        cast("dict[str, str]", raw)
-    )
-    if not valid:
-        raise ValueError("invalid postclose-reconciled dispatch contract")
-    prefix = state_machine_arn.replace(":stateMachine:", ":execution:") + ":"
-    execution = payload.get("execution_arn")
-    if (
-        event.get("action") != "postclose-reconciled"
-        or payload.get("schema_version") != 1
-        or payload.get("state_machine_arn") != state_machine_arn
-        or payload.get("status") != "SUCCEEDED"
-        or not isinstance(execution, str)
-        or not execution.startswith(prefix)
-        or not execution[len(prefix) :]
-    ):
-        raise ValueError("invalid postclose-reconciled dispatch contract")
-    return execution
-
-
-def read(now: dt.datetime, list_pages: Any, *, execution_arn: str | None = None) -> Reading:
-    """The guard's reading at ``now``. ``list_pages`` yields `ListExecutions` pages."""
+def read(now: dt.datetime, store: Store) -> Reading:
+    """The guard's reading at ``now`` from ``store``."""
     if now.tzinfo is None:
         raise ValueError(f"{now!r} is naive; the guard reads New York wall time")
     nominal = nominal_day(now)
@@ -150,55 +101,42 @@ def read(now: dt.datetime, list_pages: Any, *, execution_arn: str | None = None)
             f"{nominal.isoformat()} was not an NYSE session (last closed session "
             f"{session.isoformat()}): nothing is due tonight",
         )
-    executions = session_executions(list_pages(), session)
-    statuses = sorted({str(e.get("status")) for e in executions})
-    succeeded = [
-        e
-        for e in executions
-        if e.get("status") == "SUCCEEDED"
-        and (execution_arn is None or e.get("executionArn") == execution_arn)
-    ]
-    running = [e for e in executions if e.get("status") == "RUNNING"]
-    if succeeded and not running:
+    key = manifest_key(RECONCILE_JOB, session.isoformat())
+    found = read_store_document(store, key)
+    if found.problem is not None:
+        raise UnreadableReconcileError(f"{key} could not be read: {found.problem}")
+    if found.document is None:
         return Reading(
             session,
-            "clean",
-            f"post-close for {session.isoformat()} SUCCEEDED "
-            f"({len(executions)} execution(s) that day: {', '.join(statuses)})",
+            "unclean",
+            f"no clean post-close for {session.isoformat()}: no {RECONCILE_JOB} manifest filed",
         )
-    if not executions:
-        why = "no post-close execution started that day"
-    elif running:
-        why = f"{len(running)} post-close execution(s) still RUNNING"
-    else:
-        why = f"no post-close execution SUCCEEDED (statuses: {', '.join(statuses)})"
-    return Reading(session, "unclean", f"no clean post-close for {session.isoformat()}: {why}")
+    status = str(found.document.get("status") or "")
+    if status == "ok":
+        return Reading(session, "clean", f"{RECONCILE_JOB} for {session.isoformat()} is ok")
+    shown = status or "(none)"
+    return Reading(
+        session,
+        "unclean",
+        f"no clean post-close for {session.isoformat()}: {RECONCILE_JOB} status {shown}",
+    )
 
 
 def main(
-    argv: list[str] | None = None, *, now: dt.datetime | None = None, client: Any = None
+    argv: list[str] | None = None, *, now: dt.datetime | None = None, store: Store | None = None
 ) -> int:
     if argv:
         print(f"usage: {sys.argv[0]} (takes no arguments; got {argv})", file=sys.stderr)
         return 2
-    arn = os.environ.get(STATE_MACHINE_ARN_VAR, "").strip()
-    if not arn:
-        print(f"::error::{STATE_MACHINE_ARN_VAR} is unset; the guard cannot name the post-close")
-        return 1
-    execution_arn = None
-    if os.environ.get("GITHUB_EVENT_NAME") == "repository_dispatch":
-        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as handle:
-            execution_arn = dispatch_execution(json.load(handle), arn)
-    if client is None:
-        import boto3  # noqa: PLC0415 - only the live path needs the SDK
+    if store is None:
+        uri = os.environ.get(STORE_URI_VAR, "").strip()
+        if not uri:
+            print(f"::error::{STORE_URI_VAR} is unset; the guard cannot read the reconcile")
+            return 1
+        from crucible.store import open_store  # noqa: PLC0415 - only the live path opens a store
 
-        client = boto3.client("stepfunctions")
-    paginator = client.get_paginator("list_executions")
-    reading = read(
-        now or dt.datetime.now(dt.UTC),
-        lambda: paginator.paginate(stateMachineArn=arn, PaginationConfig={"PageSize": 100}),
-        execution_arn=execution_arn,
-    )
+        store = open_store(uri)
+    reading = read(now or dt.datetime.now(dt.UTC), store)
     print(f"trader-pin guard: {reading.postclose}: {reading.detail}")
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
