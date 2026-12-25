@@ -32,46 +32,33 @@ def _runs(job: dict) -> list[str]:
 
 def test_the_triggers_are_a_weekday_evening_cron_and_a_sha_only_dispatch() -> None:
     triggers = _triggers(_workflow())
-    assert set(triggers) in (
-        {"schedule", "workflow_dispatch"},
-        {"schedule", "workflow_dispatch", "repository_dispatch"},
-    )
-    if "repository_dispatch" in triggers:
-        assert triggers["repository_dispatch"] == {"types": ["postclose-reconciled"]}
-    # 02:45 UTC Tuesday-Saturday = Monday-Friday New York evenings, after v2's
-    # post-close reconcile and its 02:15 UTC backstop (alpha-engine-config-I12024).
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    # 02:45 UTC Tuesday-Saturday = Monday-Friday New York evenings, hours after
+    # the trader's 16:45 ET day-end reconcile (alpha-engine-config-I12024).
     assert triggers["schedule"] == [{"cron": "45 2 * * 2-6"}]
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"sha"}, "the dispatch takes the sha and nothing free-form"
     assert inputs["sha"]["required"] is True
 
 
-def test_the_guard_reads_v2s_post_close_reconcile() -> None:
-    """alpha-engine-config-I12024: the name came from a repository variable
-    that still named v1's retired post-close, so every evening read unclean.
-    It is a literal now, so the tree shows which pipeline the guard reads."""
+def test_the_guard_reads_the_trader_reconcile_not_a_state_machine() -> None:
+    """alpha-engine-config-I12024 (T10): the post-close pipeline still ran v1's
+    end-of-day steps and failed on most days, so no queued pin could apply.
+    The guard reads the trader's own reconcile manifest from the store."""
     workflow = _workflow()
-    assert workflow["env"]["POSTCLOSE_STATE_MACHINE"] == "ne-postclose-reconcile-pipeline"
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "POSTCLOSE_STATE_MACHINE" not in text
+    assert "repository_dispatch" not in _triggers(workflow)
     steps = workflow["jobs"]["apply"]["steps"]
     guard = next(s for s in steps if s.get("id") == "guard")
-    assert guard["env"]["POSTCLOSE_STATE_MACHINE_ARN"] == (
-        "arn:aws:states:${{ env.AWS_REGION }}:${{ vars.AWS_ACCOUNT_ID }}"
-        ":stateMachine:${{ env.POSTCLOSE_STATE_MACHINE }}"
-    )
-    assert "CRUCIBLE_POSTCLOSE_STATE_MACHINE }}" not in WORKFLOW.read_text(encoding="utf-8")
+    assert "env" not in guard, "the guard reads STORE_URI from the workflow env"
+    assert workflow["env"]["STORE_URI"] == "${{ vars.CRUCIBLE_STORE_URI }}"
 
 
 def test_each_event_reaches_exactly_one_job() -> None:
     jobs = _workflow()["jobs"]
     assert jobs["request"]["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
-    expected = "${{ github.event_name == 'schedule' }}"
-    if "repository_dispatch" in _triggers(_workflow()):
-        expected = (
-            "${{ github.event_name == 'schedule' || "
-            "(github.event_name == 'repository_dispatch' && "
-            "github.event.action == 'postclose-reconciled') }}"
-        )
-    assert jobs["apply"]["if"] == expected
+    assert jobs["apply"]["if"] == "${{ github.event_name == 'schedule' }}"
 
 
 def test_both_jobs_refuse_a_non_main_ref_first() -> None:
@@ -130,20 +117,14 @@ def test_the_apply_guards_then_rehearses_then_applies() -> None:
     )
     assert rehearse["run"] == base + " --dry-run"
     assert apply["run"] == base
-    if "repository_dispatch" in _triggers(_workflow()):
-        receipt = steps[guard + 3]
-        assert receipt["if"] == "${{ github.event_name == 'repository_dispatch' }}"
-        assert receipt["run"] == "uv run python scripts/trader_pin_receipt.py"
-        assert len(steps) == guard + 4
-    else:
-        assert len(steps) == guard + 3
+    assert len(steps) == guard + 3
 
 
 def test_it_installs_frozen_and_never_cancels_a_run_in_flight() -> None:
     workflow = _workflow()
-    group = "trader-pin"
-    if "repository_dispatch" in _triggers(workflow):
-        group = "trader-pin-${{ github.event_name == 'workflow_dispatch' && 'request' || 'apply' }}"
+    # A request and an apply serialize separately, so a dispatch never waits
+    # behind (or replaces) the evening apply.
+    group = "trader-pin-${{ github.event_name == 'workflow_dispatch' && 'request' || 'apply' }}"
     assert workflow["concurrency"] == {"group": group, "cancel-in-progress": False}
     for name in ("request", "apply"):
         assert "uv sync --frozen" in _runs(workflow["jobs"][name])
