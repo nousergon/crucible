@@ -1,9 +1,7 @@
 """Build the console page's data, then render it.
 
-Split in two on purpose: :func:`build_page` produces a plain dict that a test
-can assert against and an agent can read, and :func:`render_html` turns that
-into the page. A renderer that computed its own numbers would put the console
-and its JSON out of step, and the JSON is what the next reader parses.
+:func:`build_page` produces a plain dict that a test can assert on and an agent can read,
+and :func:`render_html` turns that into the page and computes no numbers of its own.
 """
 
 from __future__ import annotations
@@ -57,15 +55,9 @@ __all__ = [
     "write_page",
 ]
 
-#: The phase whose track-C work introduced the closed status vocabulary these
-#: two guards defend. Derived rather than hardcoded so a phase renumbering
-#: cannot leave the message pointing at a finished issue
-#: (alpha-engine-config-I9839).
+#: The phase whose work introduced the closed status vocabulary guarded below. Derived so
+#: that the message cannot go stale (`alpha-engine-config-I9839`).
 _C14_PHASE = next(p for p in PHASES if p.id == "phase1")
-
-# `CONSOLE_KEY` / `CONSOLE_JSON_KEY` live in `crucible.keys` like every other
-# store key shape (alpha-engine-config-I9899, round 2) and are imported above;
-# `CONSOLE_KEY` stays in this module's `__all__` for its existing readers.
 
 
 class _ManifestMetric(TypedDict, total=False):
@@ -82,9 +74,8 @@ class _RunManifest(TypedDict, total=False):
 
 
 def _run_manifest(document: Mapping[str, object]) -> _RunManifest:
-    # JSON boundary: `crucible.documents.read_manifests_under` guarantees an
-    # object and nothing more. The fields above are read unchecked here exactly
-    # as before; a malformed one still fails where it is used.
+    # JSON boundary: the reader guarantees an object and nothing more. The fields are unchecked,
+    # and a malformed one fails where it is used.
     return cast("_RunManifest", document)
 
 
@@ -136,54 +127,29 @@ class _PhaseLadder(TypedDict, total=False):
 class ConsolePage:
     """Everything the page shows, as data.
 
-    ``unreported`` is a top-level field rather than something a reader counts
-    off the rows: §8.4 makes it the transparency-gap count with an objective
-    of zero, and a number nobody publishes is a number nobody is held to. It
-    is the sum of components classified `UNREPORTED` *and* every individual
-    metric, on any row, whose own status is `UNREPORTED` — a component can
-    classify `HEALTHY` or `DEGRADED` overall and still owe this count a
-    metric that went blind underneath it (alpha-engine-config-I9757, C5).
+    ``unreported`` is §8.4's transparency-gap count, whose objective is zero: components
+    classified `UNREPORTED` *and* every single metric, on any row, whose own status is
+    `UNREPORTED`.
     """
 
     trading_day: str
     generated_utc: str
     rows: list[ComponentRow] = field(default_factory=list)
-    #: Every artifact this page tried to read and could not, as
-    #: `{"key": ..., "fault": ...}`. A first-class published field rather than
-    #: a log line: `alpha-engine-config-I9900` is the case where ONE
-    #: unreadable artifact raised out of the builder and published no page at
-    #: all, and the remedy is not a quieter failure but a page that renders
-    #: every other row and says, on its own surface, exactly which key it
-    #: could not read and why.
+    #: Every artifact this page tried to read and could not, as `{"key": ..., "fault": ...}`. One
+    #: unreadable artifact must never stop the page (`alpha-engine-config-I9900`).
     unreadable: list[dict[str, str]] = field(default_factory=list)
-    #: The plan §6 phase ladder — one row per phase — as READ from
-    #: `gates/ladder.json`, never as computed here. The console is a consumer
-    #: of that key and not a producer of it (`alpha-engine-config-I10575`):
-    #: it re-evaluated every gate under the console runtime's own
-    #: environment, which deliberately carries neither `CRUCIBLE_MUTED_TOPIC`
-    #: nor `CRUCIBLE_CLOUDTRAIL_ARCHIVE` nor `ce:GetCostAndUsage`, and on
-    #: 2026-09-12 republished a phase0 UNMEASURABLE 0/5 ladder over
-    #: `gate.close`'s phase2 7/10 reading while reporting `status: ok`.
-    #: Empty when the ladder could not be read, could not be validated, or is
-    #: older than this page's trading day — ``phase_ladder_fault`` then says
-    #: which, and the panel renders UNREPORTED rather than a recomputed
-    #: ladder.
+    #: The plan §6 phase ladder as READ from `gates/ladder.json`, never computed here: this
+    #: process lacks the environment the gates are measured in (`alpha-engine-config-I10575`).
+    #: Empty when it is unreadable, invalid or older than this page's trading day.
     phase_ladder: dict[str, object] = field(default_factory=dict)
-    #: Why ``phase_ladder`` is empty, as a sentence naming `gates/ladder.json`
-    #: and the cause; None when the ladder read. A published field rather than
-    #: a log line: the panel's red has to name what to fix, and the JSON an
-    #: agent reads has to carry the same cause the HTML shows.
+    #: Why ``phase_ladder`` is empty, naming the key and the cause; None when the ladder read.
     phase_ladder_fault: str | None = None
     attribution: list[dict[str, object]] = field(default_factory=list)
-    #: The champion pointer document per slot, or None when no pointer has
-    #: been written OR the pointer could not be read. Which of those two it is
-    #: lives in ``champion_faults``: a reader-state field carried INSIDE the
-    #: pointer document (`{"unreadable": ...}`) overloaded the trader's
-    #: contract namespace with a fact about our read of it
-    #: (`alpha-engine-config-I9931` item 3).
+    #: The champion pointer document per slot, or None when none was written OR it could not be
+    #: read. ``champion_faults`` says which.
     champions: dict[str, dict[str, object] | None] = field(default_factory=dict)
-    #: `{slot: fault}` for every champion pointer that is present and could
-    #: not be read. Empty when every pointer read or is honestly absent.
+    #: `{slot: fault}` for every pointer that is present and could not be read. Not a field inside
+    #: the pointer, whose shape is the trader's contract (`alpha-engine-config-I9931`).
     champion_faults: dict[str, str] = field(default_factory=dict)
     deploys: list[dict[str, object]] = field(default_factory=list)
     week_cost_usd: float = 0.0
@@ -194,24 +160,15 @@ class ConsolePage:
         return json.dumps(self.__dict__, indent=2, sort_keys=True).encode("utf-8")
 
 
-#: The ONE guarded reader this module parses stored JSON with — imported, not
-#: redefined. Every JSON read below goes through it: the representative
-#: manifest, the week-cost roll-up, the attribution artifact and each champion
-#: pointer. `alpha-engine-config-I9900` is what an unguarded read costs — a
-#: `json.loads` on a `message.txt` sitting beside a run manifest raised
-#: `JSONDecodeError` out of `_read_representative_manifest`, out of
-#: `classify_registry`, out of `crucible board`, and published no board and no
-#: ladder for seven hours.
+#: The ONE guarded reader every JSON read below goes through. An unguarded one once kept the
+#: board and the ladder from being published for seven hours (`alpha-engine-config-I9900`).
 _read = read_store_document
 
 
 def _fault(read: DocumentRead, key: str) -> str | None:
     """``read``'s fault as a sentence naming ``key``, or None when it read.
 
-    An ABSENT artifact is not a fault: absence is an answer this page renders
-    (`no pointer written`, `no attribution artifact`). Present-and-unreadable
-    is, and it names the key, because a detail that says only "unreadable" is
-    a detail nobody can act on.
+    An ABSENT artifact is not a fault; the page renders absence as an answer.
     """
     if read.problem is None:
         return None
@@ -222,80 +179,41 @@ def _fault(read: DocumentRead, key: str) -> str | None:
 class ManifestRead:
     """The representative manifest for one component, or why there is none.
 
-    ``manifest`` and ``problem`` are never both set, and both being None means
-    the component filed nothing for this trading day — the ordinary absence
-    the classifier's four absence branches already answer. ``problem`` set is
-    the third outcome `classify` grew an argument for: something WAS filed and
-    we could not read it.
+    ``manifest`` and ``problem`` are never both set. Both None means the component filed
+    nothing for this trading day.
     """
 
     manifest: _RunManifest | None
     problem: str | None
-    #: `{key: fault}` for every key under the prefix that could not be read.
-    #: Keyed by STORE KEY rather than by component so the page's unreadable
-    #: section can deduplicate against the week-cost roll-up, which lists
-    #: `RUNS_ROOT` and reaches the same objects by a different route.
+    #: `{key: fault}` for every key under the prefix that could not be read. Keyed by STORE KEY so
+    #: that the page can deduplicate against the week-cost roll-up, which reaches the same objects.
     faults: dict[str, str] = field(default_factory=dict)
 
 
 def _read_representative_manifest(store: Store, job: str, trading_day: str) -> ManifestRead:
-    """One manifest to classify ``job`` for ``trading_day`` by, from however
-    many its writers produced.
+    """One manifest to classify ``job`` for ``trading_day`` by, from however many its writers
+    produced.
 
-    **Scope, since `alpha-engine-config-I9818`:** this collapse is used for
-    every job EXCEPT the two named in :data:`crucible.weekly.ARC_SLOT_JOBS`
-    (`experiment.run`, `experiment.grade`), which :func:`build_page` renders
-    one row per writer for instead — see :func:`_read_manifests_by_slot`.
-    `alerts.sweep` still collapses through this function: it discriminates by
-    `calendar_date`, not by a registry-derived slot set the way the slot jobs
-    do (its Friday/Saturday/Sunday writers share one trading day by calendar
-    construction, not by a dispatchable-slot count that grows), and I9818's
-    own measured facts scope the per-writer redesign to the slot-expanded
-    stages only. A per-writer console row for `alerts.sweep` is a follow-up
-    this function's continued use here deliberately leaves open, not an
-    oversight.
+    Used for every job except :data:`crucible.weekly.ARC_SLOT_JOBS`, which get one row per
+    writer (:func:`_read_manifests_by_slot`).
 
-    A job that carries a discriminator (`experiment.run`/`experiment.grade`
-    by slot, `alerts.sweep` by `calendar_date`) can have written several
-    manifests here since I9781 fixed the collision that used to leave
-    exactly one, last-writer-wins. This row still renders one classification,
-    so a `failed` manifest wins over an `ok` one — a component is DEGRADED
-    the moment any one of its writers failed, never masked by a healthier
-    sibling — and otherwise the lexicographically-last manifest is used, on
-    the same principle `Store.list_keys` orders by: deterministic, not a
-    claim about recency.
+    A `failed` manifest wins over an `ok` one, because a component is DEGRADED the moment one
+    writer failed. Otherwise the last key in order is used, which is deterministic and says
+    nothing about recency.
 
-    **A manifest prefix is a namespace, not a manifest list.** The listing is
-    narrowed by :func:`crucible.keys.is_manifest_key` before anything is read,
-    because a job may legitimately file its own evidence beside its manifest
-    and `report.morning` does exactly that — `runs/report.morning/{day}/
-    {calendar_date}/message.txt`, the delivered text, under the job's own
-    prefix so the delivery needs no second IAM grant. Parsing that as a
-    manifest is `alpha-engine-config-I9900`, and it is why the board published
-    nothing between 14:26Z and this fix.
-
-    An unreadable manifest is reported, never skipped and never raised: it
-    becomes this row's `problem`, which `classify` renders UNREPORTED with the
-    key and the fault in the detail. A key that was listed and had vanished by
-    the time it was read is a fault too, not an absence — the `runs/` loop in
-    :func:`build_page` already recorded that race and this function silently
-    dropped it (`alpha-engine-config-I9931` item 2); both now read through
-    :func:`crucible.documents.read_manifests_under`, so there is one answer.
+    A job may file other evidence beside its manifest, so the listing is narrowed by
+    :func:`crucible.keys.is_manifest_key` first (`alpha-engine-config-I9900`). An unreadable
+    manifest becomes this row's `problem`, and so does a key that vanished after it was listed.
     """
     listed = read_manifests_under(store, manifest_prefix(job, trading_day))
     if listed.listing_problem is not None:
-        # "Could not ask", rendered as itself. The console has a fault channel
-        # already; folding an unlistable prefix into `no manifests` would put a
-        # blank row where an access failure belongs, and *no data* is never
-        # rendered green (principle 7, alpha-engine-config-I9960).
+        # "Could not ask" is not "no manifests" (`alpha-engine-config-I9960`).
         return ManifestRead(None, listed.listing_problem, {})
     candidates = [_run_manifest(document) for _key, document in listed.documents]
     faults = dict(listed.faults)
     if faults:
-        # Reported even when a readable sibling exists. A component with one
-        # corrupt writer and one healthy one is not healthy — the same rule
-        # the `failed`-wins branch below states, applied to the manifest we
-        # could not read at all rather than to the one that said it failed.
+        # Reported even when a readable sibling exists: one corrupt writer is not a healthy
+        # component.
         return ManifestRead(None, "; ".join(faults[k] for k in sorted(faults)), faults)
     if not candidates:
         return ManifestRead(None, None)
@@ -306,36 +224,23 @@ def _read_representative_manifest(store: Store, job: str, trading_day: str) -> M
 
 
 def _has_history(store: Store, job: str) -> bool:
-    """Whether this component has ever produced a manifest.
-
-    The whole difference between MISSED and NEVER_RAN, so it is a real
-    listing rather than an assumption. Short-circuits on the first hit — the
-    question is existential, not a count.
+    """Whether this component has ever produced a manifest: the difference between MISSED and
+    NEVER_RAN.
     """
-    # Not `manifest_prefix(job, trading_day)`: this checks whether the
-    # component has EVER produced a manifest, across every trading day.
+    # Every trading day, so not `manifest_prefix(job, trading_day)`.
     prefix = runs_prefix(job)
     for key in store.list_keys(prefix):
-        # `is_manifest_key`, not a `"/run.json"` suffix literal: the basename
-        # is `crucible.keys`' to own, and the predicate checks the root and
-        # the arity too (alpha-engine-config-I9900).
+        # The predicate checks the root and the arity too (`alpha-engine-config-I9900`).
         if is_manifest_key(key):
             return True
     return False
 
 
 def _discriminated_slots() -> list[str]:
-    """The slots :data:`crucible.weekly.ARC_SLOT_JOBS` expand into, in
-    `SLOTS` order.
+    """The slots :data:`crucible.weekly.ARC_SLOT_JOBS` expand into, in `SLOTS` order.
 
-    The EXACT expression `crucible.weekly.arc_stages` builds the weekly arc
-    from — `[slot for slot in SLOTS if slot in dispatchable_slots()]` —
-    reused here rather than re-derived, so the console's row count and the
-    arc's own stage count can never disagree about which slots are live. Not
-    hand-listed: `dispatchable_slots()` reads off which slot modules expose
-    `produce`/`grade`, so a slot landing on the CLI (M, then S, at phase 3)
-    grows this list, and therefore the console's row count, with no change
-    here (`alpha-engine-config-I9818`).
+    The same expression `crucible.weekly.arc_stages` uses, so the console's rows and the arc's
+    stages cannot disagree (`alpha-engine-config-I9818`).
     """
     return [slot for slot in SLOTS if slot in dispatchable_slots()]
 
@@ -343,25 +248,11 @@ def _discriminated_slots() -> list[str]:
 def _read_manifests_by_slot(
     store: Store, job: str, trading_day: str, slots: list[str]
 ) -> dict[str, ManifestRead]:
-    """One :class:`ManifestRead` per ``slot`` in ``slots`` — never collapsed
-    across slots the way :func:`_read_representative_manifest` collapses
-    across every discriminator.
+    """One :class:`ManifestRead` per ``slot``, never collapsed across slots: a healthy slot must
+    not hide a failed one (`alpha-engine-config-I9818`).
 
-    `alpha-engine-config-I9818`: a job in `ARC_SLOT_JOBS` writes one manifest
-    per dispatchable slot at `runs/{job}/{trading_day}/{slot}/run.json`, and
-    the console used to reduce all of them to one row — a healthy slot and a
-    failed slot read as one status, and the row's `run_id`/`trading_day`
-    belonged to whichever manifest won the collapse's tiebreak. This
-    function is the replacement: it still reuses `_read_representative
-    _manifest`'s worst-status-wins rule, but applies it WITHIN one slot's own
-    candidates only (defensive — `crucible.runner` writes exactly one
-    manifest per `(job, trading_day, discriminator)` key, so a slot should
-    never have more than one candidate in practice), never across slots.
-
-    The whole prefix is listed exactly ONCE (`read_manifests_under`) and then
-    partitioned by discriminator, so N slot rows cost one listing rather than
-    N — the same care `crucible.aggregation`'s callers take not to reduce a
-    reduction's own reads into a second N+1 query shape.
+    The worst-status rule applies WITHIN one slot only. The prefix is listed ONCE and then
+    split.
     """
     listed = read_manifests_under(store, manifest_prefix(job, trading_day))
     if listed.listing_problem is not None:
@@ -374,9 +265,7 @@ def _read_manifests_by_slot(
         _, _, discriminator = parsed
         if discriminator in docs_by_slot:
             docs_by_slot[discriminator].append(_run_manifest(document))
-        # A discriminator outside `slots` (a slot the registry no longer
-        # dispatches, or a stray key) is not this row's business — it is
-        # neither dropped nor mistaken for one of the expected slots.
+        # A discriminator outside `slots` belongs to no row here.
     for key, fault in listed.faults.items():
         parsed = parse_manifest_key(key)
         assert parsed is not None
@@ -399,14 +288,9 @@ def _read_manifests_by_slot(
 
 
 def _has_history_by_slot(store: Store, job: str, slots: list[str]) -> dict[str, bool]:
-    """The multi-slot analogue of :func:`_has_history`: whether each slot in
-    ``slots`` has EVER produced a manifest for ``job``, from one listing of
-    the job's whole history.
+    """Whether each slot in ``slots`` has EVER produced a manifest for ``job``, from one listing.
 
-    Needed because MISSED vs NEVER_RAN becomes a per-writer fact once a job
-    renders one row per writer: a slot that has never run must not read
-    RUNNING or MISSED just because a sibling slot has history, which is
-    exactly what calling the job-wide `_has_history` per slot would do.
+    Per slot, because a slot that never ran must not read MISSED when a sibling has history.
     """
     found = dict.fromkeys(slots, False)
     for key in store.list_keys(runs_prefix(job)):
@@ -427,36 +311,13 @@ def classify_registry(
 ) -> tuple[dict[str, Classification], dict[str, _RunManifest | None]]:
     """Classify every registry row once, and hand back the manifests too.
 
-    Extracted so the console page and the declared board
-    (`alpha-engine-config-I9837`) read the SAME classification rather than
-    each computing its own. Two surfaces classifying the same components
-    independently is a contract restated in two places, and this repository
-    has already watched one of those drift — the board's whole argument is
-    that a second copy of a declaration is the defect, so it would be an odd
-    thing for the board itself to introduce.
+    Shared by the console page and the declared board, so the two cannot classify a component
+    differently. Returns `(classifications, manifests)`, both covering every row not in
+    ``skip``. A component with no manifest is present with `None`, never absent.
 
-    Returns `(classifications, manifests)` keyed by component name, both
-    covering every registry row not named in ``skip``. A component with no
-    manifest is present in both maps with a `None` manifest, never absent —
-    an absent key would make a caller's `.get()` return `None` for "no such
-    component" and "no run today" alike.
-
-    ``skip`` names registry rows this call does not classify at all — absent
-    from both returned maps. `alpha-engine-config-I9818`: `build_page` passes
-    `ARC_SLOT_JOBS` here and classifies each of those two jobs itself, one row
-    PER WRITER, instead of through this function's worst-status collapse —
-    asking this function to collapse them too would be wasted work and would
-    report the same unreadable manifest through two routes into `faults`.
-    Every other caller (the board) passes nothing and sees every registry
-    row, exactly as before.
-
-    ``faults`` is an optional mapping this fills with `{store key: fault}` for
-    every manifest that existed and could not be read. An
-    out-parameter rather than a third return value because
-    `crucible.track_c.board_handler` unpacks the pair and the board does not
-    render an unreadable-artifact section — the console does, and it is the
-    only caller that asks. The classification itself already carries the fault
-    in its reason for every caller, so nothing is lost by not asking.
+    ``skip`` names rows the caller classifies itself (`build_page` passes `ARC_SLOT_JOBS`).
+    ``faults``, when given, is filled with `{store key: fault}` for every manifest that existed
+    and could not be read; the classification's reason carries the fault for every caller.
     """
     classifications: dict[str, Classification] = {}
     manifests: dict[str, _RunManifest | None] = {}
@@ -483,33 +344,12 @@ def classify_registry(
 def _read_ladder(store: Store, trading_day: dt.date) -> tuple[dict[str, object], str | None]:
     """`gates/ladder.json` as the gate publisher wrote it, or why it is unusable.
 
-    The console READS this key. It does not compute it and it does not write
-    it — `crucible gate --publish` / `crucible gate.close`
-    (`crucible.gate.ladder_payload`) is the one producer
-    (`alpha-engine-config-I10575`).
+    `crucible gate --publish` is its one producer (`alpha-engine-config-I10575`). Four outcomes
+    give an UNREPORTED panel instead of a ladder: **absent**, **unreadable**, **invalid**
+    against `phase_ladder.v1`, and **stale**, dated EARLIER than this page's trading day.
 
-    Four outcomes, and three of them are an UNREPORTED panel rather than a
-    ladder:
-
-    * **absent** — nothing has published a ladder yet;
-    * **unreadable** — present and not parseable as an object, or our access
-      to it failed;
-    * **invalid** — present, parseable, and not conformant to
-      `phase_ladder.v1`;
-    * **stale** — present and valid, carrying a `trading_day` EARLIER than
-      the day this page is keyed to, which is the shape of a publisher that
-      stopped running.
-
-    A later `trading_day` is NOT stale and is not refused: a ladder published
-    for a day after this page's is a replay of an older page against a
-    current ladder, and rendering the current reading is correct there. What
-    is refused is showing a reading from before the day being rendered as
-    though it were this day's.
-
-    Nothing here re-evaluates the gates. A recomputed ladder is exactly
-    the defect: it reads green-or-red under whatever environment the console
-    process happens to hold, which is not the environment the gate is
-    measured in.
+    A ladder dated later is a current ladder on a replayed page, and is rendered. Nothing here
+    evaluates a gate again.
     """
     read = _read(store, LADDER_KEY)
     if read.absent:
@@ -524,10 +364,7 @@ def _read_ladder(store: Store, trading_day: dt.date) -> tuple[dict[str, object],
     try:
         _validate_ladder_document(document)
     except ValueError as exc:
-        # Not a swallow: the failure mode is "the published ladder does not
-        # conform to phase_ladder.v1", and the recording surface is the
-        # UNREPORTED ladder panel plus this page's JSON, both of which carry
-        # the validator's own sentence naming the offending field.
+        # Not a swallow: the panel and the page's JSON carry the validator's own sentence.
         return {}, f"{LADDER_KEY} does not validate against {LADDER_SCHEMA_VERSION}: {exc}"
     published_day = document.get("trading_day")
     if not isinstance(published_day, str) or published_day < trading_day.isoformat():
@@ -548,8 +385,7 @@ def build_page(
 ) -> ConsolePage:
     """Assemble the page from the store. Reads artifacts; computes no state.
 
-    ``run_days`` is a count of TRADING days (§4.12), so a holiday week shows
-    the same number of sessions as any other rather than four.
+    ``run_days`` counts TRADING days (§4.12).
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
     reg = registry if registry is not None else load_registry()
@@ -564,10 +400,7 @@ def build_page(
     metric_gap = 0
     unreadable: list[dict[str, str]] = []
     manifest_faults: dict[str, str] = {}
-    # `ARC_SLOT_JOBS` is skipped here and classified below instead, one row
-    # PER WRITER rather than through the worst-status collapse
-    # (`alpha-engine-config-I9818`) — see `classify_registry`'s `skip` and
-    # `_read_manifests_by_slot`.
+    # `ARC_SLOT_JOBS` are classified below, one row per writer.
     classifications, manifests = classify_registry(
         store, reg, now=moment, trading_day=trading_day, faults=manifest_faults, skip=ARC_SLOT_JOBS
     )
@@ -587,10 +420,9 @@ def build_page(
                     row_components[row_name],
                     read.manifest,
                     now=moment,
-                    # An unreadable manifest still counts as history: something
-                    # ran. History is scoped to THIS slot — a sibling slot's
-                    # history must never make an empty slot read RUNNING or
-                    # MISSED instead of NEVER_RAN.
+                    # An unreadable manifest still counts as history. History is scoped to THIS
+                    # slot, or a sibling's would make an empty slot read MISSED instead of
+                    # NEVER_RAN.
                     history=read.manifest is not None
                     or read.problem is not None
                     or history_by_slot[slot],
@@ -606,15 +438,8 @@ def build_page(
         manifest = manifests[row_name]
         classification = classifications[row_name]
         rows.append(_row(component, classification, manifest))
-        # alpha-engine-config-I9757 (C5): the transparency-gap count read
-        # only component STATES, never the metric statuses inside a
-        # manifest that classified HEALTHY or DEGRADED — so a run with two
-        # of three metrics UNREPORTED (§10.5) contributed zero to "objective
-        # 0". Counting each UNREPORTED metric directly, in addition to
-        # UNREPORTED component rows below, makes the count see what the row
-        # color alone cannot: a component can be DEGRADED rather than
-        # UNREPORTED and still owe the gap count every metric it went blind
-        # on.
+        # Counts each UNREPORTED metric directly, because a component can be HEALTHY or DEGRADED and
+        # still carry a metric that went blind.
         metric_gap += sum(
             1 for m in (manifest or {}).get("metrics", []) if m.get("status") == "UNREPORTED"
         )
@@ -628,21 +453,14 @@ def build_page(
         job, trading_day_str, _discriminator = parsed
         if trading_day_str not in day_set:
             continue
-        # `read_listed_document`, not `_read`: this key came from a listing, so
-        # "gone by the time it was read" is a race to record, never an absence.
+        # This key came from a listing, so "gone by now" is a race to record, not an absence.
         read = read_listed_document(store, key)
         if read.problem is not None or read.document is None:
-            # A manifest in the window we cannot read is a hole in the week's
-            # cost, and a hole nobody publishes reads as $0 spent. Named on
-            # the page instead, and the row it belongs to is already
-            # UNREPORTED above (alpha-engine-config-I9900).
-            # Deduplicated against the per-component pass above: the same
-            # object is reachable by two routes (a manifest prefix and
-            # `RUNS_ROOT`) and listing it twice would make the page's own
-            # unreadable count depend on how many readers happened to touch it.
+            # An unreadable manifest in the window is a hole in the week's cost, so it is named
+            # instead of reading as $0. Deduplicated, because the pass above reaches the same
+            # object.
             if key not in manifest_faults:
-                # `read.problem` is set on every non-document outcome of a
-                # listed read, so the fault is never an empty string.
+                # `read.problem` is set on every listed read that gave no document.
                 unreadable.append({"key": key, "fault": _fault(read, key) or str(read.problem)})
             continue
         manifest = read.document
@@ -677,9 +495,6 @@ def build_page(
         trading_day=trading_day.isoformat(),
         generated_utc=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         rows=rows,
-        # Track A owns `report`; until it lands there is no attribution
-        # artifact, and the page says so rather than showing an empty table
-        # that reads like five rows of zero.
         attribution=attribution_rows,
         champions=champions,
         champion_faults=champion_faults,
@@ -718,14 +533,7 @@ def _row(
 def _attribution_rows(
     read: DocumentRead, key: str, unreadable: list[dict[str, str]]
 ) -> list[dict[str, object]]:
-    """The attribution table's rows, or an empty table plus a named fault.
-
-    `rows` is the one required field of this artifact, and it must be a list.
-    A document that parses to an object and then carries `rows` as a string or
-    a mapping used to reach the renderer and raise there instead — one line
-    further down, with a less obvious traceback and the same outcome: no page
-    at all.
-    """
+    """The attribution table's rows, or an empty table plus a named fault. `rows` must be a list."""
     if read.absent:
         return []
     problem = read.require("rows", list)
@@ -742,39 +550,19 @@ def _champions(
 ) -> tuple[dict[str, dict[str, object] | None], dict[str, str]]:
     """``(pointer per slot, fault per unreadable slot)``.
 
-    Track B owns `promote` and therefore the pointers. Reading them here is a
-    one-way dependency on an artifact contract, not on their code.
-
-    A pointer that is present and unreadable is neither a champion nor "no
-    pointer written": it is recorded in ``unreadable`` AND in the returned
-    faults, and the slot renders as an unreadable pointer, because a corrupt
-    pointer rendered as an absent one says the slot has never promoted when
-    in fact the trader's whole read surface is broken. The fault travels in
-    its own map rather than as a field inside the pointer slot: the pointer
-    document is the trader's contract, and a reader-state key smuggled into
-    it (`{"unreadable": ...}`) is a second schema nobody declared
-    (`alpha-engine-config-I9931` item 3).
+    A pointer that is present and unreadable is recorded in ``unreadable`` AND in the faults. It
+    must not render as an absent one, which would say the slot has never promoted when the
+    trader's read surface is broken (`alpha-engine-config-I9931`).
     """
     out: dict[str, dict[str, object] | None] = {}
     faults: dict[str, str] = {}
     for slot in ("u", "r", "m", "s"):
-        # `keys.champion_key`, not a restatement of its shape. Handed over
-        # from the I9807 sweep, which fixed the other five instances and could
-        # not touch this file while this branch owned it. The module's own
-        # docstring is the argument: "a key format restated at each call site
-        # is a contract restated fifty times, and one of them has already
-        # drifted" — and one of them had, in `explain.py`.
         key = champion_key(slot)
         read = _read(store, key)
         fault = _fault(read, key)
         if fault is None and read.document is not None:
-            # `alpha-engine-config-I9847` (wave 2): validated through
-            # `ChampionPointerDocument` — the same shape check `_fault`
-            # already applies to a parse failure, extended one level up to
-            # a document that parses but does not conform. Folded into the
-            # SAME unreadable/faults reporting `_fault` feeds, never a
-            # raise: this page must render every OTHER slot even when one
-            # pointer is corrupt.
+            # A document that parses but does not conform is reported as unreadable and never
+            # raised, so the other slots still render.
             try:
                 ChampionPointerDocument.model_validate(read.document)
             except ValidationError as exc:
@@ -788,41 +576,17 @@ def _champions(
     return out, faults
 
 
-#: alpha-engine-config-I9757 (C14): the stylesheet used to hand-list CSS
-#: rules against the fourteen component states only, so any OTHER status
-#: rendered through the same `class="state s-{status}"` template — the
-#: attribution table's own `OK`/`RED`/`GREEN`/`BREACH`/`N/A-NOT-RUN`/
-#: `N/A-NOT-IMPL`, or a drift `Band` status — had no rule at all and
-#: rendered in plain text, visually identical to a HEALTHY green row. A
-#: fully-unmeasured report card was indistinguishable from a green one.
-#:
-#: `STATUS_COLORS` is the single source of every color a status can render
-#: in; the stylesheet's `.s-*` rules are generated FROM it below rather than
-#: hand-listed a second time, so the two structurally cannot drift apart.
-#: `_state_class` (used at every render call site) raises for any status not
-#: a key here — a rendered status with no color is refused rather than
-#: silently rendered plain, per the fleet's no-silent-swallow rule.
+#: `STATUS_COLORS` is the single source of every status color. The stylesheet's `.s-*` rules
+#: are generated FROM it, and `_state_class` raises for a status that is not a key here, so an
+#: unmeasured row can never render like a healthy one (`alpha-engine-config-I9757`).
 _GREEN = "#1a7f37"
 _GRAY = "#6e7781"
 _AMBER = "#9a6700"
 _RED = "#cf222e"
 _PURPLE = "#8250df"
 
-#: Attribution rows carry their own closed vocabulary, not `classify.STATES`
-#: — owned by whichever module reduces the week's manifests into
-#: `report/{trading_day}/attribution.json` (plan §4.5, track A; the handler
-#: is currently a stub). No schema is registered for it yet, so this tuple
-#: is the vocabulary the C14 reproduction demonstrated as actually
-#: rendered — kept here, next to the stylesheet it must cover, until track A
-#: lands a real schema this can import instead.
-#: Every status an attribution row can carry. DERIVED from
-#: `krepis.metrics.StatusLiteral` — the vocabulary `derive_status` returns —
-#: plus the two the report adds itself. The hand-written form of this tuple
-#: omitted `WATCH`, `N/A-LOW-N` and `N/A-MISSING-INPUT`, all three of which
-#: `derive_status` returns and `crucible.report` therefore writes: with
-#: `_state_class` now raising on an unregistered status, a WATCH row would
-#: have taken the console down. A list of things to keep in sync is a list
-#: that goes stale in the direction of omitting the case nobody hit yet.
+#: Every status an attribution row can carry: `krepis.metrics.StatusLiteral` plus the two the
+#: report adds.
 ATTRIBUTION_STATUSES: tuple[str, ...] = ("OK", "BREACH", *get_args(StatusLiteral))
 
 STATUS_COLORS: dict[str, str] = {
@@ -841,48 +605,28 @@ STATUS_COLORS: dict[str, str] = {
     "DISABLED": _PURPLE,
     "DEPRECATED": _PURPLE,
     "RETIRED": _PURPLE,
-    # `crucible.drift.Band.status()` — not yet rendered through a dedicated
-    # Metrics section, colored here so that day does not repeat C14.
+    # `crucible.drift.Band.status()`.
     "WATCH": _AMBER,
-    # The phase ladder's own state vocabulary (`crucible.gate.LADDER_STATES`).
-    # `UNMEASURED` is RED, not gray: a phase whose gate has never been read is
-    # unobserved, not "fine so far" (principle 7). `OUT_OF_ORDER` is PURPLE —
-    # it is not a phase running badly, it is the ladder itself being violated,
-    # and giving it FAILED's red would hide it among ordinary unmet clauses.
-    # `UNMEASURABLE` aliases `UNMEASURED`'s red — both are "we have nothing
-    # trustworthy to show", the same posture `board.BOARD_CONSOLE_STATE`
-    # takes mapping it to FAILED rather than a third color
-    # (`alpha-engine-config-I9869` round 3, finding 4).
+    # The phase ladder's states (`crucible.gate.LADDER_STATES`). `UNMEASURED` and `UNMEASURABLE`
+    # are RED, not gray: a gate nobody read is unobserved. `OUT_OF_ORDER` is PURPLE because the
+    # ladder itself is violated, which red would hide among ordinary unmet clauses.
     "MET": _GREEN,
     "UNMET": _AMBER,
     "UNMEASURED": _RED,
     "UNMEASURABLE": _RED,
     "OUT_OF_ORDER": _PURPLE,
-    # The attribution table's own vocabulary (`ATTRIBUTION_STATUSES`). `OK`
-    # and `GREEN` alias `HEALTHY`'s color, `BREACH`/`RED` alias `FAILED`'s,
-    # and the two `N/A-*` statuses are red rather than a neutral gray:
-    # principle 7 — no data is never rendered as green, and a status meaning
-    # "not measured" earns the same loud color as one meaning "measured and
-    # bad", never the calm one.
+    # The attribution table's own statuses. "Not measured" is as loud as "measured and bad".
     "OK": _GREEN,
     "GREEN": _GREEN,
     "RED": _RED,
     "BREACH": _RED,
-    # Every `N/A-*` state is RED, not gray. Principle 7: a row that measured
-    # nothing is unobserved, not healthy, and rendering it in the same colour
-    # as a quiet-but-fine state is how `no data` becomes green by degrees.
     "N/A-NOT-RUN": _RED,
     "N/A-NOT-IMPL": _RED,
     "N/A-LOW-N": _RED,
     "N/A-MISSING-INPUT": _RED,
 }
 
-# Completeness guard, enforced at import time rather than left to be
-# noticed at render time: every declared component state and every declared
-# attribution status must have a color. A 15th component state (impossible
-# under `console-policy`'s add-by-PR-only closed vocabulary, but checked
-# anyway) or a new attribution status added to `ATTRIBUTION_STATUSES`
-# without a matching entry here fails the import, not a rendered page.
+# Completeness guard at import time: every declared state and status has a color.
 _missing = (set(STATES) | set(ATTRIBUTION_STATUSES) | set(LADDER_STATES)) - set(STATUS_COLORS)
 assert not _missing, (
     f"STATUS_COLORS is missing a rule for {sorted(_missing)} — every status in "
@@ -924,15 +668,7 @@ def _e(value: object) -> str:
 
 
 def _state_class(status: object) -> str:
-    """The `s-{status}` class for a status, refusing one with no color.
-
-    C14 was exactly the absence of this check: a status could reach the
-    template and render with no stylesheet rule at all, silently
-    indistinguishable from HEALTHY. Raising here is the fail-loud posture
-    every producer in this repo takes — a console page that errors is a
-    worse-looking but more honest outcome than one that quietly mis-colors
-    an unmeasured row as green.
-    """
+    """The `s-{status}` class for a status, refusing one with no color."""
     if status not in STATUS_COLORS:
         raise KeyError(
             f"status {status!r} has no entry in STATUS_COLORS, so it has no "
@@ -945,10 +681,7 @@ def _state_class(status: object) -> str:
 def render_html(page: ConsolePage) -> str:
     """One page, no JavaScript, no polling.
 
-    The transparency-gap count is rendered at the top and is red whenever it
-    is non-zero — including when it is non-zero for a good reason. §8.4 makes
-    it the number that says the surface is complete, and a count that renders
-    calmly is a count nobody acts on.
+    The transparency-gap count is at the top and red whenever it is non-zero.
     """
     gap_class = "gap-zero" if page.unreported == 0 else "gap-nonzero"
     unreadable_class = "gap-zero" if not page.unreadable else "gap-nonzero"
@@ -1004,9 +737,8 @@ def render_html(page: ConsolePage) -> str:
             )
         parts.append("</tbody></table></div>")
     else:
-        # An unreadable attribution artifact is NOT an absent one, and saying
-        # "crucible report has not written it" when it did and the bytes are
-        # corrupt names the wrong remedy (alpha-engine-config-I9900).
+        # Unreadable is NOT absent: "crucible report has not written it" would name the wrong
+        # remedy.
         fault = next(
             (e for e in page.unreadable if str(e.get("key", "")).startswith("report/")), None
         )
@@ -1070,13 +802,8 @@ def render_html(page: ConsolePage) -> str:
 
 
 def _unreadable_section(page: ConsolePage) -> list[str]:
-    """Every artifact this page could not read, at the TOP of the page.
-
-    Rendered above the ladder and the component table because it is the
-    section that says how much of everything below it is trustworthy. It is
-    omitted entirely when it is empty — the header already publishes the count
-    as a zero, so an empty table here would be a second rendering of the same
-    zero rather than a fact.
+    """Every artifact this page could not read, at the TOP, because it says how far the rest can be
+    trusted. Omitted when empty; the header already shows the zero.
     """
     if not page.unreadable:
         return []
@@ -1100,24 +827,13 @@ def _unreadable_section(page: ConsolePage) -> list[str]:
 
 
 def _ladder_section(page: ConsolePage) -> list[str]:
-    """The phase ladder, rendered at the TOP of the page.
-
-    Above Components deliberately: "which phase is this rebuild on, and is
-    anything being graded out of order" is the question the whole surface
-    exists to answer, and it is the one that was previously answerable only by
-    reading three GitHub issue comments and knowing which of them superseded
-    the others.
+    """The phase ladder, above Components: which phase the rebuild is on, and whether anything is
+    graded out of order.
     """
-    # JSON boundary: `_read_ladder` held this document to phase_ladder.v1 (or
-    # left it empty), so its fields are typed as that schema declares them.
+    # JSON boundary: `_read_ladder` held this document to phase_ladder.v1, or left it empty.
     ladder = cast("_PhaseLadder", page.phase_ladder)
     if not ladder:
-        # UNREPORTED, in the page's own red, never `empty`'s gray and never a
-        # recomputed ladder (`alpha-engine-config-I10575`). The console is a
-        # CONSUMER of `gates/ladder.json`; when that key is absent, unreadable,
-        # malformed or older than this page's trading day, the honest reading
-        # is "we have nothing trustworthy to show" plus the cause — principle
-        # 7: no data is never rendered as green.
+        # UNREPORTED in the page's own red with the cause, never a recomputed ladder.
         cause = page.phase_ladder_fault or (
             f"<code>{_e(LADDER_KEY)}</code> was not read for this page."
         )
@@ -1145,8 +861,7 @@ def _ladder_section(page: ConsolePage) -> list[str]:
     ]
     for row in ladder.get("phases", []):
         met, total = row.get("clauses_met"), row.get("clauses_total")
-        # `never measured`, never `0/0` and never a blank cell: an unread gate
-        # and a gate that read zero met clauses are different facts.
+        # `never measured`, not `0/0`: an unread gate is not one that met nothing.
         clauses = "never measured" if total is None else f"{met}/{total}"
         read_on = row.get("read_on") or "never"
         parts.append(
@@ -1167,22 +882,9 @@ def _ladder_section(page: ConsolePage) -> list[str]:
 def write_page(store: Store, page: ConsolePage) -> tuple[str, ...]:
     """Write the HTML and the JSON. Returns the keys.
 
-    The JSON is not an extra: `console-policy` requires every view to serve
-    the JSON an agent reads, and a page whose numbers can only be scraped out
-    of HTML is a page the next automated reader re-derives incorrectly.
-
-    **`gates/ladder.json` is NOT written here** (`alpha-engine-config-I10575`).
-    The ladder has exactly one producer — `crucible gate --publish` /
-    `crucible gate.close`, via `crucible.gate.ladder_payload` — and this
-    function used to be a second one, re-evaluating every phase gate under
-    the console runtime's own environment and republishing the result over
-    the gate publisher's. That runtime deliberately lacks
-    `CRUCIBLE_MUTED_TOPIC`, `CRUCIBLE_CLOUDTRAIL_ARCHIVE` and
-    `ce:GetCostAndUsage`, so on the first live Saturday (2026-09-12) the
-    11:04Z console run overwrote the 02:06Z `phase2` 7/10 ladder with a
-    `phase0` UNMEASURABLE 0/5 one and reported `status: ok`. The fleet
-    console's `s3-records` adapter still reads the key directly; it now reads
-    the only reading there is.
+    `console-policy` requires every view to serve the JSON an agent reads. `gates/ladder.json`
+    is NOT written here: `crucible gate --publish` is its one producer
+    (`alpha-engine-config-I10575`).
     """
     store.put_bytes(CONSOLE_KEY, render_html(page).encode("utf-8"))
     store.put_bytes(CONSOLE_JSON_KEY, page.to_json())

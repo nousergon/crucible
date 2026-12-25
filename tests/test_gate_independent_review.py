@@ -1,28 +1,7 @@
-"""The phase gate can read the independent adversarial review — and refuse it.
+"""The phase gate reads the independent adversarial review, and refuses it when it is not valid.
 
-`alpha-engine-config-I9794`. Until this clause existed the review lived only
-as a GitHub check-run, so `crucible gate` — the thing that decides whether a
-phase may exit — had no way to see it, and a phase could exit with no review
-having happened (plan §11 risk 1: "v2 passes its gates because its tests were
-written to pass").
-
-Since Brian's 2026-09-03 ruling this clause is the ONLY place the review is
-enforced: `adversarial-review-gate` is never armed as a required status check,
-because a `skipped` check-run under a required name counts as success and the
-graded party could green it by pressing a dispatch button. A phase gate cannot
-be pressed.
-
-Every test here is a refusal except the accepting class at the end. A clause
-that has only been shown accepting a valid artifact has not been shown to
-constrain anything.
-
-The documents come from `crucible.review.review_document` — the real producer,
-not a hand-built dict — so a producer/consumer drift fails these tests rather
-than surviving as two field lists that agree today.
-
-Fixed date literals throughout, never `today` arithmetic: FRIDAY is the same
-2026-08-28 session `tests/test_gate.py` anchors on, so the two files grade the
-same window.
+The gate is the only place the review is enforced, because GitHub counts a skipped required check
+as a pass. Documents come from the real producer, `crucible.review.review_document`.
 """
 
 from __future__ import annotations
@@ -81,13 +60,7 @@ def file_review(store: LocalStore, day: dt.date, document: dict) -> str:
 
 
 def file_raw(store: LocalStore, day: dt.date, reviewer: str, verdict: str, body: dict) -> str:
-    """File a document the real producer would never emit.
-
-    Used only to grade the clause's refusals of a MALFORMED artifact — a shape
-    `review_document` cannot produce, which is exactly why the clause must
-    still refuse it rather than assume its own producer wrote everything in
-    the prefix.
-    """
+    """File a document the producer cannot build, to show that the clause refuses it."""
     key = review_key("phase1", day.isoformat(), reviewer, verdict)
     store.put_bytes(key, json.dumps(body).encode("utf-8"))
     return key
@@ -106,17 +79,13 @@ class TestTheClauseIsPartOfThePhaseGate:
 
 class TestTheClauseRefuses:
     def test_no_review_artifact_at_all_is_unmet_with_the_prefix_named(self, tmp_path) -> None:
-        """`no data` is never a pass (principle 7), and the operator's next
-        action — which prefix nothing has been filed under — is in the
-        output."""
+        """No data is never a pass, and the output names the empty prefix."""
         found = clause(LocalStore(tmp_path))
         assert not found.met
         assert review_prefix("phase1") in found.detail
 
     def test_a_self_review_does_not_satisfy_the_clause(self, tmp_path) -> None:
-        """The producer refuses to build one, so this files the shape directly
-        to prove the READER refuses it too. A clause that trusted its producer
-        would be satisfied by anything anyone put in the prefix."""
+        """The reader refuses a self-review too, whoever put it in the prefix."""
         store = LocalStore(tmp_path)
         file_raw(
             store,
@@ -140,8 +109,7 @@ class TestTheClauseRefuses:
         assert "self-review" in found.detail
 
     def test_a_review_from_before_the_window_does_not_satisfy_a_later_exit(self, tmp_path) -> None:
-        """A review of a superseded state of the code is not a review of this
-        one."""
+        """A review of older code is not a review of this code."""
         store = LocalStore(tmp_path)
         file_review(store, BEFORE_THE_WINDOW, review())
         found = clause(store)
@@ -157,34 +125,30 @@ class TestTheClauseRefuses:
         assert "3 findings" in found.detail
 
     def test_a_pass_on_the_same_sha_does_not_clear_a_fail(self, tmp_path) -> None:
-        """F2, at the gate. The verdict is a key segment so the `pass` cannot
-        overwrite the `fail` object — and the clause must not treat the two as
-        cancelling either. Findings are answered by changing the code, which
-        changes the sha."""
+        """A finding is answered by changing the code, which changes the sha, so a later pass on the
+        same sha does not cancel the fail.
+        """
         store = LocalStore(tmp_path)
         file_review(store, FRIDAY, review(verdict="fail", summary="3 findings"))
         file_review(store, FRIDAY, review(verdict="pass"))
         assert not clause(store).met
 
     def test_a_second_reviewers_pass_on_the_same_sha_does_not_clear_a_fail(self, tmp_path) -> None:
-        """A reviewer who found blocking defects is evidence about the code; a
-        second reviewer who did not look at the same thing is not a rebuttal."""
+        """A second reviewer's pass does not rebut the defects the first one found."""
         store = LocalStore(tmp_path)
         file_review(store, FRIDAY, review(verdict="fail", summary="3 findings"))
         file_review(store, FRIDAY, review(reviewer="session_01ThirdCCCCCCCC"))
         assert not clause(store).met
 
     def test_an_earlier_pass_does_not_clear_a_later_fail(self, tmp_path) -> None:
-        """Ordering, not merely sha difference: a pass filed BEFORE the fail
-        reviewed a state the fail then found defects in."""
+        """Order matters: only a pass filed after the fail can answer it."""
         store = LocalStore(tmp_path)
         file_review(store, WINDOW[0], review(head_sha=OTHER_SHA))
         file_review(store, FRIDAY, review(verdict="fail", summary="3 findings"))
         assert not clause(store).met
 
     def test_an_empty_author_list_is_refused_not_treated_as_independent(self, tmp_path) -> None:
-        """An empty author set makes every reviewer independent by
-        construction — a pass by accident."""
+        """With no authors listed, every reviewer would count as independent."""
         store = LocalStore(tmp_path)
         file_raw(
             store,
@@ -208,10 +172,9 @@ class TestTheClauseRefuses:
         assert "non-empty list of identities" in found.detail
 
     def test_a_body_that_disagrees_with_its_own_key_is_refused(self, tmp_path) -> None:
-        """The durability of an adverse verdict rests on the verdict being IN
-        the key. A `fail` body filed under a `pass` key would be counted as a
-        pass by one and a fail by the other, and the guarantee would mean
-        nothing."""
+        """A `fail` body under a `pass` key would count as either, depending on which one is
+        read.
+        """
         store = LocalStore(tmp_path)
         body = review(verdict="pass")
         body["verdict"] = "fail"
@@ -248,9 +211,7 @@ class TestTheClauseRefuses:
         assert "schema_version" in found.detail
 
     def test_a_key_of_an_unknown_shape_is_refused(self, tmp_path) -> None:
-        """A document filed under a shape this clause cannot parse is
-        unreadable, not absent, and reporting it as absent names the wrong
-        remedy."""
+        """A key the clause cannot parse is unreadable, not absent; the two need different fixes."""
         store = LocalStore(tmp_path)
         store.put_bytes(f"{review_prefix('phase1')}stray.json", json.dumps(review()).encode())
         found = clause(store)
@@ -280,16 +241,14 @@ class TestTheClauseAccepts:
         assert clause(store).met
 
     def test_a_later_pass_on_a_different_sha_supersedes_a_fail(self, tmp_path) -> None:
-        """The legitimate way out of an adverse verdict, and the only one:
-        change the code, which changes the sha, and be reviewed again."""
+        """The only way out of a fail: change the code and be reviewed again."""
         store = LocalStore(tmp_path)
         file_review(store, WINDOW[0], review(verdict="fail", summary="3 findings"))
         file_review(store, FRIDAY, review(head_sha=OTHER_SHA))
         assert clause(store).met
 
     def test_a_self_review_beside_a_genuine_one_does_not_spoil_it(self, tmp_path) -> None:
-        """Guards against a refusal that over-corrects: a stray self-review in
-        the prefix must not veto a real independent pass."""
+        """A stray self-review must not veto a real independent pass."""
         store = LocalStore(tmp_path)
         file_raw(
             store,
@@ -314,9 +273,7 @@ class TestTheClauseAccepts:
 
 class TestTheProducerAndTheConsumerAgree:
     def test_every_field_the_clause_validates_is_one_the_producer_writes(self, tmp_path) -> None:
-        """The M0 contract test for this artifact: the clause reads exactly
-        what `crucible.review` writes, so a field renamed on one side fails
-        here instead of surviving as two lists that happen to agree today."""
+        """A field renamed on one side only fails here."""
         store = LocalStore(tmp_path)
         file_review(store, FRIDAY, review())
         assert clause(store).met

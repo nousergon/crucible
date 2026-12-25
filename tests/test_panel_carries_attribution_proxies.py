@@ -1,19 +1,7 @@
-"""The compiled panel carries a row for every factor-attribution proxy
-(`alpha-engine-config-I10683`).
+"""The compiled panel carries a row for every factor-attribution proxy.
 
-`crucible.slots.strategy.grade` calls `crucible.attribution.compute_factor_
-attribution` (through `_attribute_book`), which raises `MissingArtifactError`
-the moment a proxy the attribution spec names
-(`strategy/slots/attribution.yaml`) has no row in the compiled panel.
-`declared_benchmark_symbols` alone only ever carried S's own benchmark
-(`SPY`) into the panel — the other proxies a factor spec names (`IWM`, the
-sector ETFs) are not any slot's `SlotSpec.benchmark`, so `run_daily` never
-fetched them and every real S-slot grading run raised. `run_daily` now
-derives a SECOND set of required symbols from
-`crucible.attribution.AttributionFactorParams.factors` (via
-`crucible.slots.attribution_factor_symbols`) and fetches every one through
-the same `PriceSource`, exactly like the benchmark-row precedent
-(`alpha-engine-config-I10635`, `crucible-PR244`).
+S grading raises if a proxy named in the attribution spec has no row, and most proxies (`IWM`,
+the sector ETFs) are no slot's benchmark. So `run_daily` also fetches the symbols the spec names.
 """
 
 from __future__ import annotations
@@ -32,11 +20,8 @@ from crucible.runner import run_job
 from crucible.slots import attribution_factor_symbols
 from tests.conftest import synthetic_frames
 
-# A minimal factor spec naming three proxies beyond S's own SPY benchmark
-# already carries: one raw (SPY, doubling as both the beta factor's proxy
-# and S's own benchmark — same symbol, two declared reasons for it) and two
-# non-benchmark proxies (`IWM` for size, `XLK` for the tech sector) that
-# `declared_benchmark_symbols` alone never named.
+# Three proxies: SPY, which is also S's benchmark, plus `IWM` (size) and `XLK` (sector), which
+# `declared_benchmark_symbols` does not name.
 _ATTRIBUTION_SPEC = {
     "attribution": {
         "benchmark_proxy": "SPY",
@@ -60,10 +45,7 @@ def _write_attribution_spec(store) -> None:
 
 class TestAttributionFactorSymbols:
     def test_no_spec_declared_yields_no_extra_symbols(self, store) -> None:
-        """Absence of an attribution spec is a legitimate state (an
-        environment that has not adopted factor attribution yet) — never a
-        MissingArtifactError-shaped refusal at compile time for a run that
-        never declared one."""
+        """A run with no attribution spec is legitimate and must still compile."""
         assert attribution_factor_symbols(store=store) == frozenset()
 
     def test_symbols_are_derived_from_the_declared_spec_never_hand_kept(self, store) -> None:
@@ -73,9 +55,7 @@ class TestAttributionFactorSymbols:
     def test_no_spec_declared_in_a_checkout_directory_yields_no_extra_symbols(
         self, tmp_path
     ) -> None:
-        """Mirrors the store-absent case above for the `strategy_dir` branch —
-        a checkout with no `slots/attribution.yaml` at all is the same
-        legitimate absence, not a refusal."""
+        """The same absence, read from a checkout and not from the store."""
         strategy_dir = tmp_path / "strategy"
         (strategy_dir / "slots").mkdir(parents=True)
         assert attribution_factor_symbols(strategy_dir=strategy_dir) == frozenset()
@@ -89,9 +69,7 @@ class TestAttributionFactorSymbols:
         assert attribution_factor_symbols(strategy_dir=strategy_dir) == {"SPY", "IWM", "XLK"}
 
     def test_a_spread_factors_short_proxy_is_included_too(self, store) -> None:
-        """`alpha-engine-config-I10592`: a spread factor's short leg is read
-        by `crucible.attribution.factor_return_series` exactly like the long
-        leg, so both must have a panel row."""
+        """A spread factor reads its short leg like its long one, so both need a panel row."""
         spec = {
             "attribution": {
                 "benchmark_proxy": "SPY",
@@ -157,9 +135,9 @@ class TestPanelCarriesEveryAttributionProxy:
     def test_a_proxy_absent_from_the_price_source_fails_loud(
         self, store, frames, benchmark_frames, cycle_date
     ) -> None:
-        """The mutation case: a factor proxy the spec names but the source
-        cannot serve must FAIL the compile, never silently omit the row —
-        no zero-fill, no partial panel written."""
+        """A proxy the source cannot serve fails the compile; the row is never omitted or
+        zero-filled.
+        """
         _write_attribution_spec(store)
         source_missing_proxies = FramePriceSource(
             {**frames, **benchmark_frames}, snapshot="frames:missing-attribution-proxy"
@@ -186,10 +164,7 @@ class TestPanelCarriesEveryAttributionProxy:
     def test_no_attribution_spec_declared_does_not_break_an_ordinary_compile(
         self, store, frames, source, cycle_date
     ) -> None:
-        """An environment carrying no attribution spec at all (this repo's
-        own other fixtures, chiefly) must keep compiling exactly as before —
-        `attribution_factor_symbols` returning empty is not itself a
-        refusal."""
+        """An empty `attribution_factor_symbols` is not a refusal."""
         run_job(
             "data.daily",
             lambda c: run_daily(
@@ -240,8 +215,6 @@ class TestPanelCarriesEveryAttributionProxy:
             trading_day=cycle_date,
         )
 
-        # One call for the declared universe (which already carries IWM), one
-        # for the remaining extra symbols (SPY, XLK) — never a third call for
-        # IWM specifically, since it was already part of the primary fetch.
+        # One call for the universe, which already holds IWM, and one for the rest (SPY, XLK).
         assert len(calls) == 2, calls
         assert "IWM" not in (calls[1] or [])

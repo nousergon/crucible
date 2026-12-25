@@ -1,16 +1,7 @@
-"""`LLM_CALLSITE_REGISTRY` coverage, measured by walking the code.
+"""`LLM_CALLSITE_REGISTRY` coverage, measured by finding call sites in the code, not in a list.
 
-Plan §2 row 7 / §4.8. The clause names the method as well as the result:
-coverage is "measured by a test that enumerates call sites from the code
-rather than from a list". A registry compared against a hand-maintained list
-of call sites is two lists agreeing with each other, which is what the audit
-found under every green check it examined.
-
-Phase 1 carries no LLM arms, so the registry is empty. That makes the second
-half of this module the load-bearing half: the enumerator is exercised against
-fixture trees that DO contain call sites, and it must report each of them.
-An enumerator that finds nothing in an empty package and would also find
-nothing in a full one is the dark-detector failure, not a passing gate.
+The enumerator also runs on fixture trees that contain call sites, since one that finds nothing
+in the package might find nothing anywhere.
 """
 
 from __future__ import annotations
@@ -56,15 +47,8 @@ class TestTheRegistry:
             assert site.max_usd_per_call > 0
 
     def test_every_row_names_a_DECLARED_capability_class(self) -> None:
-        """Principle 8: the registry addresses capability classes. A model id
-        here would put the lock-in one indirection away rather than remove it.
-
-        Asserted by membership in the allowlist, not by four vendor
-        substrings — and note that the shape this replaces was also a test
-        that could not fail: the registry is empty in phase 1, so its loop
-        body never ran, and it restated the same denylist `llm.py` carried.
-        The vacuity guard below is the part that makes the loop meaningful
-        when a row finally exists.
+        """A model id here would tie a call site to one vendor. Checked against the allowlist, not a
+        list of vendor names.
         """
         from crucible.llm import _capability_classes
 
@@ -76,23 +60,12 @@ class TestTheRegistry:
             )
 
     def test_the_allowlist_is_declared_and_non_empty(self) -> None:
-        """The guard on the test above: an allowlist read as empty, or a
-        registry file with no `capability_classes` key at all, would make
-        every membership assertion here vacuous in one direction and every
-        call refused in the other.
+        """An empty allowlist would make the membership test above vacuous.
 
-        `load_capability_classes()` — the file's OWN extra list, beyond the
-        bare router tiers — carries exactly the FAULT-INJECTION classes and
-        nothing else (`alpha-engine-config-I10343`). The phase-5 arms address
-        `high` and the judge addresses `ultra`, both already router TIER
-        GROUPS, so neither needs a row (`-I9970`, 2026-09-08); what does need
-        one is a class no tier group makes askable, which is what a
-        deliberately-broken group is. Pinned as an EQUALITY rather than a
-        non-emptiness check: this list is the surface a call site must not be
-        able to extend for itself, so a name appearing here without the
-        reasoning beside it in the file — and without a row in
-        `crucible.llm.FAULT_INJECTION_CAPABILITY_CLASSES` — is the drift worth
-        catching."""
+        `load_capability_classes()` lists only the fault-injection classes, because router tiers
+        such as `high` and `ultra` need no row. Pinned as an equality so a new class cannot be
+        added unnoticed.
+        """
         from crucible.llm import (
             FAULT_INJECTION_CAPABILITY_CLASSES,
             _capability_classes,
@@ -137,9 +110,7 @@ class TestCoverageOfThePackage:
 
 
 class TestTheEnumeratorCatchesWhatItMustCatch:
-    """Proof by fixture: each tree below contains a real call site, and the
-    audit must report it. These are what make the empty result above evidence
-    rather than a coincidence."""
+    """Each tree contains a real call site that the audit must report."""
 
     def test_an_unregistered_callsite_id_is_reported(self, tmp_path) -> None:
         _write(
@@ -166,8 +137,7 @@ class TestTheEnumeratorCatchesWhatItMustCatch:
         assert audit_call_sites(tmp_path, registry=REGISTERED) == []
 
     def test_a_computed_callsite_id_is_reported(self, tmp_path) -> None:
-        """An id a static reader cannot resolve is an id the spend join cannot
-        resolve either — the 18x cost undercount wore exactly this shape."""
+        """An id a static reader cannot resolve cannot be joined to spend either."""
         _write(
             tmp_path,
             "arm.py",
@@ -195,9 +165,9 @@ class TestTheEnumeratorCatchesWhatItMustCatch:
 
     @pytest.mark.parametrize("module", sorted(PROVIDER_MODULES))
     def test_reaching_a_provider_around_the_adapter_is_reported(self, tmp_path, module) -> None:
-        """The half that makes coverage mean anything: a call site that never
-        touches `crucible.llm.call` would otherwise be invisible to a registry
-        check, and it is exactly how spend escapes attribution."""
+        """A call that bypasses `crucible.llm.call` is invisible to a registry check, and its spend
+        is lost.
+        """
         _write(tmp_path, "arm.py", f"import {module}\n")
         findings = audit_call_sites(tmp_path, registry=REGISTERED)
         assert [f.kind for f in findings] == ["adapter_bypass"]

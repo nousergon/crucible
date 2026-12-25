@@ -1,57 +1,24 @@
-"""`crucible report` — the five-row attribution table, and nothing else.
-
-Normative source: plan §2 row 5 ("pinpoint underperformance"), §4.5.
+"""`crucible report`: the five-row attribution table, and nothing else (plan §2 row 5, §4.5).
 
     report/{trading_day}/attribution.json
 
-Five rows, always five, one per layer the verdict passes through: data
-freshness/coverage, the R slot's signal, the M slot's prediction, the S slot's
-portfolio alpha, and execution shortfall. Each is a `MetricRecord`
-(`krepis.metrics.MetricRecord`) carrying ``value``, a confidence interval,
-``n_samples`` against a declared floor, a ``baseline`` and a ``status``. That
-table IS the report card — the 32-stage evaluator is not carried.
+One row per layer the verdict passes through: data coverage, the R slot's signal, the M
+slot's prediction, the S slot's portfolio alpha, and execution shortfall. Each is a
+`krepis.metrics.MetricRecord`.
 
-**A row is never absent and never zero-by-default.** Where the producing layer
-has not run, the row carries one of `MetricRecord`'s declared not-measured
-states — ``N/A-NOT-RUN``, ``N/A-MISSING-INPUT``, ``N/A-LOW-N``,
-``N/A-NOT-IMPL`` — with a ``status_reason`` naming the artifact that is
-missing. The vocabulary is `krepis.metrics`'s own; nothing is invented here.
-Rendering an unmeasured layer as a number would be the failure principle 7
-names: *no data* is never rendered as green, and a five-row table with three
-rows in it is a report card that has quietly stopped grading three layers.
+**A row is never absent and never zero-by-default.** A layer that has not run carries one
+of `MetricRecord`'s ``N/A-*`` states and a ``status_reason`` naming the missing artifact.
 
-**Every row declares the span it was reduced over.** The document header
-carries the data-freshness window (row 1's, and the anchor the LLM cap is
-paced across); each row additionally carries ``window_trading_days``,
-``window_start`` and ``window_end``, because the layers settle at different
-rates and a single header window would have to be a lie about four rows to be
-true about one. A slot verdict settles on a 21-trading-day horizon at a weekly
-decision cadence, so the slot rows are graded over twelve trading weeks
-(:data:`SLOT_WINDOW_TRADING_DAYS`) — bounded, so no regime stays in the score
-forever, and declared, so the denominator travels with the number.
+**Every row declares its own window** (``window_trading_days``, ``window_start``,
+``window_end``), because the layers settle at different rates. The header's window is row
+1's.
 
-**The reducer computes nothing a producer already computes.** The coverage row
-is reduced from the ``universe_coverage_ratio`` MetricRecords that `data.daily`
-already emits; the slot rows are reduced from the verdict artifacts the arena
-already writes. A second implementation of a number is a second answer to the
-same question.
+**The reducer computes nothing a producer already computes.** Coverage comes from
+`data.daily`'s own MetricRecords and the slot rows from the arena's verdicts.
 
-**Rows two and three are the true rank IC §4.5 asks for.** They used to be
-named as realized excess return, carrying a ``plan_row`` field naming the
-§4.5 wording as an admission that the two disagreed: `shadow.v1` recorded
-only the selected names, not the ranked cross-section, so a rank correlation
-was not reconstructible from what was stored, and emitting an excess return
-under the name of a correlation would have been the ``avg_volume_20d``
-defect with a report card around it. `shadow.v2`
-(`crucible.slots.grading.ScoredCrossSection`, `cross_section.json` +
-`cross_section_settled.json`) persists the whole scored cross-section, so
-the R and M rows now reduce a per-date Spearman rank IC
-(`crucible.slots.grading.spearman_ic`) — the champion's score against the
-realized forward return, paired by ticker, over every settled decision date
-in the window — and ``plan_row`` is gone: the row's own name is the §4.5
-wording (`alpha-engine-config-I9778`). The S row is unchanged — portfolio
-alpha is a claim about realized return, not a ranking, so it stays
-`_slot_row`'s realized-excess-return reduction.
+The R and M rows are a rank IC from the settled cross-sections of `shadow.v2`
+(`alpha-engine-config-I9778`). The S row is realized excess return, because portfolio alpha
+is a claim about return and not a ranking.
 """
 
 from __future__ import annotations
@@ -100,73 +67,38 @@ __all__ = [
 
 ATTRIBUTION_SCHEMA_VERSION = "attribution.v1"
 
-#: The DATA-FRESHNESS window, in TRADING days (§4.12). One trading week: the
-#: coverage row is written weekly, so a window shorter than a week would
-#: leave sessions no report card ever looked at, and a longer one would let a
-#: dead day age out of view before the next report noticed it.
-#:
-#: **It is row 1's window, not the document's.** See :data:`SLOT_WINDOW_
-#: TRADING_DAYS` and ``window_scope`` below for why every row declares its
-#: own and what the alternative measured.
+#: The DATA-FRESHNESS window, in TRADING days (§4.12), for row 1 only. The report is weekly:
+#: a shorter window would leave sessions no report looked at, a longer one would hide a dead
+#: day.
 REPORT_WINDOW_TRADING_DAYS = 5
 
-#: The window the SLOT rows are graded over, in trading days: twelve trading
-#: weeks.
+#: The window the SLOT rows are graded over: twelve trading weeks.
 #:
-#: **Why the rows do not share row 1's five sessions.** A slot verdict is a
-#: settled decision date, and the arena decides weekly on a 21-trading-day
-#: horizon — so the five most recent sessions contain at most one decision
-#: date and none of them have settled. Clamping the slot rows to five
-#: sessions would make every slot row permanently ``N/A-LOW-N`` against a
-#: floor of :data:`SLOT_N_FLOOR`, which is a report card that has stopped
-#: grading three of its five layers.
-#:
-#: **Why it is not the champion's whole history either.** That is what this
-#: constant replaces, and it was measured on 2026-09-01: a document declaring
-#: ``window_trading_days: 5`` and sessions ``2026-08-24..2026-08-28`` carried
-#: an R row of ``n_samples = 8`` averaging verdicts back to January. A weekly
-#: report card whose slot rows are lifetime means under a five-session header
-#: is a number with the wrong denominator, and an unbounded window means no
-#: regime ever ages out of the champion's score.
-#:
-#: Sized off the floor rather than picked: :data:`SLOT_N_FLOOR` settled
-#: decision dates at a weekly cadence is 30 trading days, doubled so that a
-#: missed cycle does not drop the row below its floor. It is a quarter, which
-#: is also the shortest span over which a regime claim is worth making.
+#: Not five sessions, because verdicts settle on a 21-trading-day horizon and none of the last
+#: five could have. Not the champion's whole history, because then no regime ever leaves its
+#: score. :data:`SLOT_N_FLOOR` weekly decision dates are 30 trading days, doubled so that a
+#: missed cycle does not drop the row below its floor.
 SLOT_WINDOW_TRADING_DAYS = 60
 
-#: Settled decision dates a slot row needs before its value is read as a
-#: measurement rather than as noise. Below half of it the row is
-#: ``N/A-LOW-N``; between half and the floor `derive_status` returns WATCH,
-#: which is the honest reading of "a number with a CI wider than the effect".
+#: Settled decision dates a slot row needs before its value counts as a measurement. Below
+#: half of it the row is ``N/A-LOW-N``; between half and the floor it is WATCH.
 SLOT_N_FLOOR = 6
 
-#: Bootstrap resamples behind every confidence interval here, and the seed
-#: that makes them reproducible. A CI that moved between two runs over the
-#: same artifacts would make every replay diff unattributable.
+#: Bootstrap resamples behind every confidence interval here, and a fixed seed so that a
+#: replay gives the same interval.
 BOOTSTRAP_RESAMPLES = 2000
 BOOTSTRAP_SEED = 20260901
 
-#: Settled decision DATES a rank-IC row needs before its value is read as a
-#: measurement rather than as noise. Same number as :data:`SLOT_N_FLOOR` and
-#: for the same reason — both floor a count of settled dates in the same
-#: :data:`SLOT_WINDOW_TRADING_DAYS` window — kept as a separate name because
-#: the two rows floor DIFFERENT things (one arm-dates of excess return, one
-#: dates that cleared :data:`~crucible.slots.grading.CROSS_SECTION_MIN_NAMES`
-#: names each) and a shared constant would make that an accident rather than
-#: a fact.
+#: Settled decision DATES a rank-IC row needs. Its own name because it counts something else
+#: than :data:`SLOT_N_FLOOR`: dates that cleared
+#: :data:`~crucible.slots.grading.CROSS_SECTION_MIN_NAMES`.
 RANK_IC_N_FLOOR = SLOT_N_FLOOR
 
 
-#: `alpha-engine-config-I10417`: the rank every attribution row's status is
-#: reduced under, HIGHER IS WORSE. `GREEN` is the only status that keeps the
-#: table's grade `GREEN`. Every `N/A-*` status ranks WORSE than `RED` on
-#: purpose — "we could not verify this layer" must never render better than
-#: "we verified it and it failed", which is the same direction principle 7
-#: names for an absent reading generally. `krepis.metrics.StatusLiteral` is
-#: the source of this vocabulary (module docstring); a status this table
-#: does not know how to rank is refused by `worst_member` rather than
-#: defaulting to the best rank.
+#: The rank each row's status is reduced under, HIGHER IS WORSE
+#: (`alpha-engine-config-I10417`). Every `N/A-*` ranks WORSE than `RED`: "we could not verify
+#: this layer" must never look better than "it failed". `worst_member` refuses a status that
+#: is not here.
 GRADE_RANK: dict[str, int] = {
     "GREEN": 0,
     "WATCH": 1,
@@ -186,13 +118,9 @@ class RowSpec:
     module: str
     unit: str
     metric_type: MetricTypeLiteral
-    #: The arena slot whose champion this row grades, or None when the row is
-    #: reduced from the data layer or from the trader.
+    #: The arena slot whose champion this row grades, or None for the data and trader rows.
     slot: str | None
-    #: True for R and M: the row is a Spearman rank IC reduced from
-    #: `shadow.v2`'s settled cross-sections, not a realized excess return.
-    #: S stays excess return — portfolio alpha is a claim about what was
-    #: actually earned, not a ranking, so there is no rank to correlate.
+    #: True for R and M: a Spearman rank IC, not a realized excess return.
     rank_ic: bool = False
 
 
@@ -210,9 +138,7 @@ class AttributionDocument(TypedDict):
     grade_reason: str
 
 
-#: The five rows. Frozen and ordered: the table's shape is the clause, so a
-#: sixth row or a missing one is a change to this tuple, in the one place the
-#: reason for each row is written down.
+#: The five rows, frozen and ordered.
 ROWS: tuple[RowSpec, ...] = (
     RowSpec(
         name="data_coverage_ratio",
@@ -255,11 +181,8 @@ ROWS: tuple[RowSpec, ...] = (
 
 
 def attribution_members(rows: list[dict[str, object]]) -> list[MemberRow]:
-    """The five attribution rows, as `alpha-engine-config-I10417` members.
-
-    ``id`` is the row's own `name` (`data_coverage_ratio`, `signal_rank_ic_r`,
-    ...) — the report card's row names are already a stable id, so this is a
-    view, not a second identifier scheme.
+    """The five attribution rows as members, with the row's own `name` as ``id``
+    (`alpha-engine-config-I10417`).
     """
     return [
         MemberRow(id=str(r["name"]), value=r.get("value"), status=str(r["status"])) for r in rows
@@ -267,17 +190,10 @@ def attribution_members(rows: list[dict[str, object]]) -> list[MemberRow]:
 
 
 def attribution_grade(rows: list[dict[str, object]]) -> tuple[str, str]:
-    """The table's headline grade, and why — reduced over ``rows`` alone.
+    """The table's headline grade, and why: never greener than the worst row
+    (`alpha-engine-config-I10417`).
 
-    `alpha-engine-config-I10417`: never greener than the worst row. This is
-    the fix for the exact v1 shape the issue names — a weighted tile scored
-    RED was silently excluded from the headline grade because the old reader
-    only asked "did every row report something", never "what did it report".
-    A row is RED, once produced, PART of the grade, not merely present in a
-    count of rows that exist.
-
-    Callers never trust a cached `grade` field: they call this again over the
-    same `rows` the artifact carries (reconstructibility, I10417 clause 3).
+    Callers run this again over the artifact's `rows` instead of trusting its `grade` field.
     """
     members = attribution_members(rows)
     worst = worst_member(members, rank=GRADE_RANK)
@@ -295,9 +211,7 @@ def build_attribution(
 ) -> tuple[AttributionDocument, list[str]]:
     """Reduce the store into the five-row table. Returns (document, sources).
 
-    ``sources`` is every artifact key the reduction actually read, so the
-    caller records them as manifest inputs and `explain` can walk from a
-    report card back to the runs behind each row.
+    ``sources`` is every artifact key read, which the caller records as manifest inputs.
     """
     sessions = _window(trading_day)
     sources: list[str] = []
@@ -327,17 +241,13 @@ def build_attribution(
         "trading_day": trading_day.isoformat(),
         "generated_utc": _utc(now),
         "run_id": run_id,
-        # Row 1's window, and the anchor `crucible.track_e` paces the LLM
-        # cap across. NOT the document's window: the rows are graded over
-        # different spans because the layers settle at different rates,
-        # and each row carries its own `window_*` fields saying which.
+        # Row 1's window, and the anchor `crucible.track_e` paces the LLM cap across. Each row
+        # carries its own.
         "window_scope": "per-row",
         "window_trading_days": REPORT_WINDOW_TRADING_DAYS,
         "window_sessions": [d.isoformat() for d in sessions],
         "rows": rows,
-        # `alpha-engine-config-I10417`: the members list `grade` was
-        # reduced from, so a reader recomputes it (`attribution_grade`)
-        # rather than trusting the cached fields below.
+        # What `grade` was reduced from, so a reader can recompute it.
         "members": member_dicts(attribution_members(rows)),
         "grade": grade,
         "grade_reason": grade_reason,
@@ -348,13 +258,11 @@ def build_attribution(
 def rows_complete_metric(
     document: AttributionDocument, *, now: dt.datetime, source_path: str
 ) -> dict[str, object]:
-    """`components.yaml` declares this as `report`'s outcome signal.
+    """`report`'s outcome signal in `components.yaml`.
 
-    It counts the rows PRESENT, not the rows measured: a row that is honestly
-    ``N/A-NOT-RUN`` is a complete report card telling the truth, while a
-    missing row is the table having quietly stopped grading a layer. The
-    number of measured rows rides along in the reason, where it is read by a
-    person rather than compared against a threshold.
+    It counts the rows PRESENT, not the rows measured: an honest ``N/A-NOT-RUN`` row is
+    complete, and a missing row means a layer is no longer graded. The reason states how many
+    were measured.
     """
     rows = document["rows"]
     measured = [r for r in rows if not str(r["status"]).startswith("N/A")]
@@ -389,34 +297,15 @@ def _coverage_row(
     now: dt.datetime,
     sources: list[str],
 ) -> dict[str, object]:
-    """Freshness and coverage in one number, and it is one number on purpose.
+    """Freshness and coverage in one number.
 
-    **An absent session is absent, not an observation of zero.** The shape
-    here used to append 0.0 for every session with no `data.daily` manifest
-    and then report ``n_samples = len(sessions)`` against
-    ``n_floor = len(sessions)`` — so one real observation out of five read as
-    five samples, cleared its own floor, and carried a
-    ``bootstrap-percentile-2000`` interval computed over four numbers nobody
-    measured (reproduced 2026-09-01). ``n`` and a CI are claims about data,
-    and a zero-fill on an absent input is the exact defect §4.3 names.
+    **An absent session is absent, not an observation of zero.** The mean is over the sessions
+    that RAN, and the absent ones lower ``n_samples`` against a floor of the whole window, so
+    the row cannot be GREEN until the window is whole. Zero-filling would count samples nobody
+    measured (§4.3).
 
-    So the mean is taken over the sessions that RAN, and the sessions that
-    did not are what collapses ``n_samples`` against a floor of the full
-    window. That is not the "coverage of 100% computed over whatever arrived"
-    escape it looks like at first glance: with four of five sessions missing
-    the value may read 1.0, but ``n_samples = 1`` against ``n_floor = 5`` is
-    ``N/A-LOW-N``, the reason names every absent session, and the row can
-    never reach GREEN until the window is whole. Missing days degrade the
-    row's *evidence*, which is what they are, rather than its *value*, which
-    they are not.
-
-    A session whose `data.daily` run exists and FAILED still contributes 0.0:
-    that layer ran and covered nothing, which is a measurement.
-
-    When NO session in the window has a data.daily manifest at all, the row is
-    ``N/A-NOT-RUN`` rather than 0.0. A layer that never ran and a layer that
-    ran and covered nothing are different facts, and only the second is a
-    measurement.
+    A run that FAILED contributes 0.0: it ran and covered nothing. When NO session has a
+    manifest the row is ``N/A-NOT-RUN``.
     """
     observed: list[float] = []
     ran: list[dt.date] = []
@@ -491,37 +380,16 @@ def _slot_row(
     now: dt.datetime,
     sources: list[str],
 ) -> dict[str, object]:
-    """One slot's champion, graded on its own settled verdicts IN A WINDOW.
+    """One slot's champion, graded on its own settled verdicts IN A WINDOW
+    (:data:`SLOT_WINDOW_TRADING_DAYS`).
 
-    The population benchmark makes the baseline 0.0 without an argument: a
-    verdict's ``score_ratio`` is the selection's realized return minus the
-    equal-weight return of the population it drew from, so an arm with no edge
-    scores zero in expectation and the row's question is whether the champion
-    is distinguishable from a coin flip over the same names.
+    A verdict's ``score_ratio`` is the selection's realized return minus the equal-weight
+    return of the population it drew from, so an arm with no edge scores zero and the baseline
+    is 0.0.
 
-    **The window is declared and bounded** (:data:`SLOT_WINDOW_TRADING_DAYS`).
-    This used to read every verdict the champion had ever produced on or
-    before the trading day; the row then carried a lifetime mean under a
-    header declaring a five-session week. The window is twelve trading weeks
-    rather than the header's five sessions because a decision date settles on
-    a 21-trading-day horizon and the arena decides weekly — the five most
-    recent sessions hold no settled verdict at all — and each row now carries
-    ``window_trading_days``/``window_start``/``window_end``, so the span a
-    number was reduced over travels with the number instead of with the
-    document.
-
-    **Status calibration is two-state, deliberately, and says so here.**
-    ``target`` and ``red_line`` are both 0.0, so `krepis.metrics.derive_status`
-    returns RED for any champion whose bootstrap CI reaches zero and GREEN
-    only for one whose whole interval clears it. There is no amber band
-    between them, and there is no honest way to add one from this module: an
-    amber band needs a *minimum detectable effect* — a per-slot excess return
-    below which the champion is uninteresting rather than harmful — and the
-    plan declares none. SOTA is a pre-registered MDE per slot in the arena's
-    `ArenaConfig`; the delta is that inventing one here would be a threshold
-    with no provenance sitting between a report card and a promotion. The
-    conservative reading (not distinguishable from the population ⇒ RED) is
-    the one that cannot render *no evidence* as green.
+    **Status is two-state, deliberately**: RED for any champion whose bootstrap CI reaches zero,
+    GREEN when the whole interval clears it. An amber band would need a minimum detectable
+    effect per slot, which the plan does not declare.
     """
     pointer_key = champion_key(spec.slot or "")
     window = _window(trading_day, SLOT_WINDOW_TRADING_DAYS)
@@ -625,44 +493,18 @@ def _rank_ic_row(
     now: dt.datetime,
     sources: list[str],
 ) -> dict[str, object]:
-    """R and M: the champion's TRUE rank IC, reduced from `shadow.v2`.
+    """R and M: the champion's rank IC, reduced from `shadow.v2`'s settled cross-sections at
+    ``experiments/{arm}/{day}/cross_section_settled.json`` (`alpha-engine-config-I9778`).
 
-    Replaces the realized-excess-return stand-in this row used to carry
-    under a ``plan_row`` of "signal IC (R)" / "prediction IC (M)"
-    (`alpha-engine-config-I9778`). `shadow.v1` recorded only the top-N
-    selection, so a rank correlation was not reconstructible from what was
-    stored; `crucible.slots.grading.ScoredCrossSection` now persists the
-    whole scored cross-section, settled once each decision date's horizon
-    passes, at ``experiments/{arm}/{day}/cross_section_settled.json``.
+    **One IC per settled date, then aggregated across the window**, so that a date with a large
+    population does not dominate the mean. ``n_samples`` counts the DATES that gave an IC.
 
-    **One IC per settled date, then aggregated across the window** — the
-    same two-stage shape :func:`_slot_row` uses for excess return, for the
-    same reason: a rank IC is a per-date measurement (score vs. realized
-    return, paired by ticker, within one cross-section) and averaging raw
-    ticker pairs across dates would let a date with an unusually large
-    population dominate the mean. ``n_samples`` is the count of DATES that
-    produced an IC, against :data:`RANK_IC_N_FLOOR` — a separate axis from
-    :data:`~crucible.slots.grading.CROSS_SECTION_MIN_NAMES`, the floor on
-    names WITHIN one date's cross-section below which that date contributes
-    no IC at all. `crucible.slots.grading.spearman_ic` enforces two distinct
-    skip conditions (:class:`~crucible.slots.grading.RankICSkip`) rather than
-    one: too few paired names, or a paired-but-DEGENERATE cross-section — a
-    constant score or a constant realized return, whose correlation is
-    undefined rather than zero. Neither skip contributes a value OR
-    increments ``n_samples``: a date that carries no information does not
-    count as an observation, even when it clears
-    :data:`~crucible.slots.grading.CROSS_SECTION_MIN_NAMES`
-    (`alpha-engine-config-I9778` review, finding 1 — a constant-ranker date
-    was previously scored as a real ``ic=0.0`` and could clear
-    :data:`RANK_IC_N_FLOOR` on its own, turning a `WATCH` row `GREEN`). This
-    function counts and reports both skip reasons separately in
-    ``status_reason``, so a low n is legible rather than merely low.
+    `crucible.slots.grading.spearman_ic` skips a date for one of two reasons
+    (:class:`~crucible.slots.grading.RankICSkip`): too few paired names, or a constant score or
+    return, whose correlation is undefined rather than zero. A skipped date adds no value and
+    does not count in ``n_samples``. ``status_reason`` reports the two separately.
 
-    **No backfill was performed** (plan §4.5's explicit instruction on this
-    clause): `cross_section_settled.json` exists only for cycles run after
-    `shadow.v2` shipped, so the first weeks after rollout show climbing n
-    against the floor rather than a false GREEN or a fabricated history —
-    that IS the honest first true-IC week, not a defect in it.
+    There is no backfill: cycles before `shadow.v2` have no settled cross-section.
     """
     pointer_key = champion_key(spec.slot or "")
     window = _window(trading_day, SLOT_WINDOW_TRADING_DAYS)
@@ -713,13 +555,8 @@ def _rank_ic_row(
             skipped_low_names += 1
             continue
         if result is RankICSkip.DEGENERATE:
-            # Undefined correlation (constant score or constant realized
-            # return): this date carries NO information and must not be
-            # counted toward n_samples, even though it cleared
-            # CROSS_SECTION_MIN_NAMES. Reported separately from
-            # skipped_low_names so a status_reason never conflates "too
-            # little data to pair" with "paired, but the pairing measured
-            # nothing" (alpha-engine-config-I9778 review, finding 1).
+            # An undefined correlation carries NO information, so it must not count toward
+            # n_samples.
             skipped_degenerate += 1
             continue
         sources.append(key)
@@ -794,31 +631,17 @@ def _execution_row(
     now: dt.datetime,
     sources: list[str],
 ) -> dict[str, object]:
-    """Execution shortfall — the trader's row, reduced from what the trader filed.
+    """Execution shortfall, reduced from the `execution_shortfall.v1` the trader files per session
+    (`alpha-engine-config-I10652`). The harness never reaches into the trader.
 
-    `alpha-engine-config-I10652`. The row arrives the way every other
-    producer's does: the trader writes `execution_shortfall.v1` per session
-    (per-order implementation shortfall against the price at the SIZING
-    DECISION instant, plus a `MetricRecord`), and this reducer pools the
-    window's orders. The harness never reaches into the trader.
-
-    **"When present" is absence semantics, and each absence is named.**
-
-    * No artifact for any session in the window → ``N/A-NOT-RUN``: the trader
-      is switched off, which the harness must tolerate (plan §3).
-    * Artifacts, but every one says ``no_orders`` → ``N/A-LOW-N`` with the
-      reason saying no order was placed — a fact, not a failure.
-    * Any session says ``not_computed`` → ``RED``: orders were placed and
-      shortfall was not measured, which is a producer failure and must never
-      read as a quiet week.
-    * A session whose fills are ``simulated_close`` (the staging trader's
-      simulated router, `alpha-engine-config-I12685`) is NAMED and never
-      pooled: nothing simulated reads as a measured shortfall.
-    * Otherwise the value is the NOTIONAL-WEIGHTED shortfall in bps, with a
-      weighted bootstrap CI, graded lower-is-better against the declared band
-      (``target`` = baseline, ``red_line`` = upper). The absolute companions —
-      filled notional and shortfall in dollars — ride on the row, because a
-      ratio alone renders healthy on a book that has collapsed to nothing.
+    * No artifact for any session: ``N/A-NOT-RUN``, the trader is switched off (plan §3).
+    * Every one says ``no_orders``: ``N/A-LOW-N``, a fact and not a failure.
+    * Any session says ``not_computed``: ``RED``. Orders were placed and not measured.
+    * A ``simulated_close`` session (staging, `alpha-engine-config-I12685`) is NAMED and never
+      pooled.
+    * Otherwise the NOTIONAL-WEIGHTED shortfall in bps with a weighted bootstrap CI, lower is
+      better. The notional and the dollars ride on the row, because a ratio alone looks healthy
+      on a book that has collapsed.
     """
     window = _window(trading_day)
     days = [d.isoformat() for d in window]
@@ -963,17 +786,8 @@ def _row(
 ) -> dict[str, object]:
     """Assemble one row, and REFUSE to emit one that is not a MetricRecord.
 
-    ``forced_status`` exists for one case only: a producer that says it FAILED
-    (the execution row's ``not_computed``). `derive_status` grades a value, and
-    a failure is not a value — so the failure is stated rather than inferred
-    from whatever figure the healthy sessions happened to produce.
-    ``extra`` carries a row's absolute companions beside its ratio.
-
-    Built as a `krepis.metrics.MetricRecord` and dumped back to a dict, so the
-    row's status vocabulary, its unit-when-value rule and its required fields
-    are enforced by the shared contract rather than by this module agreeing
-    with it. A row that is not a MetricRecord raises here rather than reaching
-    the artifact, where the console would render whatever it was given.
+    ``forced_status`` is only for a producer that says it FAILED, because `derive_status` grades
+    a value and a failure is not one. ``extra`` carries a row's absolute companions.
     """
     low, high = ci
     status = derive_status(
@@ -1011,10 +825,7 @@ def _row(
     )
     row = cast(dict[str, object], json.loads(record.model_dump_json()))
     row["baseline"] = baseline
-    # Every row declares the span it was reduced over. A row whose window is
-    # only stated in the document header is a row that can silently be read
-    # over a different span than the header claims — measured 2026-09-01, the
-    # three slot rows were lifetime means under a five-session header.
+    # Every row declares the span it was reduced over.
     row["window_trading_days"] = None if window is None else len(window)
     row["window_start"] = None if window is None else window[0].isoformat()
     row["window_end"] = None if window is None else window[-1].isoformat()
@@ -1030,11 +841,7 @@ def _row(
 
 
 def _window(trading_day: dt.date, length: int = REPORT_WINDOW_TRADING_DAYS) -> list[dt.date]:
-    """The ``length`` trading sessions ending at ``trading_day``, inclusive.
-
-    Trading days (§4.12), never calendar days, so a holiday week is four
-    sessions of five rather than five days of which one can never arrive.
-    """
+    """The ``length`` trading sessions ending at ``trading_day``, inclusive (§4.12)."""
     if length < 1:
         raise ValueError(f"a window is a count of sessions and is at least 1; got {length}")
     days = [trading_day]
@@ -1044,27 +851,18 @@ def _window(trading_day: dt.date, length: int = REPORT_WINDOW_TRADING_DAYS) -> l
 
 
 def _min_active_arms_note(store: Store, slot: str, window: list[dt.date]) -> str | None:
-    """§10.1 / `alpha-engine-config-I10636`: fold the floor finding into the
-    row's own reason, so a reader of the report does not have to separately
-    open the `arena_cycle` artifact to learn a slot cannot produce a
-    comparison at all.
+    """Folds the arena's minimum-active-arms finding into the row's reason, so a reader learns
+    that a slot cannot produce a comparison (§10.1, `alpha-engine-config-I10636`).
 
-    Walks the SAME window `_slot_row` already computed, most recent day
-    first — no new listing primitive, and no claim about a cycle outside the
-    span the row itself declares. Silent (returns None) once the slot clears
-    the floor, or when it has not run a graded cycle in the window at all;
-    either is already stated by the row's other branches (no verdicts, N/A).
+    Reads the row's own window, most recent day first. None when the slot clears the floor or
+    ran no graded cycle.
     """
     for day in reversed(window):
         key = arena_cycle_key(slot, day.isoformat())
         if not store.exists(key):
             continue
         cycle = _read_json(store, key)
-        # `alpha-engine-config-I9847` (wave 2): validated through
-        # `ArenaCycleDocument` before being dict-indexed below — a cycle
-        # that parses but does not conform used to read `finding = None`
-        # via plain `.get()` and this note went silent, which is the same
-        # false-fine reading `extra="forbid"` exists to refuse elsewhere.
+        # Validated, because a malformed cycle would otherwise read as "no finding".
         if cycle is not None:
             try:
                 ArenaCycleDocument.model_validate(cycle)
@@ -1081,11 +879,7 @@ def _min_active_arms_note(store: Store, slot: str, window: list[dt.date]) -> str
 
 
 def _read_json(store: Store, key: str) -> dict[str, object] | None:
-    """One artifact, or None when it is absent. A corrupt one RAISES.
-
-    Absence and corruption are different facts: returning None for both would
-    let a truncated manifest render as a session that simply did not run.
-    """
+    """One artifact, or None when it is absent. A corrupt one RAISES."""
     if not store.exists(key):
         return None
     # STRICT face of the one reader: corrupt RAISES, with the key named.
@@ -1095,18 +889,8 @@ def _read_json(store: Store, key: str) -> dict[str, object] | None:
 def _read_champion_pointer(store: Store, key: str) -> dict[str, object] | None:
     """The champion pointer at ``key``, or None when absent. A corrupt one RAISES.
 
-    `alpha-engine-config-I9847` (wave 2): `_slot_row`/`_rank_ic_row` used to
-    index `pointer["arm_id"]` straight off `_read_json`'s raw dict — a
-    pointer missing `arm_id` (or carrying it renamed) raised a bare
-    `KeyError` at that indexing line rather than the named-field failure
-    `crucible.champion.ChampionPointer.from_dict`'s callers already get.
-    Validated through `crucible.models.ChampionPointerDocument`, the same
-    model `crucible.champion` validates a payload against — this function
-    does not call into `crucible.champion` itself: that module's readers
-    additionally enforce the promotion GATES (attestation PASS, producing
-    run status `ok`), which is a business rule this report card must not
-    apply — a champion failing those gates is still the champion the report
-    is describing, not one this reader gets to refuse.
+    Validated against `ChampionPointerDocument` and not read through `crucible.champion`, whose
+    promotion GATES do not apply here: a champion that fails them is still the one described.
     """
     pointer = _read_json(store, key)
     if pointer is None:
@@ -1127,12 +911,7 @@ def _metric_value(manifest: dict[str, object], name: str) -> float | None:
 
 
 def _ci_phrase(low: float | None, high: float | None) -> str:
-    """The interval in words, or why there is none.
-
-    A single observation has no interval, and saying so is not the same as
-    omitting the phrase: a reason that silently drops the CI reads as a
-    measurement whose interval nobody bothered to print.
-    """
+    """The interval in words, or why there is none."""
     if low is None or high is None:
         return (
             "no confidence interval — a single observation has none, identical "
@@ -1145,9 +924,7 @@ def _ci_phrase(low: float | None, high: float | None) -> str:
 def _bootstrap_ci(values: list[float]) -> tuple[float | None, float | None]:
     """A seeded 95% percentile bootstrap interval over ``values``.
 
-    Seeded and fixed-size, so the same artifacts produce the same interval on
-    every replay. A single observation has no interval — reported as None
-    rather than as a zero-width one, which would read as certainty.
+    None for a single observation, because a zero-width interval would read as certainty.
     """
     if len(values) < 2:
         return (None, None)
@@ -1161,13 +938,8 @@ def _bootstrap_ci(values: list[float]) -> tuple[float | None, float | None]:
     low = means[int(0.025 * BOOTSTRAP_RESAMPLES)]
     high = means[int(0.975 * BOOTSTRAP_RESAMPLES) - 1]
     if low == high:
-        # Every resample produced the same mean, which happens when every
-        # observation is identical. The interval is zero-width, and a
-        # zero-width interval is not certainty — it is a bootstrap with
-        # nothing to resample. Emitting it would put GREEN on the row off an
-        # interval the method could not have produced, and would stamp
-        # `ci_method: bootstrap-percentile-2000` on a claim the bootstrap did
-        # not make. None, and `_ci_phrase` says why.
+        # Identical observations leave the bootstrap nothing to resample, and a zero-width interval
+        # would put GREEN on the row.
         return (None, None)
     return (low, high)
 

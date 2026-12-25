@@ -1,28 +1,13 @@
-"""`crucible <job>` — the one entry point.
-
-Normative source: plan §4.1, §10.8.
+"""`crucible <job>`, the one entry point (plan §4.1, §10.8).
 
     crucible <job> [--date YYYY-MM-DD] [--dry-run] [...job options]
 
-Identical behaviour on a laptop, in a Lambda and on a spot instance: a job is
-a Python function, and the scheduler only calls it. Control flow lives in
-Python and is tested with pytest, not in a state machine — this is what
-replaces the 465 states.
+It behaves the same on a laptop, in a Lambda and on a spot instance: a job is a Python
+function, and the scheduler only calls it. argparse and not typer, to carry one
+dependency less.
 
-**argparse, not typer.** Typer is a nicer surface and a dependency we would
-carry forever for thirteen subcommands with a handful of flags each. Fewer
-things to maintain, and one less import on a Lambda cold start (principle 6).
-The delta is hand-written `--help` text; the parser below carries it.
-
-**Every job runs through `crucible.runner.run_job`.** That is not a
-convention: it is where the manifest guarantee lives, and a job invoked
-around it would produce no telemetry on the path where telemetry matters.
-
-Every job in `JOBS` dispatches to a real handler: the ones this module
-defines, the track modules' (`crucible.track_c`, `crucible.track_e`,
-`crucible.track_f`, `crucible.morning`), and `crucible.track_a.HANDLERS`,
-merged in by `HANDLERS.update(TRACK_A_HANDLERS)` below. A job without a
-handler does not belong in `JOBS`: `tests/test_cli_and_alerts.py` fails on one.
+Every job runs through `crucible.runner.run_job`, which is what guarantees a manifest.
+Every job in `JOBS` has a handler (`tests/test_cli_and_alerts.py`).
 """
 
 from __future__ import annotations
@@ -88,12 +73,8 @@ __all__ = [
 class JobSpec:
     """One CLI job: its name, its one-line help, and whether it is scheduled.
 
-    ``scheduled`` is here rather than only in `components.yaml` so the two
-    can be checked against each other. A scheduled job whose absence nothing
-    watches is the blindness §4.6 exists to remove. The check is
-    `tests/test_components_registry.py::TestCoverage::test_the_cli_and_the_registry_agree_about_what_is_scheduled`
-    (`alpha-engine-config-I11041`). Until it existed, `promote`, `explain` and
-    `gate` had all drifted to `False` while the registry scheduled them.
+    ``scheduled`` must agree with `components.yaml`
+    (`tests/test_components_registry.py::TestCoverage`, `alpha-engine-config-I11041`).
     """
 
     name: str
@@ -101,11 +82,8 @@ class JobSpec:
     scheduled: bool
 
 
-#: The money-path hash-chain verifier's own tracker issue (`crucible-PR240`)
-#: — a HISTORICAL, non-phase issue that `crucible.gate.phase_tracker` can
-#: never derive, so `tests/test_no_stale_tracker_literals.py` requires this
-#: shape (a plain `int`, read at f-string time) rather than a literal
-#: `"alpha-engine-config-I10414"` anywhere a user-facing string can carry it.
+#: The tracker issue of the money-path chain verifier. An `int`, because
+#: `tests/test_no_stale_tracker_literals.py` refuses a full reference in a runtime string.
 _MONEY_PATH_CHAIN_ISSUE = 10414
 
 
@@ -113,32 +91,17 @@ def _money_path_chain_tracker() -> str:
     return f"alpha-engine-config-I{_MONEY_PATH_CHAIN_ISSUE}"
 
 
-# --------------------------------------------------------------------------
-# track-B handlers.
-# --------------------------------------------------------------------------
+# ── Track-B handlers ───────────────────────────────────────────────────────
 
 
 def _resolve_store(args: argparse.Namespace) -> Store:
-    """The store this invocation writes to.
+    """The store this invocation writes to: `--store`, then `CRUCIBLE_STORE`.
 
-    `--store` wins, then `CRUCIBLE_STORE`. An `s3://` URI is the S3 backend; a
-    path is the laptop backend. There is no default root: a job that silently
-    wrote into the current working directory would produce artifacts nobody
-    could find and a manifest that named them confidently.
+    There is no default root, because a job that wrote into the current directory would leave
+    artifacts nobody could find. A missing store is a usage error here, not a traceback.
 
-    The resolution itself lives in `crucible.store.open_store` — one factory,
-    so `--store` means the same thing to every job and to
-    `python -m crucible.deploy`, which does not go through this CLI. All this
-    adds is the CLI's exit convention: a missing store is a usage error, and
-    a traceback for one is noise in front of a one-line fix.
-
-    WRITE-CAPTURING when `--dry-run` is set (alpha-engine-config-I9922 N1,
-    then -I11012) — the store this returns is the one every handler writes
-    through, so this is where `--dry-run`'s own CLI help ("write nothing")
-    becomes true for every job rather than only the ones whose handler body
-    happened to check it. A capturing store RECORDS each write instead of
-    performing it, so a rehearsal exercises the real body and fails the way
-    the run fails, rather than raising on the first write it attempts.
+    With `--dry-run` the store RECORDS each write instead of performing it, so the job's real
+    body runs and fails where the real run would (`alpha-engine-config-I11012`).
     """
     from crucible.store import open_store
 
@@ -153,9 +116,8 @@ def _resolve_store(args: argparse.Namespace) -> Store:
 def _newer_pointer_as_of(store: Store, slot: str, as_of: str) -> str | None:
     """The live pointer's `as_of` when it is later than ``as_of``, else ``None``.
 
-    Read from the document itself rather than through `read_champion`, whose
-    serving gates (producing run, attestation) answer a different question:
-    an operator-seated pointer is still the newest decision for its slot.
+    Read from the document and not through `read_champion`, whose serving gates answer a
+    different question.
     """
     from crucible.documents import load_store_document
 
@@ -168,12 +130,7 @@ def _newer_pointer_as_of(store: Store, slot: str, as_of: str) -> str | None:
 
 
 def _promote(args: argparse.Namespace) -> int:
-    """`crucible promote --slot <s> [--revert-to <arm> --reason <why>]`.
-
-    Runs through `run_job` like every other job, so the manifest exists on
-    both paths — including the one where the arena raises
-    `TrainingIntegrityError` and the whole slot fails (policy §3).
-    """
+    """`crucible promote --slot <s> [--revert-to <arm> --reason <why>]`."""
     import os
 
     from crucible.promote import (
@@ -187,13 +144,9 @@ def _promote(args: argparse.Namespace) -> int:
     from crucible.slots import get_slot
 
     spec = get_slot(args.slot)
-    # `alpha-engine-config-I11452`: a slot module MAY declare an outcome that
-    # stands in for acting on a cycle — read off the module, the way
-    # `crucible.slots.dispatchable_slots` reads `produce`/`grade`, so no slot
-    # name is branched on here. Only S declares one today: no M champion
-    # pointer, or the warm-up week `experiment.grade[s]` declared on its own
-    # manifest. Anything the hook does not declare takes the ordinary path
-    # below, including every refusal `read_graded_cycle` makes.
+    # A slot module MAY declare an outcome that stands in for acting on a cycle, so no slot name
+    # is branched on here (`alpha-engine-config-I11452`). Only S does: no M champion pointer,
+    # or its declared warm-up week. Anything else takes the ordinary path below.
     declared_outcome = getattr(
         importlib.import_module(f"crucible.slots.{spec.module}"), "declared_promote_outcome", None
     )
@@ -204,44 +157,28 @@ def _promote(args: argparse.Namespace) -> int:
             "reason cannot be reviewed later (principles.md §2.1)."
         )
     if revert_to and getattr(args, "dry_run", False):
-        # Refused BEFORE the store is even opened (alpha-engine-config-I9935):
-        # a revert is a real pointer move with a recorded reason, a dry run
-        # writes nothing, and the two flags together are not a request the CLI
-        # can honour either way. Before this refusal the combination silently
-        # reverted for real (then, after the read-only store landed, died at
-        # the first write with a store error that named neither flag).
+        # Refused before the store is opened: a revert is a real pointer move and a dry run writes
+        # nothing, so the two flags together mean nothing (`alpha-engine-config-I9935`).
         raise SystemExit(
             "--revert-to is an operator action; --dry-run has no effect on it — drop one "
             "flag. A revert moves the champion pointer for real and records why; a dry "
             "run writes nothing. Asking for both at once is refused rather than guessed."
         )
     store = _resolve_store(args)
-    # `alpha-engine-config-I9759`: four slots, one job name, one trading day,
-    # four writers — exactly `crucible.keys.manifest_key`'s discriminator case,
-    # and the one `experiment.run`/`experiment.grade` already take. Without it
-    # every slot's promote wrote `runs/promote/{day}/run.json` and the last one
-    # to run silently erased the other three; once promote became an arc stage
-    # (`crucible.weekly.ARC_SLOT_JOBS`) that collision would happen every
-    # Saturday. It is also what the pointer's own `manifest_key` must name, or
-    # `explain` walks a promotion back to a manifest belonging to another slot.
+    # Four slots share one job name and one trading day, so the slot is the manifest's
+    # discriminator. The pointer's own `manifest_key` must name the same key.
     promote_manifest = _promote_manifest_key("promote", args.trading_day, discriminator=args.slot)
 
     def job(ctx: RunContext) -> None:
         as_of = ctx.trading_day.isoformat()
-        # `alpha-engine-config-I10506`: neither call below used to receive a
-        # `code_sha` at all, so `crucible.promote`'s own `code_sha or "0" * 40`
-        # fallback fired on EVERY real invocation and every champion pointer
-        # this harness ever wrote carried the placeholder. `run_job` already
-        # resolves the same value for THIS run's own manifest
-        # (`crucible.runner.resolve_code_sha`, before `job(ctx)` runs — so a
-        # box that cannot measure it never reaches here at all); resolved a
-        # second time here because `RunContext` does not carry it.
+        # `run_job` resolves the same value for this run's manifest, but `RunContext` does not carry
+        # it, and without it every champion pointer holds a placeholder sha
+        # (`alpha-engine-config-I10506`).
         code_sha = resolve_code_sha()
         if revert_to:
             pointer = revert_champion(
                 spec=spec,
-                # The register only: a revert must not need score series
-                # (see `crucible.promote.load_arm_register`).
+                # The register only: a revert must not need score series.
                 register=load_arm_register(store, args.slot),
                 store=store,
                 arm_id=revert_to,
@@ -256,32 +193,21 @@ def _promote(args: argparse.Namespace) -> int:
             return
 
         if declared_outcome is not None and declared_outcome(ctx) is not None:
-            # The declared row is on this run's manifest; there is no cycle
-            # to act on and no pointer to move. Deliberately NO `pointer_moved`
-            # row: a slot that could not be graded has not held its pointer
-            # on evidence, and the phase-3 promotion clause must not read one.
+            # Deliberately no `pointer_moved` row: a slot that could not be graded has not held its
+            # pointer on evidence, and the phase-3 promotion clause must not read one.
             return
 
         inputs = load_slot_inputs(store, args.slot, as_of=as_of)
-        # `alpha-engine-config-I11084`: a promote for a day OLDER than the
-        # live pointer's `as_of` -- a replay of a past arc, or a late re-run --
-        # still decides, but writes nothing: no pointer, no retirement, no
-        # experiments row. Its cycle was graded against today's incumbent,
-        # so acting on it would move the pointer backwards in time over a
-        # promotion a later cycle already made.
+        # A promote for a day OLDER than the live pointer still decides but writes nothing. Its
+        # cycle was graded against today's incumbent, so acting on it would move the pointer
+        # backwards over a later promotion (`alpha-engine-config-I11084`).
         superseded_by = _newer_pointer_as_of(store, args.slot, as_of)
-        # `alpha-engine-config-I12024`: a slot benched by ruling still DECIDES
-        # — the graded cycle is read and the decision taken, so the verdict is
-        # on the record — but writes nothing. The pointer the trader's
-        # served-day clock is counted on stays where the ruling found it, and
-        # the `pointer_moved` row below names the bench as its reason.
+        # A slot benched by ruling still DECIDES, so the verdict is on record, but writes nothing.
+        # The `pointer_moved` row below names the bench (`alpha-engine-config-I12024`).
         bench = active_bench(store, args.slot, as_of)
-        # `alpha-engine-config-I10679`: the cycle `experiment.grade` computed
-        # an hour earlier, read back rather than recomputed — the pointer
-        # decision, the retirement verdicts and the serving preconditions
-        # (the M behavioural veto, the S contamination attestation) are ALL
-        # already inside it. `read_graded_cycle` also refuses loudly if that
-        # run's own manifest is absent, failed, or does not claim the cycle.
+        # The cycle `experiment.grade` computed, read back and not recomputed: the decision, the
+        # retirements and the serving preconditions are already in it. Raises when that run's
+        # manifest is absent, failed, or does not claim the cycle (`alpha-engine-config-I10679`).
         graded_cycle = read_graded_cycle(store, args.slot, as_of)
         result = run_promotion(
             spec=spec,
@@ -296,20 +222,10 @@ def _promote(args: argparse.Namespace) -> int:
             code_sha=code_sha,
         )
         if args.dry_run:
-            # `run_promotion(store=None)` already wrote nothing (promote.py's
-            # own docstring: "a caller grading in memory ... gets the same
-            # decision and writes nothing"); `result.keys_written` is empty,
-            # so `_record_written` would be a no-op here regardless. Skipped
-            # explicitly rather than relied on implicitly, since `run_job`
-            # itself now also skips the manifest write on `dry_run=True`
-            # (alpha-engine-config-I9922) — before that fix this branch's
-            # sibling call still wrote an `ok` manifest for a promotion that
-            # never happened.
+            # `run_promotion(store=None)` wrote nothing, so there is nothing to record.
             return
         if superseded_by is not None:
-            # Deliberately NOT `pointer_moved`: a day that could not act on
-            # its own cycle has neither moved nor held the pointer on
-            # evidence, and the phase-3 promotion clause must not read one.
+            # Deliberately NOT `pointer_moved`, for the reason above.
             ctx.record_metric(
                 {
                     "name": "pointer_write_superseded",
@@ -332,10 +248,8 @@ def _promote(args: argparse.Namespace) -> int:
             )
             return
         if bench is not None:
-            # A verdict-backed NON-promotion: the cycle was graded and read,
-            # the pointer was held, and the reason names the ruling that held
-            # it. The phase-3 `m_promotion_or_verdict_backed_non_promotion`
-            # clause reads exactly this row through its existing reader.
+            # A verdict-backed NON-promotion: the cycle was graded and the reason names the ruling
+            # that held the pointer. The phase-3 clause reads this row.
             ctx.record_input(
                 bench.key, store.get_bytes(bench.key), schema_version=SLOT_BENCH_SCHEMA_VERSION
             )
@@ -364,9 +278,8 @@ def _promote(args: argparse.Namespace) -> int:
             )
             return
         _record_written(ctx, store, result.keys_written)
-        # §11: the console renders "cycles since the pointer last moved", and
-        # a pointer that has never moved on evidence is a FINDING. It can only
-        # be that if the movement is a metric rather than a log line.
+        # §11: the console renders "cycles since the pointer last moved", and a pointer that never
+        # moves on evidence is a finding.
         ctx.record_metric(
             {
                 "name": "pointer_moved",
@@ -382,13 +295,7 @@ def _promote(args: argparse.Namespace) -> int:
             }
         )
 
-    # `--revert-to` always writes for real — an explicit operator-authority
-    # action, `reason` mandatory. `--revert-to --dry-run` is refused above
-    # before the store opens, so by this line `dry_run` implies "not a
-    # revert": a revert always reaches `run_job` with `dry_run=False` and gets
-    # its manifest, and a dry run never reaches the revert branch at all. The
-    # `and not revert_to` this used to carry was the guard against a real
-    # pointer move with no manifest; the refusal makes that state unreachable.
+    # A revert always reaches this with `dry_run=False`: the pair is refused above.
     run_job(
         "promote",
         job,
@@ -402,29 +309,15 @@ def _promote(args: argparse.Namespace) -> int:
 
 
 def _fault_record(args: argparse.Namespace) -> int:
-    """`crucible fault.record --fault <id> --outcome <kind> [--target-job <job>
-    --run-id <ulid> --bus-key <key>] --date <trading-day>`.
+    """`crucible fault.record`: files the record that
+    `crucible.gate._clause_fault_injection_against_scheduled_path` reads
+    (`alpha-engine-config-I10320`).
 
-    Files the durable record `crucible.gate._clause_fault_injection_against_
-    scheduled_path` reads (`alpha-engine-config-I10320`/`-I10322`/`-I10327`).
-    Runs through `run_job` like every other job (AGENTS.md rule 1), so a
-    refusal — no matching manifest, one whose status the outcome forbids, an
-    `ok` manifest with no transient-class retry, a bus key the store does not
-    hold, a bus key on an `absorbed` record, or a probe that did not observe
-    what it required — is itself a fully-telemetered `status: failed` run of
-    THIS job, not a bare traceback.
+    `crucible.faults.record_fault` decides which flags `--outcome` allows, and its refusals
+    name the flag. A copy of that table in the parser would drift.
 
-    **Which flags are legal is decided by `--outcome`, in
-    `crucible.faults.record_fault`, not here.** argparse cannot express "one
-    of these three field sets", and a second copy of the matrix in the parser
-    would be the half that drifts; the CLI passes what it was given and the
-    producer refuses. The refusal messages name the flag.
-
-    `--date` is required explicitly rather than defaulting to "the last
-    completed trading day" the way every other job's does: this record must
-    name the EXACT day the fault was induced against, and a wall-clock
-    default would silently file it under the wrong key the first time this
-    command is run on a different day than the exercise it describes.
+    `--date` is required, because the record names the exact day the fault was induced on and
+    a default would file it under the wrong key.
     """
     if not getattr(args, "date", None):
         raise SystemExit(
@@ -457,9 +350,8 @@ def _fault_record(args: argparse.Namespace) -> int:
         trading_day=args.trading_day,
         dry_run=bool(args.dry_run),
         run_mode=getattr(args, "run_mode", None),
-        # One manifest per INVOCATION, not per trading day: this job is on
-        # demand, so nothing bounds how often it runs on one day
-        # (`alpha-engine-config-I11033`; `crucible.runner.invocation_discriminator`).
+        # One manifest per INVOCATION: nothing bounds how often an on-demand job runs on one day
+        # (`alpha-engine-config-I11033`).
         discriminator=invocation_discriminator,
     )
     print(json.dumps({"run_id": ctx.run_id, "outputs": [o["key"] for o in ctx.outputs]}, indent=2))
@@ -467,13 +359,10 @@ def _fault_record(args: argparse.Namespace) -> int:
 
 
 def _migrate_code_sha(args: argparse.Namespace) -> int:
-    """`crucible migrate.code_sha [--dry-run] [--store URI]`.
+    """`crucible migrate.code_sha [--dry-run] [--store URI]`: prints the report of
+    `crucible.migrate.run_migrate_code_sha`.
 
-    Not run through `run_job` (see the note beside its subparser in
-    `build_parser`) — it patches other jobs' manifests, so it uses the same
-    `--store`/`--dry-run` resolution every job uses (`_resolve_store`) without
-    claiming a manifest of its own. See `crucible.migrate.run_migrate_code_sha`
-    for the derivation and refusal rules; this is the printed report only.
+    Not run through `run_job`: it corrects other jobs' manifests and has none of its own.
     """
     from crucible.migrate import run_migrate_code_sha
 
@@ -491,15 +380,9 @@ def _migrate_code_sha(args: argparse.Namespace) -> int:
 
 
 def _migrate_arm_filed_on(args: argparse.Namespace) -> int:
-    """`crucible migrate.arm_filed_on [--dry-run] [--store URI]`.
-
-    One-time, audited, DATE-ONLY repair of the `registered` rows whose event
-    date was stamped from the recipe's `created_date` instead of the day the
-    append happened. Not run through `run_job`, for the same reason
-    `migrate.code_sha` is not: it corrects documents another job wrote and
-    claims no manifest of its own. See
-    `crucible.migrate.run_migrate_arm_filed_on` and the table above it for
-    the derivation and the refusal rules; this is the printed report only.
+    """`crucible migrate.arm_filed_on [--dry-run] [--store URI]`: prints the report of
+    `crucible.migrate.run_migrate_arm_filed_on`, a one-time, date-only repair of `registered`
+    rows. Not run through `run_job`, like `migrate.code_sha`.
     """
     from crucible.migrate import run_migrate_arm_filed_on
 
@@ -520,30 +403,15 @@ def _migrate_arm_filed_on(args: argparse.Namespace) -> int:
 def _migrate_history(args: argparse.Namespace) -> int:
     """`crucible migrate.history [--v1-store URI] [--strategy-dir DIR] [--allow-missing]`.
 
-    Imports v1's champion pointers into the v2 register and
-    `champions/{slot}/current.json` (plan §9.8, `alpha-engine-config-I10713`),
-    for every slot `crucible.migrate.MIGRATABLE_SLOTS` declares a v1 champion
-    source for — each admitted or DEFERRED against the live v2 store by
-    `crucible.migrate.admission_refusal`, never by a hardcoded slot list
-    (`alpha-engine-config-I10961`).
+    Imports v1's champion pointers into the v2 register and `champions/{slot}/current.json`
+    (plan §9.8, `alpha-engine-config-I10713`). Every slot in `MIGRATABLE_SLOTS` is considered,
+    and `crucible.migrate.admission_refusal` admits or DEFERS it against the live store.
 
-    * **Recipes come from the published strategy tree**, through the same
-      `load_arm_specs` the U/R cycle uses (`--strategy-dir` checkout first,
-      else `strategy/current/arms/{slot}/` in the store). A v1 champion name
-      maps to the recipe of the same name — `momentum_sleeve` for U,
-      `scanner_predictor_direct` for R — and a champion with no recipe fails
-      the run (`MigrationSourceMissing`). A recipe directory that cannot be
-      read is not skipped: the previous handler swallowed it, which turned a
-      missing tree into a "no recipe supplied" error naming the wrong cause.
-    * **v1 is read through a read-only store.** `--v1-store` wins; absent, the
-      data bucket setting (`CRUCIBLE_ARCTIC_BUCKET`, which the box exports
-      from the stack's `DataBucketName` — the bucket v1 writes its `config/`
-      pointers to) is read at its root. Neither resolved is a usage error,
-      and so is a v1 store equal to the v2 store: that was the previous
-      handler's default, under which every v1 source read as absent.
-    * `--dry-run` resolves every source, recipe and existing pointer and
-      prints what would be written; nothing is written, including the
-      manifest.
+    * Recipes come from the published strategy tree through `load_arm_specs`. A v1 champion
+      maps to the recipe of the same name, and a champion with no recipe fails the run.
+    * v1 is read through a read-only store: `--v1-store`, or else the data bucket. It is a
+      usage error when neither resolves, and when the v1 store is the v2 store.
+    * `--dry-run` resolves everything, prints what would be written and writes nothing.
     """
     from crucible.config import settings as resolve_settings
     from crucible.config import store_from_uri
@@ -581,31 +449,18 @@ def _migrate_history(args: argparse.Namespace) -> int:
 
     recipes: dict[str, ArmSpec] = {}
     model_tree = None
-    # `MIGRATABLE_SLOTS`, never a literal: `("u", "r")` was hardcoded here and
-    # in the `run_migrate_history` call below, so the production path could not
-    # resolve M on the day M's arms arrived and nothing anywhere went red
-    # (`alpha-engine-config-I10961`). A default cannot expire; the predicate
-    # `crucible.migrate.admission_refusal` evaluates against the live store on
-    # every run, and `slots=None` below is what reaches it.
+    # `MIGRATABLE_SLOTS`, never a literal, so that a slot whose arms arrive later is picked up
+    # (`alpha-engine-config-I10961`).
     for slot in MIGRATABLE_SLOTS:
         if slot == "m":
-            # M recipes are `ModelRecipe`s, which `load_arm_specs` refuses BY
-            # NAME (`crucible.slots.arms.FOREIGN_RECIPE_LOADERS`), and v1 names
-            # its M champion by the model VERSION it serves, not by an arm.
-            # So M is handed over as its whole tree and resolved inside the
-            # migration by `crucible.migrate.served_model_recipe` over the
-            # recipes' `supersedes_v1` (`alpha-engine-config-I10961`
-            # deliverable 2) — the declared graph AND the registrable half,
-            # because which recipe is the model and which are its legs is read
-            # off the edges between them.
+            # v1 names its M champion by the model VERSION it serves, not by an arm, so M is handed
+            # over as its whole tree and `crucible.migrate.served_model_recipe` resolves it over the
+            # recipes' `supersedes_v1`. `load_arm_specs` refuses M's recipes by name.
             model_tree = _model_tree(store=store, strategy_dir=config.strategy_dir)
             continue
         if slot in FOREIGN_RECIPE_LOADERS:
-            # Another slot whose recipes are a different kind of document.
-            # Still CONSIDERED: it stays in `MIGRATABLE_SLOTS`, reaches
-            # `run_migrate_history`, and is recorded `deferred` naming the
-            # recipe that was not supplied, rather than being invisible the way
-            # the hardcoded `("u", "r")` this replaced made M.
+            # Another slot whose recipes are a different kind of document. It is still considered,
+            # and is recorded `deferred` naming the recipe that was not supplied.
             continue
         for recipe in load_arm_specs(slot, store=store, strategy_dir=config.strategy_dir):
             if recipe.name in recipes:
@@ -620,9 +475,8 @@ def _migrate_history(args: argparse.Namespace) -> int:
         result = run_migrate_history(
             ctx,
             v1_store=v1_store,
-            # None, not a tuple: passing slots ASSERTS them, and an asserted
-            # slot whose champion source or recipe is absent RAISES rather
-            # than deferring. The scheduled arc path asserts nothing.
+            # Not a tuple: passing slots ASSERTS them, and an asserted slot whose source or recipe
+            # is absent RAISES instead of deferring.
             slots=None,
             arm_recipes=recipes,
             model_tree=model_tree,
@@ -643,16 +497,11 @@ def _migrate_history(args: argparse.Namespace) -> int:
 
 
 def _model_tree(*, store: Store, strategy_dir: Path | str | None) -> V1ModelTree:
-    """The M slot's recipe tree for `migrate.history`, both halves of it.
+    """The M slot's recipe tree for `migrate.history`.
 
-    ``declared`` is every filed recipe (`crucible.slots.model.
-    read_model_recipes`), ``registrable``/``refused`` the release's own
-    partition (`crucible.registration.load_registrable_recipes`, the one place
-    the per-slot dispatch lives). A slot where NOTHING registers is an answer
-    here, not an outage — the same reading `crucible.slots.producibility.
-    release_arms` gives it — so it becomes an empty registrable half and the
-    migration defers M naming the refusal, instead of this arc stage raising
-    and taking every later stage down with it (`crucible-PR317`).
+    ``declared`` is every filed recipe, ``registrable``/``refused`` the release's own
+    partition. A slot where nothing registers becomes an empty registrable half, so the
+    migration defers M instead of raising and stopping the arc.
     """
     from crucible.migrate import V1ModelTree
     from crucible.registration import load_registrable_recipes
@@ -679,11 +528,8 @@ def _model_tree(*, store: Store, strategy_dir: Path | str | None) -> V1ModelTree
 def _record_written(ctx: RunContext, store: Store, keys: Iterable[str]) -> None:
     """Record artifacts the job wrote through the store directly.
 
-    Re-reads each key and records it through `ctx.record_output`, which
-    re-PUTs identical bytes — a no-op by content addressing. The alternative
-    is appending to `ctx.outputs` by hand, which would let a caller record an
-    output it never actually wrote; here the manifest can only name bytes
-    that are really in the store.
+    Re-PUTs each key's own bytes through `ctx.record_output`, so the manifest can only name
+    bytes that are really in the store.
     """
     for key in keys:
         ctx.record_output(key, store.get_bytes(key))
@@ -693,22 +539,17 @@ JOBS: dict[str, JobSpec] = {
     "data.daily": JobSpec("data.daily", "Compile one trading day of market data", True),
     "data.weekly": JobSpec("data.weekly", "Weekly data refresh and coverage pass", True),
     "data.heal": JobSpec("data.heal", "Repair a named gap in the store, idempotently", False),
-    # alpha-engine-config-I12519 (S-31). On-demand: the full-universe staging
-    # replay the promote soak gate's scale clause reads (`crucible.replay`).
+    # On demand: the full-universe staging replay that the promote soak gate's scale clause
+    # reads (`alpha-engine-config-I12519`).
     "replay.full_universe": JobSpec(
         "replay.full_universe",
         "Compile one trading day at full universe into a separate replay store",
         False,
     ),
     "experiment.new": JobSpec("experiment.new", "Register an immutable arm from a recipe", False),
-    # alpha-engine-config-I10927. The DERIVED sibling of `experiment.new`: it
-    # registers every recipe the pinned release declares and the slot's
-    # register lacks, and it is an arc stage (11:00, before `experiment.run`
-    # at 12:00) so a recipe merged during the week is scored on the next
-    # Saturday with no operator in the path. `experiment.new --arm` keeps its
-    # required flag and its meaning — see `crucible.registration` for why
-    # deriving from the release pin is a deliberate act and a list of arms
-    # would not be.
+    # Registers every recipe the pinned release declares and the slot's register lacks. An arc
+    # stage before `experiment.run`, so a recipe merged in the week is scored that Saturday
+    # (`alpha-engine-config-I10927`).
     "experiment.register": JobSpec(
         "experiment.register",
         "Register every recipe the release in force declares and the register lacks",
@@ -716,186 +557,126 @@ JOBS: dict[str, JobSpec] = {
     ),
     "experiment.run": JobSpec("experiment.run", "Score one arm for one trading day", True),
     "experiment.grade": JobSpec("experiment.grade", "Run one slot's arena cycle", True),
-    # alpha-engine-config-I10696 (Brian's ruling (a), 2026-09-14). On-demand,
-    # like `data.heal`: it repairs a HISTORY, and a schedule that produced an
-    # arm's past on a clock would be a second producer of the artifacts the
-    # weekly arc already writes. `deadline: null` in components.yaml follows
-    # from that — a dispatch record is what makes its absence gradeable.
+    # On demand: it repairs a HISTORY. On a schedule it would be a second producer of what the
+    # weekly arc writes (`alpha-engine-config-I10696`).
     "experiment.backfill": JobSpec(
         "experiment.backfill",
         "Produce one arm's history over a session range, point-in-time",
         False,
     ),
-    # alpha-engine-config-I12765. On-demand: an operator retirement of one arm
-    # on a named ruling. The weekly cycle's own retirements stay with `promote`.
+    # On demand: an operator retires one arm on a named ruling. The weekly cycle's own
+    # retirements stay with `promote` (`alpha-engine-config-I12765`).
     "experiment.retire": JobSpec(
         "experiment.retire",
         "Retire one arm on a named operator ruling",
         False,
     ),
-    # alpha-engine-config-I12047 (Brian's ruling: a daily M job). SCHEDULED,
-    # after `data.daily`, every trading day: it publishes the champion's feed
-    # for the session from the champion's fit of record, so the trader has a
-    # feed for every session rather than only the one after the weekly arc.
-    # alpha-engine-config-I12021 adds `--slot u` (the U champion's cut) and
-    # `--slot s` (every live S challenger's construction inputs), so the daily
-    # shadow books and the S grade read inputs recorded on every session.
+    # Runs after `data.daily` every trading day, so the trader has the M champion's feed for
+    # every session (`alpha-engine-config-I12047`). `--slot u` publishes the U champion's cut
+    # and `--slot s` every live S challenger's inputs (`alpha-engine-config-I12021`).
     "serve.daily": JobSpec(
         "serve.daily",
         "Publish one slot's daily output for one trading day: M feed, U cut, or S inputs",
         True,
     ),
-    # `promote` and `explain` are weekly ARC stages (`components.yaml`,
-    # `dispatch: arc`), so both are scheduled. Both read `False` here until
-    # `alpha-engine-config-I11041` compared this table with the registry.
     "promote": JobSpec("promote", "Move a slot's champion pointer, evidence-gated", True),
     "report": JobSpec("report", "Reduce the week's manifests into the attribution table", True),
     "explain": JobSpec("explain", "Walk a run_id or verdict back to what produced it", True),
-    # `alpha-engine-config-I10502` (phase-3 `sealed_holdout`). NOT scheduled,
-    # and it must never be: unsealing the holdout is a RESERVED matter
-    # (`principles.md` §3.2), so a clock that could invoke this would be an
-    # automation holding an authority reserved to a human ruling. The read
-    # form writes no manifest at all (see `holdout_handler`).
+    # NOT scheduled, and it must never be: unsealing the holdout is a RESERVED matter
+    # (`principles.md` §3.2), so no clock may invoke it (`alpha-engine-config-I10502`).
     HOLDOUT_JOB: JobSpec(
         HOLDOUT_JOB,
         "Read the sealed holdout's seal state, or unseal it under a ruling",
         False,
     ),
-    # `alpha-engine-config-I12024` (Brian's ruling of 2026-10-18, option (a)).
-    # NOT scheduled, for the reason `holdout` gives: benching a slot is a
-    # ruling, and a clock that could file one would hold a human's authority.
+    # NOT scheduled, for the same reason: benching a slot is a ruling
+    # (`alpha-engine-config-I12024`).
     BENCH_JOB: JobSpec(
         BENCH_JOB,
         "File a ruled bench: a slot temporarily served at zero weight",
         False,
     ),
-    # SCHEDULED as of `alpha-engine-config-I10961` deliverable 4: the import
-    # is a weekly arc stage (`components.yaml`, 14:30), so the deferral that
-    # left M out has a trigger rather than waiting on an operator remembering.
+    # A weekly arc stage, so a deferred slot is tried again without an operator
+    # (`alpha-engine-config-I10961`).
     "migrate.history": JobSpec(
         "migrate.history", "Import v1 arm history with its provenance", True
     ),
     "release.pin": JobSpec("release.pin", "Repoint a release, or pin the trader to one", False),
-    # alpha-engine-config-I11545 (Brian's ruling: anyone may queue a sha, the
-    # next clean post-close smokes and pins it). `release.pin_request` is
-    # on-demand — `trader-pin.yml`'s dispatch — and moves no pointer.
-    # `release.pin_apply` is SCHEDULED: the same workflow's weekday cron runs
-    # it every session, so its manifest is due every session and its absence
-    # pages, whether or not anything was queued.
+    # `release.pin_request` is on demand and moves no pointer. `release.pin_apply` runs every
+    # session from `trader-pin.yml`, so its absence pages whether or not anything was queued
+    # (`alpha-engine-config-I11545`).
     "release.pin_request": JobSpec(
         "release.pin_request", "Queue a release sha for the trader's next clean pin", False
     ),
     "release.pin_apply": JobSpec(
         "release.pin_apply", "Pin the trader to the queued release, if it is still pending", True
     ),
-    # alpha-engine-config-I9898: the repair for a release published before
-    # I9787's write-time Object Lock fix. On-demand, like release.pin — an
-    # operator runs it against a named sha, never a schedule.
+    # On demand: repairs a release published before Object Lock was set at write time
+    # (`alpha-engine-config-I9898`).
     RELEASE_LOCK_JOB: JobSpec(
         RELEASE_LOCK_JOB, "Apply Object Lock retention to a published release", False
     ),
     "smoke": JobSpec("smoke", "A real end-to-end run that gates a release flip", False),
-    # track-C (alpha-engine-config-I9757): the observing surfaces themselves.
-    # They are jobs like any other, so they write manifests like any other and
-    # the thing that watches the fleet is watched on the same terms.
+    # Track C, the observing surfaces. They write manifests like any other job, so what watches
+    # the fleet is itself watched.
     "alerts.sweep": JobSpec("alerts.sweep", "Evaluate the two page conditions and page", True),
     "heartbeat": JobSpec("heartbeat", "Weekly proof the alerting path itself is alive", True),
     "drift": JobSpec("drift", "Feature PSI, prediction drift and IC decay", True),
     "console": JobSpec("console", "Render the static console page from the manifests", True),
-    # alpha-engine-config-I9837. Its own job on its own DAILY schedule, not a
-    # stage of the weekly arc: a board that only refreshes once phase 2 opens
-    # could not have rendered the gap that closed phase 1.
+    # Its own DAILY schedule and not an arc stage (`alpha-engine-config-I9837`).
     "board": JobSpec(
         "board", "Render the fully-declared board — every objective, gate and component", True
     ),
-    # track-F (alpha-engine-config-I9757). `weekly` is what the Saturday
-    # schedule dispatches: `components.yaml` declares six jobs as weekly and
-    # the scheduler started exactly one of them, so five components were
-    # deadlined, watched for absence, and triggered by nobody. `gate` reads
-    # what a phase produced and says whether it may exit — a phase gate that
-    # is a MEASUREMENT cannot be satisfied by a merge.
+    # Track F. `weekly` is what the Saturday schedule dispatches; it runs every row that
+    # `components.yaml` declares as `dispatch: arc`.
     "weekly": JobSpec("weekly", "Run the declared weekly arc for one trading day", True),
-    # SCHEDULED: `gate` has been published daily by `gate-close.yml` since
-    # `alpha-engine-config-I10508`, and its `components.yaml` row says so and
-    # records why the earlier "on-demand" argument no longer held. This table
-    # still read `False` until `alpha-engine-config-I11041` compared the two.
+    # Published daily by `gate-close.yml` (`alpha-engine-config-I10508`).
     "gate": JobSpec("gate", "Read a phase's artifacts and report its exit gate", True),
-    # alpha-engine-config-I10095. A phase's exit is an event, not a cadence,
-    # but the RECORD of that exit cannot wait for somebody to run a gate. This job reads every
-    # registered phase's gate daily and files the closing record for each that
-    # reads MET and has none, under a writer identity the board deliberately
-    # is not.
+    # Reads every phase's gate daily and files the closing record of each that reads MET and has
+    # none (`alpha-engine-config-I10095`).
     track_f.GATE_CLOSE_JOB: JobSpec(
         track_f.GATE_CLOSE_JOB,
         "File the closing record of every phase whose exit gate reads MET",
         True,
     ),
-    # alpha-engine-config-I9896. The daily accountability delivery Brian
-    # believed existed on 2026-09-02 and did not: the board was rendered into
-    # the store every day and handed to nobody. It READS that board -- it does
-    # not render one -- so the reporting surface cannot produce the artifact
-    # it reports on.
+    # Delivers the board daily. It READS the board and does not render one
+    # (`alpha-engine-config-I9896`).
     morning.MORNING_JOB: JobSpec(
         morning.MORNING_JOB,
         "Deliver the board's reading to the operator channel at 06:00 PT",
         True,
     ),
-    # alpha-engine-config-I10320/-I10322. On-demand, like data.heal and
-    # experiment.new: an operator/procedure runs it once per fault induced,
-    # never on a schedule.
+    # On demand, once per fault induced (`alpha-engine-config-I10320`).
     FAULT_RECORD_JOB: JobSpec(
         FAULT_RECORD_JOB,
         "File the durable record of one exercised scripted fault, or refuse",
         False,
     ),
-    # alpha-engine-config-I10343. The INDUCER for plan §10.7 fault 3, kept
-    # separate from `fault.record` (the attester) on purpose: a job that both
-    # induced a fault and attested to it is the rubber stamp
-    # `crucible.faults`' refusals exist to prevent. On-demand — a permanently
-    # failing job on a schedule would page every cycle forever.
+    # INDUCES plan §10.7 fault 3. Separate from `fault.record`, which attests to it: one job
+    # doing both would vouch for itself. On demand, because it always fails
+    # (`alpha-engine-config-I10343`).
     FAULT_PROBE_JOB: JobSpec(
         FAULT_PROBE_JOB,
         "Induce a router transport failure on the real dispatched path (§10.7 fault 3)",
         False,
     ),
-    # alpha-engine-config-I10418. `dispatch: arc` in components.yaml, so
-    # `crucible.weekly.arc_stages` picks it up as a stage of the SAME weekly
-    # run — no new schedule, no separate detector fleet, per the issue's own
-    # constraint. Two comparisons, both required: account vs template
-    # (crucible.iac_conformance.audit_account_vs_template) and template vs
-    # the plan's own declared inventory
-    # (crucible.iac_conformance.audit_template_vs_declared) — the second is
-    # what catches a stale plan objective the first renders GREEN against by
-    # construction. A finding pages only once it persists two consecutive
-    # weekly cycles (crucible.iac_conformance.IacConformanceDrift).
+    # A stage of the weekly arc. Compares the account with the template and the template with the
+    # plan's declared inventory, and pages once a finding lasts two weekly cycles
+    # (`alpha-engine-config-I10418`).
     IAC_CONFORMANCE_JOB: JobSpec(
         IAC_CONFORMANCE_JOB,
         "Account-vs-template and template-vs-declared-inventory IaC conformance",
         True,
     ),
-    # alpha-engine-config-I10459. Promotes the integration tier's summary
-    # artifact from a hand-rolled `store.put_bytes` call inside
-    # `.github/workflows/integration-nightly.yml` to a real registered job:
-    # shells out to `pytest tests/integration` and writes a real
-    # `run_manifest.v2` document, like every other job. NOT scheduled — it
-    # stays workflow-triggered by that workflow's own
-    # `schedule`/`workflow_call`/`workflow_dispatch` triggers, never a second
-    # independent starter for the same nightly run.
+    # Runs `pytest tests/integration` and writes a real manifest. Only its own workflow starts
+    # it (`alpha-engine-config-I10459`).
     INTEGRATION_TEST_JOB: JobSpec(
         INTEGRATION_TEST_JOB,
         "Run tests/integration (real S3 + real ArcticDB) and report pass/fail",
         False,
     ),
-    # alpha-engine-config-I10968, the same class one call site on:
-    # `alpha-engine-config-I10459` promoted the nightly integration summary out
-    # of a hand-rolled `store.put_bytes` in a workflow and left the other two
-    # writers of this shape untouched. Both are registered here.
-    #
-    # NOT scheduled, either of them: each is triggered by the workflow that
-    # already owns its event — `adversarial-review-record.yml`'s
-    # `workflow_dispatch` and `ci.yml`'s `push`/`pull_request` — never a clock.
-    # A deadline on either would page for a day on which nobody reviewed or
-    # merged anything.
+    # Both are started by the workflow that owns their event, never by a clock: a deadline would
+    # page for a day on which nobody reviewed or merged (`alpha-engine-config-I10968`).
     REVIEW_RECORD_JOB: JobSpec(
         REVIEW_RECORD_JOB,
         "File one independent adversarial review verdict in the store",
@@ -909,54 +690,26 @@ JOBS: dict[str, JobSpec] = {
     ),
 }
 
-#: The jobs that carry `--fault-capability-class`, exhaustively.
-#:
-#: **A closed set rather than every job, because the alternative is a silent
-#: no-op** (rule 5). The flag only does anything for a job that reaches a
-#: model: `crucible.llm.call` is what reads the override off the run context,
-#: so passing it to `board` or `heartbeat` would be accepted, recorded on the
-#: manifest and change nothing — an operator would have "induced" a fault that
-#: never had a call site to fire in. A job absent from this set refuses the
-#: flag as an unknown argument instead.
-#:
-#: `fault.probe` is the only member today, and the flag is REQUIRED there: the
-#: job exists for no other purpose. Phase 5 adds `experiment.run` — which is
-#: the point of building the override rather than hard-wiring the probe's
-#: class, since faulting a real arm run is what proves a job that knows
-#: nothing about fault injection fails correctly. That addition is a
-#: deliberate edit here, on the day such an arm exists.
+#: The only jobs that carry `--fault-capability-class`. The flag acts only on a job that
+#: reaches a model, so any other job refuses it as unknown rather than ignoring it. For
+#: `fault.probe` it is required. Add a job here on the day it calls a model.
 FAULT_CAPABILITY_CLASS_JOBS: frozenset[str] = frozenset({FAULT_PROBE_JOB})
 
-#: Handlers wired into `HANDLERS` that are deliberately NOT in `JOBS`: a
-#: one-off repair over documents another job already wrote (patches a field
-#: in place rather than writing a new `run_manifest.v2` document), so it
-#: cannot honestly claim a `job` enum slot or a `components.yaml` row meant
-#: for a manifest-producing job (see the note beside `migrate.code_sha`'s
-#: subparser in `build_parser`, alpha-engine-config-I10626).
-#: `tests/test_cli_and_alerts.py::TestJobSurface::test_every_job_has_a_handler`
-#: reads this set rather than requiring `set(HANDLERS) == set(JOBS)`, so a
-#: FUTURE handler that silently drops out of `JOBS` by accident is still
-#: caught — only a name listed here is exempt.
+#: Handlers deliberately NOT in `JOBS`: one-off repairs of documents another job wrote, with
+#: no manifest or `components.yaml` row of their own. `tests/test_cli_and_alerts.py` exempts
+#: only these names, so any other handler missing from `JOBS` is still caught.
 NON_JOB_HANDLERS: frozenset[str] = frozenset({"migrate.code_sha", "migrate.arm_filed_on"})
 
 
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     # The data, experiment and explain jobs live in `crucible.track_a.HANDLERS`, merged in below.
-    # `data.*` reads what nousergon-data publishes and compiles crucible's own panel; it never
-    # collects (`architecture.d/146` rule 1).
-    # track-B
     "promote": _promote,
     "report": track_e.report_handler,
     "migrate.history": _migrate_history,
-    # Not in `JOBS` (see the note beside its subparser in `build_parser`),
-    # but `dest="job"` is shared across every subparser this module builds,
-    # so `migrate.code_sha` reaches `main`'s `HANDLERS[args.job](args)`
-    # dispatch the same way every real job does.
+    # Not in `JOBS`, see NON_JOB_HANDLERS.
     "migrate.code_sha": _migrate_code_sha,
     # alpha-engine-config-I10948 — same shape, same reason (see NON_JOB_HANDLERS).
     "migrate.arm_filed_on": _migrate_arm_filed_on,
-    # track-C handlers live in crucible/track_c.py so three tracks can land
-    # code in parallel without editing one another's lines.
     HOLDOUT_JOB: holdout_handler,
     BENCH_JOB: bench_handler,
     "release.pin": track_c.release_pin_handler,
@@ -1025,13 +778,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument(
             "--dry-run",
             action="store_true",
-            # Enforced at the store (`crucible.store.open_store`,
-            # `crucible.config.Settings.store` — see `read_only`), not in this
-            # help text or in each handler: a job whose own body does not
-            # check this flag now reports and writes nothing where it can, or
-            # raises loudly on the first write it attempts otherwise, rather
-            # than the silent real write this closed (alpha-engine-config-
-            # I9922 N1, independent review of crucible-PR74, 2026-09-03).
+            # Enforced at the store, not here (`alpha-engine-config-I9922`).
             help="Resolve inputs and report what would be written; write nothing.",
         )
         sub.add_argument(
@@ -1051,8 +798,8 @@ def build_parser() -> argparse.ArgumentParser:
         ):
             sub.add_argument("--slot", choices=["u", "r", "m", "s"], required=True)
         if spec.name == "promote":
-            # track-B. The revert is one command by design: a rollback that
-            # needs three steps is a rollback nobody performs under pressure.
+            # One command by design: a rollback of three steps is one nobody performs under
+            # pressure.
             sub.add_argument(
                 "--revert-to",
                 metavar="ARM_ID",
@@ -1079,15 +826,9 @@ def build_parser() -> argparse.ArgumentParser:
             "experiment.backfill",
             "experiment.retire",
         ):
-            # track-A: NOT required for `experiment.run`. Policy §3 scores every
-            # registered arm every cycle, so the default is "all of them"; naming
-            # one narrows the run to it, which is a debugging affordance rather
-            # than the normal path. `experiment.new` still requires it, because
-            # registering "whichever arms happen to be on disk" is not a
-            # deliberate act — and `experiment.backfill` requires it for the
-            # same reason one layer on: a backfill of "every arm, for two
-            # years" is a bill and a blast radius nobody chose
-            # (alpha-engine-config-I10696).
+            # NOT required for `experiment.run`, whose default is every registered arm (policy §3).
+            # `experiment.new` and `experiment.backfill` require it: registering "whatever is on
+            # disk", or backfilling every arm for two years, is not a deliberate act.
             sub.add_argument(
                 "--arm",
                 metavar="NAME|ARM_ID",
@@ -1112,10 +853,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "no-op when the walk never crossed the money path."
                 ),
             )
-            # The scheduled Saturday arc stage's own flag; see
-            # `crucible.weekly.SELECT_NEWEST_VERDICT_JOBS` and this file's own
-            # tracker note there (alpha-engine-config-I10858) — never restated
-            # in a runtime string per `tests/test_no_stale_tracker_literals.py`.
+            # The scheduled arc stage's own flag, see `crucible.weekly.SELECT_NEWEST_VERDICT_JOBS`.
             sub.add_argument(
                 "--select-newest-verdict",
                 action="store_true",
@@ -1138,9 +876,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "JSON; write nothing. Exit 0 = would run, 3 = would refuse."
                 ),
             )
-            # alpha-engine-config-I13712. Opt-in and declared in the dispatch's
-            # own argv (nous-ergon-ops `crucible-v2.yaml`), as for data.daily:
-            # without it the arc behaves exactly as before.
+            # Opt-in, in the dispatch's own argv, as for `data.daily`
+            # (`alpha-engine-config-I13712`).
             sub.add_argument(
                 "--skip-if-ok",
                 dest="skip_if_ok",
@@ -1185,10 +922,8 @@ def build_parser() -> argparse.ArgumentParser:
                 ),
             )
         if spec.name == "gate":  # track-F
-            # Exactly one of `--gate` / `--every-gate`, enforced in
-            # `_resolve_operator_input` as a usage error rather than by an
-            # argparse group, so the refusal carries the same wording and exit
-            # code as every other operator-input refusal.
+            # Exactly one of `--gate` / `--every-gate`, enforced in `_resolve_operator_input` so the
+            # refusal reads and exits like every other one.
             sub.add_argument(
                 "--gate",
                 default=None,
@@ -1202,10 +937,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument(
                 "--every-gate",
                 action="store_true",
-                # alpha-engine-config-I12793: the scheduled publisher in
-                # `gate-close.yml` used one process per gate, and each process
-                # re-evaluated every other gate for its ladder -- 36 gate
-                # evaluations for six gates, past the job's 30-minute timeout.
+                # One process per gate evaluates every other gate again for its ladder, which
+                # overran the workflow's 30 minutes (`alpha-engine-config-I12793`).
                 help=(
                     "Read every registered gate in this one process, each evaluated "
                     "once, instead of naming one with --gate. Each gate still gets its "
@@ -1217,18 +950,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument(
                 "--publish",
                 action="store_true",
-                # alpha-engine-config-I10492: `crucible gate` is the command
-                # every session and every runbook uses to READ where a phase
-                # stands, and it used to write `gates/{gate}/{day}/gate.json`
-                # and `gates/ladder.json` on every non-`--dry-run` invocation
-                # regardless — so a laptop read with a required var unset
-                # clobbered a correct CI reading with a false negative. The
-                # default is now the structural fix the issue names: no write
-                # unless this flag says so, on top of `--dry-run`'s existing
-                # (and unaffected) read-only guarantee. Nothing in this repo's
-                # CI (`board.yml`, `gate-close.yml`) calls `crucible gate`
-                # directly today, so no workflow needs this flag; a future
-                # scheduled publisher passes it explicitly.
+                # Reading a gate writes nothing unless this is passed: a laptop read with a variable
+                # unset once overwrote a correct CI reading (`alpha-engine-config-I10492`).
                 help=(
                     "Write the dated gate reading, the ladder and (if due) the "
                     "phase's closing record to the store. Without it, `crucible gate` "
@@ -1261,11 +984,8 @@ def build_parser() -> argparse.ArgumentParser:
         if spec.name == "data.heal":
             sub.add_argument("--gap", required=True, help="The named gap to repair.")
         if spec.name == REVIEW_RECORD_JOB:
-            # The same inputs `python -m crucible.review record` took before
-            # this became a job (alpha-engine-config-I10968). The `authors`
-            # and `check` verbs stay on `python -m crucible.review`: they
-            # write nothing, and the recording workflow runs `check` BEFORE it
-            # asks for AWS credentials.
+            # The `authors` and `check` verbs stay on `python -m crucible.review`: they write
+            # nothing, and the workflow runs `check` before it asks for AWS credentials.
             sub.add_argument("--commits", required=True, help="GET /pulls/{n}/commits, as JSON")
             sub.add_argument("--reviewer", required=True)
             sub.add_argument("--phase", required=True)
@@ -1424,22 +1144,9 @@ def build_parser() -> argparse.ArgumentParser:
         # track-A: the data, feature, U/R, explain and migrate jobs' own flags.
         add_track_a_arguments(spec.name, sub)
 
-    # `migrate.code_sha` (alpha-engine-config-I10626): a one-off REPAIR of
-    # manifests another job already wrote, not a job in its own right, so it
-    # is deliberately NOT in `JOBS` — it patches an existing `code_sha`
-    # rather than writing a new `run_manifest.v2` document, and that schema's
-    # `job` enum is closed (`crucible/models.py`, out of this change's
-    # ownership). Wired here, by hand, alongside `JOBS`-driven dispatch
-    # rather than through it: `tests/test_components_registry.py` derives its
-    # checks from `JOBS`, and a row there would wrongly demand a
-    # `components.yaml` entry and a schema-enum slot for a tool that writes
-    # no manifest of its own. `--run-mode`/`--store`/`--dry-run` are repeated
-    # here (not looped, since this parser is built outside the `JOBS` loop
-    # above) so the invocation looks and behaves like every other `crucible`
-    # command.
-    # Tracker: alpha-engine-config-I10626 (cited here, not in the help
-    # string itself — tests/test_no_stale_tracker_literals.py forbids a
-    # hardcoded tracker reference in any non-docstring string).
+    # `migrate.code_sha` (`alpha-engine-config-I10626`) is not in `JOBS`, see NON_JOB_HANDLERS,
+    # so its parser is built by hand with the flags every other command has. The help text names
+    # no issue because `tests/test_no_stale_tracker_literals.py` forbids that.
     migrate_code_sha_help = (
         "One-off: derive and rewrite the all-zero code_sha placeholder on existing run manifests"
     )
@@ -1466,16 +1173,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Store root: an s3://bucket/prefix URI or a local directory path.",
     )
 
-    # `migrate.arm_filed_on`: the same NON-job shape as `migrate.code_sha`
-    # directly above, for the same reason — it corrects a field on rows
-    # another job already wrote and writes no run-manifest document of its
-    # own, so it is deliberately not in `JOBS` and has no `components.yaml`
-    # row. Its durable record is the migration report it files under
-    # `migrations/{trading_day}/{run_id}.json`, the same artifact
-    # `migrate.code_sha` and `migrate.history` file.
-    # Tracker: alpha-engine-config-I10948 (cited here, not in the help
-    # string — tests/test_no_stale_tracker_literals.py forbids a hardcoded
-    # tracker reference in any non-docstring string).
+    # `migrate.arm_filed_on` (`alpha-engine-config-I10948`) has the same shape. Its record is
+    # the report it files under `migrations/{trading_day}/{run_id}.json`.
     migrate_arm_filed_on_help = (
         "One-off: correct the registered-event date on the arm-register rows that were "
         "stamped from the recipe's created_date instead of the day they were filed"
@@ -1511,9 +1210,8 @@ def build_parser() -> argparse.ArgumentParser:
 def resolve_date(raw: str | None, *, now: dt.datetime | None = None) -> dt.date:
     """`--date` to a trading day.
 
-    An explicit date is parsed and returned as given; it is the runner that
-    refuses a non-trading day, so the refusal happens in one place and a
-    backfill cannot route around it by calling a different entry point.
+    An explicit date is returned as given. The runner refuses a non-trading day, in one place
+    that no entry point can route around.
     """
     if raw is None:
         return resolve_trading_day(now)
@@ -1523,41 +1221,16 @@ def resolve_date(raw: str | None, *, now: dt.datetime | None = None) -> dt.date:
         raise SystemExit(f"--date must be YYYY-MM-DD; got {raw!r} ({exc})") from exc
 
 
-#: The exit code an invocation the CLI REFUSED leaves behind, and the reason
-#: it is not 1.
-#:
-#: The crucible-v2 box wrapper (`nous-ergon-ops`
-#: `infrastructure/cloudformation/crucible-v2.yaml`, `_finish`) already
-#: separates the two cases and has since `alpha-engine-config-I10134`: exit 2
-#: pages "MALFORMED DISPATCH ... no run manifest was written by this attempt",
-#: and any other non-zero exit pages "job exited $code ... **if no run manifest
-#: exists the harness died before writing one**". Argparse's own errors exit 2
-#: and land in the first branch correctly; every refusal this module raises by
-#: hand exited 1 and landed in the second, so an operator who mistyped a flag
-#: was told the harness had died.
-#:
-#: Measured 2026-09-09: `fault.probe --fault-capability-class chaos_probe`
-#: paged the generic branch. The probe's manifest happened to exist, so the
-#: page's speculation was merely wrong rather than misleading -- but the same
-#: page is emitted for `--fault-capability-class typo`, which cannot write a
-#: manifest at all because `crucible.llm.parse_fault_capability_class` refuses
-#: it before a store is opened. That is a malformed dispatch by every property
-#: the wrapper's own branch names, and it is now labelled as one.
+#: The exit code of an invocation the CLI REFUSED. The box wrapper pages exit 2 as a malformed
+#: dispatch and any other non-zero exit as a harness that may have died before its manifest,
+#: so a mistyped flag must not exit 1.
 USAGE_EXIT_CODE = 2
 
 
 class UsageError(SystemExit):
     """An invocation this CLI refused, before any job ran.
 
-    A `SystemExit` subclass carrying :data:`USAGE_EXIT_CODE`, so the message
-    still reaches stderr and the process still exits non-zero -- the only
-    thing that changes is which of the box wrapper's two page classes claims
-    it.
-
-    Deliberately NOT used for a job that ran and failed: the manifest is the
-    record there, exit 1 is correct, and widening this to "any error the CLI
-    can name" is how "no manifest was written" would start appearing on runs
-    that wrote one.
+    NOT for a job that ran and failed: exit 1 is correct there, and the manifest is the record.
     """
 
     def __init__(self, message: str) -> None:
@@ -1571,64 +1244,33 @@ class UsageError(SystemExit):
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point. Returns a process exit code.
 
-    Exceptions from the JOB are NOT caught here. A job that failed must exit
-    non-zero with its traceback intact -- the manifest already records the
-    cause, and a tidy error message that returns 0 is a degraded-SUCCEEDED by
-    another name.
-
-    The three OPERATOR-INPUT validations below are different in kind: each
-    runs before any handler, none of them can write a manifest, and each one
-    firing means the dispatch was malformed rather than that anything in the
-    system is wrong. They are collected into one block and re-raised as
-    :class:`UsageError`, so they exit :data:`USAGE_EXIT_CODE` and are reported
-    as what they are. Nothing is swallowed: the message is preserved verbatim
-    and the original exception is chained.
+    An exception from the JOB is not caught: a failed job exits non-zero with its traceback.
+    Only the operator-input checks that run before any handler become :class:`UsageError` and
+    exit :data:`USAGE_EXIT_CODE`.
     """
     args = build_parser().parse_args(argv)
-    # The invocation's capture ledger (alpha-engine-config-I11012). Opened
-    # here, around EVERY handler, so the report is the same whether the job
-    # goes through `run_job` or returns from its own `--dry-run` branch
-    # first, and so a raise on the way through still reports the writes the
-    # rehearsal got as far as.
-    #
-    # `owns_ledger` is what makes `crucible weekly --dry-run` report once:
-    # `weekly` re-enters this function per stage in the same process, and a
-    # nested call sees the ledger already open, adds to it, and leaves both
-    # the render and the reset to the outermost call.
+    # The invocation's capture ledger, opened around EVERY handler so that a job which raises
+    # still reports the writes it got as far as (`alpha-engine-config-I11012`). `weekly` calls
+    # this function once per stage, and `owns_ledger` leaves the report to the outermost call.
     from crucible.llm import begin_provider_capture, end_provider_capture
     from crucible.store import active_capture_ledger, begin_capture, end_capture
 
     dry_run = bool(getattr(args, "dry_run", False))
     owns_ledger = dry_run and active_capture_ledger() is None
     ledger = begin_capture() if dry_run else None
-    # The EGRESS ledger, opened beside the store ledger and owned by the same
-    # caller (alpha-engine-config-I11012). A rehearsal makes two promises —
-    # it writes nothing and it reaches no provider — and both are reported,
-    # because a promise with no surface is one nobody can check.
+    # A rehearsal also promises to reach no provider, and this ledger reports that.
     provider_ledger = begin_provider_capture() if dry_run else None
     try:
         return _resolve_operator_input(args)
     except UsageError as exc:
-        # Root cause (`alpha-engine-config-I10517`): `UsageError` is a
-        # `SystemExit` subclass constructed with an INT `.code`. Python's own
-        # top-level handling of an uncaught `SystemExit` only prints
-        # something when `.code` is a *string* -- an int code (which this
-        # class always carries) exits silently, so `exc.message`/`__str__`
-        # were never reaching stderr on the installed console script. `main`
-        # is the entry point named in `pyproject.toml`
-        # (`crucible = "crucible.cli:main"`), so catching and printing here,
-        # rather than relying on whatever wraps `main`, fixes every caller at
-        # once instead of only `python -m crucible.cli`.
+        # Printed here because Python exits silently on a `SystemExit` whose `.code` is an int
+        # (`alpha-engine-config-I10517`).
         print(str(exc), file=sys.stderr)
         return USAGE_EXIT_CODE
     finally:
         if owns_ledger and ledger is not None and provider_ledger is not None:
-            # Rendered on the failure path too, deliberately: a rehearsal
-            # that got three keys in and then raised is telling the operator
-            # both things, and printing only on success would hide the half
-            # the failing command most needs to explain. That applies twice
-            # over to the provider ledger, whose whole normal shape is
-            # "recorded one call, then stopped".
+            # On the failure path too: a rehearsal that wrote three keys and then raised must say
+            # both.
             print(ledger.render())
             print(provider_ledger.render())
             end_capture()
@@ -1636,38 +1278,24 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _resolve_operator_input(args: argparse.Namespace) -> int:
-    """The OPERATOR-INPUT validations, resolved before any handler runs.
-
-    Split out of :func:`main` so `main` itself can be the single place that
-    converts a raised :class:`UsageError` into stderr output plus an exit
-    code -- see `main`'s own `except UsageError` clause.
+    """The operator-input checks, resolved before any handler runs. :func:`main` turns a
+    :class:`UsageError` from here into a message and an exit code.
     """
     try:
         args.trading_day = resolve_date(getattr(args, "date", None))
-        # Resolved once, here, so every handler passes the SAME value to
-        # `run_job` and a `--run-mode` typo is a usage error before any job
-        # starts. Resolved even for the handlers that never write a manifest:
-        # an invocation is live or a replay regardless of what it produces.
+        # Resolved once, so every handler passes the SAME value to `run_job` and a typo is a usage
+        # error before any job starts.
         args.run_mode = resolve_run_mode(getattr(args, "run_mode", None))
-        # Moved here from `crucible.fault_probe.fault_probe_handler` so it
-        # sits with the other two: its own docstring says it is "pure and
-        # offline, so a bad invocation is a usage error before a store, a
-        # trading day or a provider is touched", and this is where the CLI's
-        # usage errors are. The handler reads the validated value off `args`.
+        # Checked here so a bad class is refused before a store or a provider is touched. The
+        # handler reads the value off `args`.
         raw_class = getattr(args, "fault_capability_class", None)
         if raw_class is not None:
             from crucible.llm import parse_fault_capability_class
 
             args.fault_capability_class = parse_fault_capability_class(raw_class)
-        # alpha-engine-config-I10492: `gate` and `gate.close` both live-evaluate
-        # every registered gate (`crucible.gate.build_ladder`), and two clauses
-        # need environment this tree deliberately carries no default for
-        # (`crucible.gate.GATE_REQUIRED_ENV`). A missing one used to fold into
-        # that clause's own UNMEASURABLE reading — indistinguishable from a
-        # real read failure — and get WRITTEN to the shared gate artifact,
-        # clobbering a correct CI reading. Refused here, before either job's
-        # `run_job` opens a store or attempts a read, exactly like the other
-        # operator-input validations in this block.
+        # Both jobs evaluate every registered gate, and two clauses need environment that has no
+        # default. Refused here, because a missing variable reads as UNMEASURABLE and would
+        # overwrite a correct gate artifact (`alpha-engine-config-I10492`).
         if args.job == "gate":
             every_gate = bool(getattr(args, "every_gate", False))
             if every_gate == (getattr(args, "gate", None) is not None):
@@ -1684,10 +1312,8 @@ def _resolve_operator_input(args: argparse.Namespace) -> int:
         if args.job in ("gate", track_f.GATE_CLOSE_JOB):
             missing = missing_required_env()
             if missing:
-                # Not cited by number in this message: `tests/test_no_stale_
-                # tracker_literals.py` forbids a hardcoded tracker literal
-                # outside a docstring/comment (`alpha-engine-config-I9839`) —
-                # see the comment above for the issue this refusal exists for.
+                # No issue number in the message: `tests/test_no_stale_tracker_literals.py` forbids
+                # it.
                 raise UsageError(
                     f"crucible {args.job} refuses to read: "
                     + ", ".join(missing)

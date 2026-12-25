@@ -1,65 +1,23 @@
-"""Whether the live feature layer is the deepest one in the store, and
-whether what it holds measured anything.
+"""Three readings of the live feature layer: is it the deepest one in the store
+(`alpha-engine-config-I10498`), did its columns measure anything (`-I10693`), and which source
+compiled it (`-I10733`).
 
-Normative source: `alpha-engine-config-I10498` deliverable 2 (depth);
-`alpha-engine-config-I10693` (completeness).
+**Depth.** The layer is content-addressed: `feature_version()` hashes the catalogue, so a
+catalogue edit writes to a NEW `features/{version}/` prefix. If the code moves on while the
+backfill stays behind, every reader sees a nearly empty layer that looks as if it was never
+built. This compares the live version's session count with the deepest one present.
 
-**Depth counts objects, never contents** — that is this module's own
-documented scope, and it has an exact failure mode of its own:
-`alpha-engine-config-I10688` measured `features/v6df3c0a27b70` at 536 session
-objects, the deepest version present, so `check_feature_layer_depth` read
-GREEN, while `residual_momentum_252d_skip21d_ratio` and its z-score were
-`NaN` for 903 of 903 tickers on all 536 sessions — the producer's trailing
-panel was 275 sessions and the column needs 313
-(`crucible.features.compute._RESIDUAL_MOMENTUM_DEPTH_TRADING_DAYS`). The
-producer bug is fixed (`crucible-PR266`: `min_panel_trading_days`,
-`PanelDepthError`), but a layer compiled before that guard landed — every
-object in the store at the time of measurement — still reads GREEN on depth
-alone, and nothing about depth catches the *next* column shaped the same
-way. `check_feature_layer_completeness` is the sibling reading that closes
-that blindness: it samples the live version's sessions and grades each
-catalogue column on what fraction of its rows are null, RED only when a
-column is null on half or more — `catalog_column_depths()` already explains
-an ordinary head-of-history null (a ticker younger than a column's declared
-depth), so the only ratio no per-ticker depth can explain is every ticker at
-once.
+**Completeness.** Depth counts objects and never looks inside. A column can be null for every
+ticker on every session of the deepest layer, so sampled sessions are graded per column on the
+fraction of null rows.
 
 **A dead band before a DECLARED SOURCE BOUNDARY is not a defect**
-(`crucible.features.boundaries`, `alpha-engine-config-I10721`). Fundamentals
-cannot exist before the EDGAR producer's first session file and 13F
-accumulation cannot exist before the first quarter's 45-day filing deadline;
-grading those bands RED made this row permanently, correctly and
-unactionably red, and — measured 2026-09-17 — made it report session
-2022-01-03 while a real 92-session hole (2025-07-09..2025-11-14) sat inside
-the same RED unnamed. RED is now reserved for a column dead at or after every
-boundary that could cover it; a boundary band reads GREEN and is STATED in
-the detail, never dropped in silence.
+(`crucible.features.boundaries`): some inputs did not exist yet. RED is reserved for a column
+dead at or after every boundary that could cover it; a boundary band reads GREEN and is STATED in
+the detail.
 
-The feature layer is content-addressed: `feature_version()` hashes the whole
-`registry.py::CATALOG` (see `crucible.features.registry`), so a catalog edit
-that changes what a column means — intentionally or not — writes to a NEW
-`features/{version}/` prefix rather than overwriting the layer an earlier
-verdict was computed from. That is a deliberate safety property. It has an
-exact, symmetric failure mode: every reader resolves `feature_version()`
-first, so if the code moves on to a new version while the expensive backfill
-stays behind at the old one, **nothing downstream can tell** — the layer
-looks exactly like one that was never built, indistinguishable from the
-inside.
-
-`-I10498` is that failure, measured: `feature_version()` -> `v6df3c0a27b70`
-(8 objects, 7 sessions) while `vf795db2b5049` (532 objects, 532 sessions)
-sits one prefix over, unreachable by any consumer.
-
-This module is a pure comparison over what :meth:`Store.list_keys` already
-returns — it lists `features/`, counts the parquet objects filed under each
-version prefix, and compares the live version's count against the deepest
-version present. It never calls out to AWS on its own account and never
-raises for an ordinary listing outcome; a genuine listing failure (a denied
-credential, a store that cannot be reached) propagates to the caller exactly
-as any other :class:`Store` read would, so the caller — `crucible.board`,
-here — decides how a read failure renders, the same posture every other
-board reader takes (`UNMEASURABLE`, never folded into a false green or a
-crash).
+An ordinary outcome never raises. A genuine read failure propagates, and `crucible.board` renders
+it `UNMEASURABLE`.
 """
 
 from __future__ import annotations
@@ -92,16 +50,12 @@ __all__ = [
     "PROVENANCE_SAMPLE_SIZE",
 ]
 
-#: Where every version of the feature layer is filed, one sub-prefix per
-#: `feature_version()` value: `features/{version}/{trading_day}.parquet`,
-#: plus a `registry.json` sibling per version that this counts past (it is
-#: not a session object).
+#: Where every version is filed: `features/{version}/{trading_day}.parquet`, plus a `registry.json`
+#: per version.
 FEATURES_PREFIX = "features/"
 
-#: The one file extension that names a session's worth of data. `registry.json`
-#: sits beside them at the same prefix depth and must never be counted as a
-#: session — a version with zero real sessions and one registry document
-#: would otherwise read as "1 session deep".
+#: The extension that names a session. `registry.json` sits beside them and must never be counted as
+#: one.
 PARQUET_SUFFIX = ".parquet"
 
 DepthState = Literal["RED", "GREEN"]
@@ -109,9 +63,8 @@ DepthState = Literal["RED", "GREEN"]
 
 @dataclass(frozen=True)
 class FeatureLayerDepthReading:
-    """The result of one comparison. `state` is the board's whole verdict;
-    every other field is the evidence a reader needs to act on it without
-    re-deriving the listing.
+    """The result of one comparison. `state` is the verdict; every other field is the evidence for
+    it.
     """
 
     state: DepthState
@@ -126,13 +79,8 @@ class FeatureLayerDepthReading:
 def count_session_objects_by_version(
     store: Store, *, prefix: str = FEATURES_PREFIX
 ) -> dict[str, int]:
-    """`{version: session object count}` for every version prefix present.
-
-    A version absent from the store entirely — never backfilled, or reclaimed
-    — is simply absent from this dict rather than mapped to `0`; the caller
-    distinguishes "present with zero sessions" (which cannot happen: a prefix
-    with no parquet objects has nothing under it to list) from "the prefix
-    does not exist" by membership, not by value.
+    """`{version: session object count}` for every version prefix present. A version not in the
+    store is absent from the dict, never mapped to `0`.
     """
     counts: dict[str, int] = {}
     for key in store.list_keys(prefix):
@@ -150,15 +98,11 @@ def count_session_objects_by_version(
 def check_feature_layer_depth(
     store: Store, *, live_version: str | None = None
 ) -> FeatureLayerDepthReading:
-    """RED when the live version's prefix is shallower than the deepest
-    version present, or is absent entirely. GREEN when the live version is
-    at least as deep as every other version present, including the case
-    where it is the only version present.
+    """RED when the live version's prefix is absent or shallower than the deepest version present;
+    GREEN otherwise.
 
-    ``live_version`` defaults to `feature_version()` (the code's own current
-    catalog hash); a caller may pass a specific value for a fixture or a
-    replay, but never for production use — the whole point is comparing
-    against what the RUNNING code resolves.
+    ``live_version`` defaults to `feature_version()`. Pass a value only for a fixture or a
+    replay.
     """
     version = live_version if live_version is not None else feature_version()
     counts = count_session_objects_by_version(store)
@@ -229,57 +173,29 @@ def check_feature_layer_depth(
     )
 
 
-#: The null ratio (fraction of rows null on one session) at or above which a
-#: catalogue column is graded RED. Named and applied uniformly to every
-#: catalogue column — never a per-column allowlist of "expected null" names
-#: (`crucible/AGENTS.md` rule 4: no suppression collections). A column
-#: legitimately null for the few tickers younger than its declared depth
-#: (`catalog_column_depths()`) sits far below this ceiling — measured
-#: 2026-09-13 at 4 of 903 tickers (0.44%) once the producer was fixed. Half
-#: the universe null at once is not a head-of-history shape any per-ticker
-#: depth explains; the `-I10688` shape (903 of 903) is the extreme of it.
-#: Principle 7: a column that measured nothing for most of the universe is
-#: unobserved, not green.
+#: The null ratio on one session at or above which a catalogue column is RED. Applied to every
+#: column, never through a list of "expected null" names. Tickers younger than a column's depth are
+#: far below it (0.44% measured).
 NULL_RATIO_CEILING = 0.5
 
 
-#: Sessions sampled across the live version, newest and oldest always among
-#: them. Reading ONLY the newest session is what let
-#: `alpha-engine-config-I10733`'s null band sit unreported: on 2026-09-14 a
-#: degenerate `data/inst_ownership/2025Q3/latest.parquet` was live between
-#: 19:32Z and 21:23Z, every feature session healed inside that window read it,
-#: and `institutional_accumulation_raw` came out null for 903 of 903 tickers
-#: on the ~50 sessions of 2025-11-17..2026-01-30. This reading was GREEN over
-#: all of it, because the newest session (2026-09-15) was healed afterwards
-#: and is fine. A layer is not its last day.
-#:
-#: 40 over a ~1,180-session layer is a stride near 29, so any contiguous band
-#: of 30 sessions or more is certain to be sampled. The number is a
-#: cost/coverage trade and the reading STATES it (below) rather than implying
-#: the whole layer was read -- a sample reported as a sweep is the same
-#: false-green shape one layer up.
+#: Sessions sampled across the live version, always including the newest and oldest. Reading ONLY
+#: the newest once missed a null band of about 50 sessions (`alpha-engine-config-I10733`). Over a
+#: layer of about 1,180 sessions, any band of 31 or more is certain to be sampled, and the reading
+#: STATES its coverage.
 COMPLETENESS_SAMPLE_SIZE = 40
 
 
 @dataclass(frozen=True)
 class FeatureLayerCompletenessReading:
-    """The result of one column-completeness comparison over a sample of the
-    live version's sessions. `state` is the board's whole verdict;
-    `null_ratios` carries every catalogue column's null fraction on the WORST
-    sampled session, so a partial degradation is visible on the reading
-    before it reaches :data:`NULL_RATIO_CEILING`.
+    """The result of one column-completeness comparison over a sample of the live version's
+    sessions.
 
-    `session` is the session the ratios and the verdict were taken from --
-    the newest when everything is clean, the offending one when a column is
-    dead somewhere in the layer. `sessions_read` and `sessions_total` are
-    what makes the sample honest at the point of reading it.
+    `null_ratios` and `session` come from the WORST sampled session, or the newest when
+    everything is clean. `sessions_read` and `sessions_total` make the sample visible.
 
-    `dead_sessions` are the DEFECT sessions only: sampled sessions carrying a
-    dead column that no declared source boundary explains. `boundary_sessions`
-    are sampled sessions whose every dead column IS explained by a boundary —
-    reported rather than discarded, because a band with no data is not a band
-    that is healthy, it is one whose emptiness has a written reason
-    (`crucible.features.boundaries`).
+    `dead_sessions` are the DEFECT sessions: a dead column no declared boundary explains.
+    `boundary_sessions` are those whose every dead column IS explained.
     """
 
     state: DepthState
@@ -295,14 +211,11 @@ class FeatureLayerCompletenessReading:
 
 
 def sample_sessions(sessions: list[str], size: int = COMPLETENESS_SAMPLE_SIZE) -> list[str]:
-    """`size` sessions spread evenly across `sessions`, newest and oldest
-    included, in chronological order and without duplicates.
+    """`size` sessions spread evenly across `sessions`, newest and oldest included, in order and
+    without duplicates.
 
-    Evenly spaced rather than random: a random sample makes the reading
-    non-reproducible, so two consecutive board runs can disagree about a
-    layer that did not change, and nobody can tell which run was unlucky.
-    An even stride has a stated guarantee instead -- any band at least
-    `len(sessions) / size` long is hit.
+    Even rather than random, so two runs over an unchanged layer agree and any band longer than
+    the stride is hit.
     """
     if size <= 0:
         raise ValueError(f"sample size must be positive; got {size}")
@@ -316,20 +229,9 @@ def sample_sessions(sessions: list[str], size: int = COMPLETENESS_SAMPLE_SIZE) -
 
 
 def sample_coverage_sentence(sessions: list[str], sampled: list[str]) -> str:
-    """The one sentence every sampled reading ends with: how much of the
-    layer was actually read, and the exact length of band the sample could
-    still miss.
-
-    DERIVED from the sample actually taken, never from `len // size`: with
-    1,181 sessions and 40 samples the stride is 30.3, so the widest gap is 31
-    and `len // size` would claim 29 — an under-statement of the blind
-    window, which is the one direction this sentence must never be wrong in.
-
-    Shared by :func:`check_feature_layer_completeness` and
-    :func:`check_feature_layer_provenance` rather than written twice: two
-    readings over the same layer that state their coverage differently is
-    how one of them quietly stops being true (`policy-shared-code`, second
-    adoption).
+    """The one sentence every sampled reading ends with: how much of the layer was read, and the
+    longest band the sample could miss. DERIVED from the sample taken, because `len // size`
+    would understate the gap.
     """
     positions = {session_name: index for index, session_name in enumerate(sessions)}
     picked_positions = [positions[candidate] for candidate in sampled]
@@ -347,24 +249,10 @@ def sample_coverage_sentence(sessions: list[str], sampled: list[str]) -> str:
 def check_feature_layer_completeness(
     store: Store, *, live_version: str | None = None
 ) -> FeatureLayerCompletenessReading:
-    """RED when any catalogue column is null on at least :data:`NULL_RATIO_CEILING`
-    of the rows of ANY sampled session of the live version; GREEN otherwise.
+    """RED when any catalogue column is null on at least :data:`NULL_RATIO_CEILING` of the rows of
+    ANY sampled session of the live version; GREEN otherwise.
 
-    Depth (:func:`check_feature_layer_depth`) asks how many sessions exist.
-    This asks whether the deepest catalogue column measured anything on the
-    most recent one — the two are complementary, never a replacement for
-    each other, and both render as separate `crucible board` rows.
-
-    Reads a listing plus :data:`COMPLETENESS_SAMPLE_SIZE` session parquets at
-    most -- it used to read exactly one, the newest, and that is the blindness
-    `alpha-engine-config-I10733` walked through. Never
-    calls out to AWS on its own account beyond that and never raises for an
-    ordinary outcome. A genuine read failure (a denied credential, a store
-    that cannot be reached, a corrupt parquet) propagates to the caller
-    exactly as any other :class:`Store` read would, so the caller —
-    `crucible.board` — decides how a read failure renders (`UNMEASURABLE`,
-    never folded into a false green), the same posture
-    :func:`check_feature_layer_depth` takes.
+    Reads a listing plus at most :data:`COMPLETENESS_SAMPLE_SIZE` session parquets.
     """
     version = live_version if live_version is not None else feature_version()
     prefix = features_prefix(version)
@@ -401,18 +289,14 @@ def check_feature_layer_completeness(
         columns = [c for c in catalogue if c in frame.columns]
         ratios = {col: float(frame[col].isna().mean()) for col in columns}
         dead = tuple(sorted(col for col, ratio in ratios.items() if ratio >= NULL_RATIO_CEILING))
-        # A dead column BEFORE its group's declared source boundary is a
-        # boundary, not a defect (`crucible.features.boundaries`). Only what
-        # is left unexplained may turn this reading RED — and a session at or
-        # after every boundary keeps every dead column, so a boundary can
-        # never excuse a downstream band.
+        # A dead column BEFORE its group's declared boundary is not a defect; only what is left
+        # unexplained may turn this RED. A session at or after every boundary keeps every dead
+        # column.
         unexplained, _explained, _applied = explain_dead_columns(candidate, dead)
         per_session.append((candidate, ratios, unexplained, len(frame), dead))
 
     if empty_sessions:
-        # A session with no tickers measured nothing, wherever it sits in the
-        # layer. Reported before the column verdict because a zero-row parquet
-        # has no column ratios to weigh against anything.
+        # A session with no tickers measured nothing, and has no column ratios to weigh.
         return FeatureLayerCompletenessReading(
             state="RED",
             detail=(
@@ -428,9 +312,7 @@ def check_feature_layer_completeness(
 
     coverage = sample_coverage_sentence(sessions, sampled)
 
-    # A session dead ONLY before a declared source boundary is a boundary
-    # reading, never a defect — but it is stated, never silent: "no data" is
-    # not rendered as green by omission (principle 7).
+    # Dead ONLY before a declared boundary: not a defect, but always stated.
     boundary_sessions = tuple(
         reading[0] for reading in per_session if reading[4] and not reading[2]
     )
@@ -449,14 +331,8 @@ def check_feature_layer_completeness(
 
     dead_readings = [reading for reading in per_session if reading[2]]
     if dead_readings:
-        # The WORST sampled session is the one reported, not the newest: the
-        # newest is exactly the session that read green over
-        # `alpha-engine-config-I10733`'s band. Chosen among DEFECT sessions
-        # only: a head-of-history boundary has every source-derived column
-        # dead at once, so before boundaries were declared this max() picked
-        # 2022-01-03 every single time and the operator-visible detail named
-        # an unfixable band while a real 92-session hole sat in the same RED
-        # (`alpha-engine-config-I10721`, measured 2026-09-17).
+        # The WORST DEFECT session is reported. Boundary sessions are excluded, or the earliest one,
+        # with every source-derived column dead, would always win and hide a real hole.
         worst_session, null_ratios, dead_columns, row_count, _all_dead = max(
             dead_readings, key=lambda reading: (len(reading[2]), max(reading[1].values()))
         )
@@ -515,24 +391,17 @@ def check_feature_layer_completeness(
     )
 
 
-#: Sessions sampled for the provenance reading. The same stride argument as
-#: :data:`COMPLETENESS_SAMPLE_SIZE`, and deliberately the same number: the two
-#: readings grade the same layer from two sides, and a reader comparing them
-#: should not have to hold two different coverage guarantees in mind. Over a
-#: ~1,180-session layer the stride is near 29, so any contiguous band of 30
-#: sessions or more is certain to be sampled -- the measured `-I10733` band is
-#: 92 and could not hide.
+#: The same number as :data:`COMPLETENESS_SAMPLE_SIZE`, so both readings of the layer carry the same
+#: coverage guarantee.
 PROVENANCE_SAMPLE_SIZE = COMPLETENESS_SAMPLE_SIZE
 
 
 @dataclass(frozen=True)
 class FeatureLayerProvenanceReading:
-    """Which point-in-time source(s) actually compiled the live feature layer.
+    """Which point-in-time source or sources compiled the live feature layer.
 
-    `sources` maps each source name found to the sampled sessions that
-    carry it, so a mixed layer names its own bands rather than reporting a
-    bare count. `missing` is the sampled sessions with no coverage record at
-    all -- unobserved, which is its own state and never folded into green.
+    `sources` maps each source to the sampled sessions that carry it. `missing` is the sampled
+    sessions with no coverage record: unobserved, never folded into green.
     """
 
     state: DepthState
@@ -552,39 +421,16 @@ def check_feature_layer_provenance(
     live_version: str | None = None,
     expected_source: str | None = None,
 ) -> FeatureLayerProvenanceReading:
-    """RED when the live feature layer was not compiled, end to end, by the
-    one production point-in-time source; GREEN when every sampled session
-    names it.
+    """RED when the live feature layer was not compiled, end to end, by the one production
+    point-in-time source; GREEN when every sampled session names it.
 
-    Depth asks how many sessions exist. Completeness asks whether their
-    columns measured anything. This asks **what produced them** -- and it is
-    the reading the other two structurally cannot give, because a session
-    compiled from a shallower source is a well-formed parquet with plausible
-    columns. It is only wrong relative to its neighbours.
+    Depth and completeness cannot see this: a session compiled from a shallower source is a
+    well-formed parquet that is only wrong beside its neighbours. `data/{day}/coverage.json`
+    records each session's source.
 
-    Measured 2026-09-17 (`alpha-engine-config-I10733`): `v553618c991dd` held
-    1,180 sessions of which 92 (2025-07-09..2025-11-14) were compiled by
-    `v1-snapshots`, each carrying 11 unmeasured columns and four null
-    attractiveness pillars, inside a layer whose every other session used
-    `edgar-filing-date`. The cause was a heal chunk that booted a release
-    predating the EDGAR switch. `data/{day}/coverage.json` recorded
-    `point_in_time.source` correctly for every one of those sessions from the
-    day they were written -- the fact was never missing, only unread, which is
-    the `-I10733` blindness one level up from the null band itself.
-
-    Keys on the PROPERTY (the layer is single-sourced, by the declared
-    production source) rather than on the MECHANISM that produced any one
-    band, so a future third source is caught by the same predicate without
-    an edit. `expected_source` defaults to
-    :data:`crucible.data.point_in_time.PRODUCTION_FUNDAMENTALS_SOURCE`, the
-    single declaration of which source production compiles from.
-
-    Reads a listing plus at most :data:`PROVENANCE_SAMPLE_SIZE` small JSON
-    objects. A genuine read failure propagates to the caller exactly as in
-    the sibling readings, so `crucible.board` renders it `UNMEASURABLE`
-    rather than folding it into a false green. A coverage record that is
-    ABSENT is not a read failure -- it is a measured fact about that session
-    and is reported as `missing`.
+    `expected_source` defaults to
+    :data:`crucible.data.point_in_time.PRODUCTION_FUNDAMENTALS_SOURCE`. An ABSENT coverage record
+    is a fact about that session, reported as `missing`; a read failure propagates.
     """
     from crucible.data.point_in_time import (  # noqa: PLC0415 - avoids an import cycle
         PRODUCTION_FUNDAMENTALS_SOURCE,
@@ -618,12 +464,8 @@ def check_feature_layer_provenance(
     unreadable: list[str] = []
     for day in read:
         key = coverage_key(day)
-        # Through the ONE guarded reader (`crucible.documents`), never
-        # `json.loads` over `get_bytes` here: three outcomes, not two.
-        # ABSENT is a fact about that session (`missing`), UNREADABLE is a
-        # fact about that artifact (`unreadable`), and an ACCESS problem is a
-        # statement about us — which is the caller's to render, so it is
-        # raised rather than graded (`alpha-engine-config-I9931`).
+        # ABSENT and UNREADABLE are facts about the session; an ACCESS problem is about us, so it is
+        # raised.
         outcome = read_store_document(store, key)
         if outcome.absent:
             missing.append(day)

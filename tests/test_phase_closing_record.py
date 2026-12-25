@@ -1,22 +1,7 @@
-"""The phase's exit is a RECORD derived from the gate, not a convention.
+"""A phase's exit is a record derived from its gate, written once from a MET reading on a live run.
 
-Normative source: `alpha-engine-config-I9967` deliverables 2 and 3, on the
-2026-09-02 state where `alpha-engine-config-I9757` sat CLOSED while its own
-exit gate read 1 of 6 clauses met. The convention that was supposed to prevent
-that — paste the reading before you close the issue — had already failed
-twice, so what is tested here is the machinery that replaces it:
-
-* `crucible.keys.closing_record_key` — one key per phase, never day-keyed;
-* `crucible.track_f.file_closing_record` — written once, from a MET reading on
-  a LIVE run, by compare-and-swap against an absent key, whatever state the
-  tracker is in;
-* `crucible.gate.tracker_adapter` — the one adapter (`nousergon_lib.gates.tracker`
-  configured with crucible's credential, `alpha-engine-config-I10953`), which may
-  comment, create, and rewrite a body, and may never close;
-* `crucible.board._closing_rows` — the detector: a phase issue CLOSED with no
-  closing record beside it renders UNMET on every daily board.
-
-Every guard below is shown FIRING, not merely accepting valid input.
+The tracker adapter may comment, create and edit an issue body, but never close an issue. The
+board shows a phase closed without a record as UNMET.
 """
 
 from __future__ import annotations
@@ -75,12 +60,8 @@ def _reading(*, met: bool, gate: str = "phase1", unmeasurable: bool = False) -> 
 
 
 class _Opener:
-    """A GitHub API stand-in that records every request it was handed.
-
-    The whole request — method, URL, headers, body — is asserted against,
-    because the tracker adapter's central claim is about which requests it can
-    construct at all, and a stub that only returned canned bodies would leave
-    exactly that claim untested.
+    """A GitHub API stand-in that records each whole request, since the tests assert which it can
+    make.
     """
 
     def __init__(self, *responses: tuple[int, bytes]) -> None:
@@ -123,11 +104,9 @@ class TestTheClosingRecordKey:
     def test_it_sits_under_the_gate_prefix_without_being_read_as_a_dated_reading(
         self, tmp_path
     ) -> None:
-        """`crucible.gate.last_read` lists this exact prefix to find the most
-        recent trading day a gate was read for. A closing record mistaken for
-        a dated reading would report the phase last read on a day that does
-        not exist — so the guard is shown answering correctly with the record
-        present and no dated reading at all."""
+        """`crucible.gate.last_read` lists this prefix and must not take the record for a dated
+        reading.
+        """
         store = LocalStore(tmp_path)
         assert closing_record_key("phase1").startswith(gate_prefix("phase1"))
         store.put_bytes(closing_record_key("phase1"), b"{}")
@@ -141,27 +120,11 @@ class TestTheClosingRecordKey:
 
 class TestTheTrackerMayCommentAndMayNeverClose:
     def test_the_module_constructs_no_request_that_could_close_an_issue(self) -> None:
-        """A property of the SOURCE, not a convention — now the source of
-        `nousergon_lib.gates.tracker` at the pinned version, the adapter
-        crucible configures (`alpha-engine-config-I10953`). Closing or reopening a
-        phase issue is Brian's authority; an agent that took it would take the
-        one protection reserved for him (`gate-taxonomy-policy` §6 makes a
-        human's own act permanent, and a machine claiming it is indelible).
+        """Closing or reopening a phase issue is reserved for a human.
 
-        Facts asserted over the module's syntax tree: the only non-default
-        HTTP methods it can name are `POST` and `PATCH`, every MUTATING
-        request is one of a small closed set of (method, path) pairs, and every `PATCH`
-        call's payload is the LITERAL `{"body": ...}` — never a dict that
-        could carry `state`, which is the one field of a PATCH to
-        `/issues/{n}` that could close or reopen it.
-
-        `'/issues'` joined the path set in `alpha-engine-config-I10123`
-        (`create_issue`, for the rolling `[v2 board] daily update` issue):
-        still `POST`, and still not `/issues/{n}` — a CREATE cannot close
-        anything, since it names no existing issue at all. `PATCH` joined
-        the method set in the same PR (`update_issue_body`, rewriting that
-        issue's body to the regenerated history index) — restricted to a
-        payload the AST proves can never carry a second key.
+        Read from the syntax tree of the pinned `nousergon_lib.gates.tracker`: only `POST` and
+        `PATCH`, a closed set of (method, path) pairs, and every `PATCH` payload is the literal
+        `{"body": ...}`, so it can never carry `state`.
         """
         tree = ast.parse(pathlib.Path(tracker_module.__file__).read_text(encoding="utf-8"))
         methods = {
@@ -188,8 +151,7 @@ class TestTheTrackerMayCommentAndMayNeverClose:
                     return kw.value.value
             return None
 
-        # Every MUTATING request names its method as a literal, and the set
-        # of (method, path) pairs is closed. A GET may read anything.
+        # Every mutating request names its method as a literal. A GET may read anything.
         mutating = {
             (_method(call), ast.unparse(call.args[0]))
             for call in _calls("_request")
@@ -270,9 +232,9 @@ class TestTheTrackerReadNeverRaises:
         assert "failed at the transport" in read.problem
 
     def test_an_http_error_is_an_answer_not_a_transport_failure(self, monkeypatch) -> None:
-        """`_default_opener` turns a 403 into `(403, body)` so the caller can
-        render what GitHub refused. Asserted through the real opener, since
-        every other test here substitutes it."""
+        """The real `_default_opener` turns a 403 into `(403, body)`; every other test here replaces
+        it.
+        """
         _granted(monkeypatch)
 
         def raise_403(*_args, **_kwargs):
@@ -351,8 +313,7 @@ def _file(store, reading, monkeypatch):
 
 class TestTheRecordIsWrittenOnceFromAMetLiveReading:
     def test_a_met_live_reading_is_filed_without_the_tracker(self, tmp_path, monkeypatch) -> None:
-        """The tracker goes read-only and may be deleted. A phase that turns
-        MET after that must still get its record."""
+        """The record must be filed even if the tracker is read-only or gone."""
         _revoked(monkeypatch)
         store = LocalStore(tmp_path)
         filed = _file(store, _reading(met=True), monkeypatch)
@@ -362,14 +323,11 @@ class TestTheRecordIsWrittenOnceFromAMetLiveReading:
         assert document["schema_version"] == CLOSING_READING_SCHEMA_VERSION
         assert document["gate_state"] == "MET"
         assert document["phase"] == "phase1"
-        # The record entered the job's lineage, so `crucible explain` can name
-        # the run that filed it.
+        # The record is in the job's outputs, so `crucible explain` can name the run that filed it.
         assert any(out["key"] == key for out in filed["outputs"])
 
     def test_a_second_reading_does_not_rewrite(self, tmp_path, monkeypatch) -> None:
-        """A phase exits once. The second run must leave the bytes
-        byte-identical — the property a last-writer-wins `record_output` would
-        quietly break."""
+        """A phase exits once, so a second run leaves the bytes unchanged."""
         _granted(monkeypatch)
         store = LocalStore(tmp_path)
         _file(store, _reading(met=True), monkeypatch)
@@ -382,8 +340,7 @@ class TestTheRecordIsWrittenOnceFromAMetLiveReading:
     def test_the_write_is_a_compare_and_swap_against_an_absent_key(
         self, tmp_path, monkeypatch
     ) -> None:
-        """Shown by making it LOSE: a record that appeared between the read
-        and the write is not overwritten, it is a conflict the caller sees."""
+        """A record that appears between the read and the write is a conflict, not overwritten."""
         _granted(monkeypatch)
         store = LocalStore(tmp_path)
         real_cas = LocalStore.compare_and_swap
@@ -405,17 +362,14 @@ class TestTheRecordIsWrittenOnceFromAMetLiveReading:
         assert not store.exists(closing_record_key("phase1"))
 
     def test_an_unmeasurable_reading_files_nothing(self, tmp_path, monkeypatch) -> None:
-        """UNMEASURABLE is never MET: it is a fact about our reading, not
-        about the phase, and a record filed off one would claim an exit
-        nobody measured."""
+        """An unmeasurable reading would claim an exit nobody measured."""
         _granted(monkeypatch)
         store = LocalStore(tmp_path)
         filed = _file(store, _reading(met=False, unmeasurable=True), monkeypatch)
         assert filed["key"] is None
 
     def test_a_replay_files_nothing_however_met_it_reads(self, tmp_path, monkeypatch) -> None:
-        """§6 row 2: the replay schedule replays real past Saturdays, and a
-        phase does not exit on one."""
+        """Replays rerun past Saturdays, and a phase does not exit on one."""
         _granted(monkeypatch)
         store = LocalStore(tmp_path)
         opener = _Opener()
@@ -481,8 +435,7 @@ def _closing_rows(store, tracker_reader):
 
 class TestTheBoardRendersAPhaseClosedWithNoRecord:
     def test_a_closed_issue_with_no_record_is_the_finding(self, tmp_path) -> None:
-        """`alpha-engine-config-I9757` exactly. Red on every daily board until
-        somebody either files the record or reopens the issue."""
+        """Red on every board until the record is filed or the issue is reopened."""
         rows = _closing_rows(LocalStore(tmp_path), lambda _repo, _issue: IssueRead("closed", None))
         row = rows["phase:phase1:closing"]
         assert row.state == "UNMET"
@@ -499,8 +452,7 @@ class TestTheBoardRendersAPhaseClosedWithNoRecord:
     def test_an_unreadable_tracker_is_unmeasurable_and_carries_the_grant_command(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The detector standing behind the operator-gated credential: until
-        the token is granted these rows are red and say what grants them."""
+        """Until the credential is granted, the rows are red and say how to grant it."""
         _revoked(monkeypatch)
         rows = _closing_rows(LocalStore(tmp_path), None)
         row = rows["phase:phase1:closing"]
@@ -518,8 +470,7 @@ class TestTheBoardRendersAPhaseClosedWithNoRecord:
     def test_a_valid_record_is_met_when_the_tracker_cannot_be_read(
         self, tmp_path, monkeypatch
     ) -> None:
-        """A deleted tracker must not turn a proven exit red, and must not
-        turn an unproven one green."""
+        """A missing tracker must not turn a proven exit red or an unproven one green."""
         store = LocalStore(tmp_path)
         _file(store, _reading(met=True), monkeypatch)
         invalid = closing_reading(
@@ -547,9 +498,9 @@ class TestTheBoardRendersAPhaseClosedWithNoRecord:
         assert "Brian's authority" in row.detail
 
     def test_a_record_that_does_not_justify_an_exit_is_refused_by_name(self, tmp_path) -> None:
-        """The mutation guard, end to end: a block that merely SAYS MET while
-        its own transcript disagrees is not a justification, and the board
-        names which rule it broke."""
+        """A record that says MET while its own transcript disagrees is refused, and the board says
+        why.
+        """
         store = LocalStore(tmp_path)
         document = closing_reading(_reading(met=True), store_uri=STORE_URI, commit=COMMIT)
         document["gate_state"] = "UNMET"
@@ -569,7 +520,6 @@ class TestTheBoardRendersAPhaseClosedWithNoRecord:
         assert row.state == "UNMEASURABLE"
 
     def test_every_declared_phase_gets_exactly_one_closing_row(self, tmp_path) -> None:
-        """Derived from `gate.PHASES`, never hand-listed — the property that
-        makes a seventh phase impossible to forget."""
+        """Derived from `gate.PHASES`, so a new phase cannot be forgotten."""
         rows = _closing_rows(LocalStore(tmp_path), lambda _repo, _issue: IssueRead("open", None))
         assert sorted(rows) == sorted(f"phase:{p.id}:closing" for p in PHASES)

@@ -1,17 +1,7 @@
-"""The pointer decision, the eligibility age, and the retirement record.
+"""The pointer decision, the eligibility age and the retirement record.
 
-Normative sources: `champion-challenger-policy.md` §5.0/§5.2/§5.3/§6, plan
-§4.4 and §4.12 (Brian ruling 2026-09-01: `promote_min_weeks` = 4 paired
-weeks = 20 paired TRADING days; Brian ruling 2026-09-12,
-`alpha-engine-config-I10546`/`-I10547`: the U slot promotes the
-point-estimate leader after 2 paired weeks).
-
-Every test here builds synthetic per-date series and asserts on the decision
-**the library engine reaches** — crucible adds no post-filter to it any more
-(`alpha-engine-config-I10547`), only the artifacts that record it. Nothing in
-this file re-implements a statistic: if a test could pass against a
-crucible-local copy of the confidence sequence, it is testing the wrong
-thing.
+Tests build synthetic series and assert on the library engine's own decision. crucible filters
+nothing afterwards, so no test here may re-implement a statistic.
 """
 
 from __future__ import annotations
@@ -37,23 +27,16 @@ from crucible.slots import get_slot, is_control_arm
 from crucible.store import LocalStore
 from tests.support.servable import m_recipe, seed_arm_predictions, seed_m_recipe
 
-#: `alpha-engine-config-I10506`: a real-shaped, non-placeholder sha for
-#: every test that reaches the pointer write — `run_promotion`/
-#: `revert_champion` now REFUSE a missing or all-zero `code_sha` rather than
-#: defaulting to it (see `crucible.promote._require_code_sha`).
+#: A real-shaped sha: `run_promotion` and `revert_champion` refuse a missing or all-zero one.
 CODE_SHA = "a" * 40
 
-# --------------------------------------------------------------------------
-# Synthetic trading-day series builders.
-# --------------------------------------------------------------------------
+# --- Synthetic trading-day series ---
 
 
 def trading_days(n: int, end: dt.date = dt.date(2026, 8, 28)) -> list[str]:
     """``n`` NYSE sessions ending at ``end``, oldest first.
 
-    Real sessions, not `end - timedelta(i)`: a synthetic series keyed on a
-    Saturday would be refused by the §4.12 walk, and a test that could only
-    pass on fabricated dates would not be exercising the contract.
+    Real sessions, because the paired-day walk refuses a series keyed on a Saturday.
     """
     out: list[str] = []
     day = end
@@ -76,20 +59,10 @@ def _control_vetoed(
     *,
     exempt: str | None = None,
 ):
-    """Add a FAILED `not_a_control_arm` precondition to every control arm.
+    """Add a failed `not_a_control_arm` precondition to every control arm, as `run_grade` does.
 
-    ``exempt`` mirrors `run_grade`'s own exemption
-    (`alpha-engine-config-I10687`): the null control substituted as the
-    baseline incumbent for a slot with no champion has to be ELIGIBLE to be
-    that incumbent, or the engine forces the pointer off it.
-
-    Mirrors `crucible/slots/cycle.py::run_grade`'s own injection (§10.1):
-    grade applies this veto itself, independently of `crucible.promote`,
-    which is why `alpha-engine-config-I10679` could remove promote's OWN
-    copy of it (`_with_control_vetoes`) without losing the exclusion in
-    production. `_cycle_for` stands in for `run_grade` in this file, so it
-    stands in for this too, or a control-veto test here would be asserting
-    against a cycle `run_grade` would never actually produce.
+    ``exempt`` is the null control standing in as the baseline for a slot with no champion. It
+    must stay eligible, or the engine forces the pointer off it.
     """
     controls = {
         arm for arm in series_by_arm if arm != exempt and is_control_arm(spec, arm, register)
@@ -125,17 +98,9 @@ def _cycle_for(
     preconditions: dict | None = None,
     training: dict | None = None,
 ):
-    """One `ArenaCycle`, built exactly as `experiment.grade` builds one.
+    """One `ArenaCycle`, built by the same library call `experiment.grade` uses.
 
-    `alpha-engine-config-I10679`: `run_promotion` no longer calls
-    `nousergon_lib.arena.engine.run_cycle` itself — it acts on a cycle the
-    caller supplies, sourced in production from
-    `crucible.promote.read_graded_cycle`. Every test below that used to hand
-    `run_promotion` the raw series/incumbent/preconditions/training and let
-    it call `run_cycle` internally now builds the SAME cycle here, through
-    the SAME library call, and passes it in — the decision each test asserts
-    on is unchanged, because the computation itself has only moved, not
-    changed.
+    `run_promotion` acts on a cycle it is given and computes none itself.
     """
     from nousergon_lib.arena.engine import run_cycle
 
@@ -155,11 +120,8 @@ def _cycle_for(
 def narrow(spec, clip: float = 0.01):
     """The slot's own spec with a smaller declared difference clip.
 
-    The confidence sequence's radius scales with the DECLARED clip, so a test
-    that wants a supported lead at 19 and at 20 paired dates has to declare a
-    scale the lead is large against. Narrowing the clip rather than inflating
-    the scores keeps the eligibility test about the AGE: both windows support
-    the lead, and only the age separates them.
+    The confidence sequence's radius scales with the clip. A small one supports the lead at both
+    19 and 20 paired dates, so only the age separates them.
     """
     return replace(spec, diff_clip=clip)
 
@@ -171,13 +133,9 @@ def register_with(
     *,
     control_names: frozenset[str] = frozenset(),
 ) -> tuple[ArmRegister, dict[str, str]]:
-    """Register ``names`` under ``slot``, each as ``control=False`` unless it
-    appears in ``control_names`` (`alpha-engine-config-I10044`: once
-    `is_control_arm` is register-backed, a fixture that wants the register's
-    own record to say "control" has to register it that way rather than
-    relying on the arm's NAME happening to collide with
-    `SlotSpec.control_arms` — the fallback the register-backed path now
-    overrides).
+    """Register ``names`` under ``slot``, as controls only if listed in ``control_names``.
+
+    The register's own record decides what is a control, not the arm's name.
     """
     reg = ArmRegister()
     ids: dict[str, str] = {}
@@ -185,10 +143,8 @@ def register_with(
         reg, record = reg.register(
             slot=slot,
             name=name,
-            # An M arm is registered under the spec of the recipe
-            # `seed_m_recipe` files, so the id the register holds is the id
-            # that recipe derives — seating an M arm reads its recipe's target
-            # (`alpha-engine-config-I12121`).
+            # An M arm uses the spec `seed_m_recipe` files, so its id matches the recipe that
+            # seating reads.
             spec=m_recipe(name).spec if slot == "m" else {"name": name},
             created_date=created,
             filed_on=created,
@@ -198,20 +154,13 @@ def register_with(
     return reg, ids
 
 
-# --------------------------------------------------------------------------
-# The eligibility age — the ENGINE's, read off the engine's own decision.
-# --------------------------------------------------------------------------
+# --- The eligibility age, read off the engine's own decision ---
 
 
 class TestEligibilityAgeIsTheEngines:
     def test_crucible_carries_no_age_rule_of_its_own(self) -> None:
-        """`alpha-engine-config-I10547`: one engine, one bar.
-
-        Asserted on the SOURCE as well as on behaviour, because a post-filter
-        that has been reduced to a no-op for the cases these tests happen to
-        build is still a second decision rule waiting to diverge the next
-        time a slot's config changes — which is exactly how the 4-week bar
-        survived the 2026-09-12 ruling in two places at once.
+        """Checks the source as well as behaviour: a second age rule that happens to agree today
+        would diverge when a slot's config changes.
         """
         import crucible.promote as promote_module
 
@@ -226,13 +175,9 @@ class TestEligibilityAgeIsTheEngines:
         )
 
     def test_the_slots_carry_the_ruled_bars(self) -> None:
-        """`alpha-engine-config-I10689` put M on `point` evidence; Brian's
-        2026-10-03 ruling (`alpha-engine-config#11849`) ratified that and
-        set M to 2 paired weeks against EVERY arm, the same bar U carries.
-        S keeps the 4-week anytime-valid bar against the incumbent. R keeps
-        4 weeks on `point` evidence (Brian's 2026-10-23 ruling on
-        `alpha-engine-config-I12565`, option (a): IR requires point), and as a
-        `point` slot promotes against every arm (`alpha-engine-config-I11897`)."""
+        """U and M promote on point evidence after 2 paired weeks, and R after 4, against every arm.
+        S needs 4 weeks of anytime-valid evidence against the incumbent.
+        """
         for slot in ("u", "m"):
             spec = get_slot(slot)
             assert (spec.promote_min_weeks, spec.promote_evidence, spec.promote_against) == (
@@ -254,10 +199,7 @@ class TestEligibilityAgeIsTheEngines:
             assert paired_days_required(spec) == 4 * TRADING_DAYS_PER_WEEK == 20
 
     def test_a_lead_below_the_bar_does_not_move_the_pointer(self) -> None:
-        """`anytime_valid` slot (S, not M — M moved to `point` under
-        `alpha-engine-config-I10689`; see
-        `TestMSlotPromotesAnArmThatBeatsEveryArmAtTwoWeeks` for its own age
-        behaviour)."""
+        """Uses S, an `anytime_valid` slot."""
         spec = narrow(get_slot("s"))
         dates = trading_days(3 * TRADING_DAYS_PER_WEEK)
         reg, ids = register_with("s", ["champ", "chal"], dates[0])
@@ -286,16 +228,11 @@ class TestEligibilityAgeIsTheEngines:
 
 
 class TestMSlotPromotesAnArmThatBeatsEveryArmAtTwoWeeks:
-    """Brian ruling 2026-10-03 (`alpha-engine-config#11849`), ratifying
-    `promote_evidence: point` for M (`alpha-engine-config-I10689`) with this
-    directive, verbatim: "All arms should be compared each week, performance
-    tracked, and if after minimum two weeks an arm outperforms the champion
-    and all other challengers then it gets promoted. Otherwise we compare the
-    common window of weeks for each arm in making our comparison."
+    """M promotes an arm that beats the champion and every other challenger over at least two weeks,
+    each pair compared on the weeks they share.
 
-    Below the age bar, M still holds like every other slot; unlike an
-    `anytime_valid` slot, the held leader is named on the POINT estimate,
-    not on a confidence-sequence bound."""
+    Below that age it holds, and names the leader on the point estimate.
+    """
 
     def test_a_lead_below_the_bar_does_not_move_the_pointer(self) -> None:
         spec = get_slot("m")
@@ -321,10 +258,10 @@ class TestMSlotPromotesAnArmThatBeatsEveryArmAtTwoWeeks:
         assert age_held_leaders(spec, decision) == ()
 
     def _three_arm_cycle(self):
-        """``b`` was registered two weeks after ``a``. Against the champion,
-        ``b``'s lead (+0.035 over 2 weeks) is BIGGER than ``a``'s (+0.030
-        over 4 weeks) — but on the two weeks the challengers share, ``a``
-        beats ``b`` (0.000 vs -0.005)."""
+        """``b`` started two weeks after ``a`` and has the bigger lead over the champion (+0.035
+        over 2 weeks against +0.030 over 4), but ``a`` beats ``b`` on the weeks they share (0.000
+        vs -0.005).
+        """
         spec = get_slot("m")
         dates = trading_days(4 * TRADING_DAYS_PER_WEEK)
         early, late = dates[: 2 * TRADING_DAYS_PER_WEEK], dates[2 * TRADING_DAYS_PER_WEEK :]
@@ -351,17 +288,16 @@ class TestMSlotPromotesAnArmThatBeatsEveryArmAtTwoWeeks:
         assert "promote_against=every_arm" in cycle.decision.reason
 
     def test_the_bigger_lead_wins_under_the_old_rule(self) -> None:
-        """The control: the same series under M's previous rule (best lead
-        over the incumbent alone) promote ``b``, so the test above is
-        measuring the ruling and not the fixture."""
+        """The control: comparing with the incumbent alone promotes ``b`` on the same series, so the
+        test above measures the rule and not the fixture.
+        """
         spec, dates, reg, ids, series_by_arm = self._three_arm_cycle()
         old = replace(spec, promote_against="incumbent")
         cycle = _cycle_for(old, dates[-1], reg, series_by_arm, incumbent=ids["champ"])
         assert cycle.decision.champion == ids["b"]
 
     def test_every_head_to_head_is_on_the_cycle_record(self) -> None:
-        """ "All arms should be compared each week, performance tracked" —
-        each pair on that pair's own common window."""
+        """Every pair of arms is recorded, each on the weeks that pair shares."""
         spec, dates, reg, ids, series_by_arm = self._three_arm_cycle()
         cycle = _cycle_for(spec, dates[-1], reg, series_by_arm, incumbent=ids["champ"])
         (verdict,) = cycle.to_dict()["decision"]["rivals"]
@@ -390,12 +326,10 @@ class TestMSlotPromotesAnArmThatBeatsEveryArmAtTwoWeeks:
 
 
 class TestUSlotPromotesThePointEstimateLeaderAtTwoWeeks:
-    """Brian ruling 2026-09-12 (`alpha-engine-config-I10546`, `-I10547`).
+    """U promotes the point-estimate leader after 2 weeks.
 
-    The lead used here is deliberately far too small for the anytime-valid
-    sequence to support at the slot's declared `diff_clip` — so a test that
-    passed under `promote_evidence="anytime_valid"` would prove nothing. It
-    is the POINT estimate that promotes, and the 2-week bar that lets it.
+    The lead is too small for the anytime-valid sequence to support, so only point evidence
+    passes.
     """
 
     LEAD = 0.0005
@@ -437,13 +371,8 @@ class TestUSlotPromotesThePointEstimateLeaderAtTwoWeeks:
 
 
 class TestPairedDaysAgreeWithTheEngineWeekBar:
-    """§4.12's trading days and `ArenaConfig`'s weeks are the same bar.
-
-    The engine counts `PairedWindow.weeks` — the INCLUSIVE calendar span of
-    the paired window — and crucible reports `paired_days_required`, the same
-    number of weeks in sessions. They have to land on the same boundary, or a
-    cycle would report a bar it was not decided against. Measured over a
-    contiguous run of real NYSE sessions rather than asserted.
+    """The engine counts inclusive calendar weeks and crucible reports `paired_days_required` in
+    sessions. Both must reach the bar on the same day, checked over real NYSE sessions.
     """
 
     def test_a_contiguous_run_of_five_sessions_is_exactly_one_week(self) -> None:
@@ -465,9 +394,7 @@ class TestPairedDaysAgreeWithTheEngineWeekBar:
             assert span_weeks(dates[0], dates[-1]) == spec.arena.promote_min_weeks
 
 
-# --------------------------------------------------------------------------
-# The pointer moves in BOTH directions (policy §5.2).
-# --------------------------------------------------------------------------
+# --- The pointer moves in both directions ---
 
 
 class TestPointerMovesBothDirections:
@@ -488,9 +415,7 @@ class TestPointerMovesBothDirections:
         assert back.moved is True
 
 
-# --------------------------------------------------------------------------
-# Serving preconditions (policy §5.3).
-# --------------------------------------------------------------------------
+# --- Serving preconditions ---
 
 
 class TestServingPreconditions:
@@ -526,21 +451,12 @@ class TestServingPreconditions:
         assert ids["chal"] in cycle.decision.ineligible
 
 
-# --------------------------------------------------------------------------
-# Training integrity (policy §3) — a slot failure, never a miss.
-# --------------------------------------------------------------------------
+# --- Training integrity: a slot failure, never a miss ---
 
 
 class TestTrainingIntegrity:
-    """`alpha-engine-config-I10679`: the training-integrity check happens
-    where the cycle is computed. Before this issue that was inside
-    `run_promotion` (which called `run_cycle` itself); it is now inside
-    `experiment.grade` (`crucible/slots/cycle.py::run_grade`, which also
-    calls `run_cycle`) — `run_promotion` no longer computes anything, so it
-    can no longer be the thing that raises here. These tests assert the
-    raise happens at cycle-construction time, which `_cycle_for` stands in
-    for in this file the same way it stands in for `run_grade` in
-    production.
+    """The training check raises where the cycle is computed: `run_grade` in production,
+    `_cycle_for` here.
     """
 
     def test_one_unsound_fit_fails_the_whole_slot(self) -> None:
@@ -581,9 +497,7 @@ class TestTrainingIntegrity:
             )
 
 
-# --------------------------------------------------------------------------
-# Retirement (policy §6) — every active arm gets a verdict, survivors included.
-# --------------------------------------------------------------------------
+# --- Retirement: every active arm gets a verdict, survivors included ---
 
 
 class TestRetirement:
@@ -639,9 +553,7 @@ class TestRetirement:
         assert len(second.splitlines()) == 2 * len(names)
 
 
-# --------------------------------------------------------------------------
-# The champion pointer artifact.
-# --------------------------------------------------------------------------
+# --- The champion pointer artifact ---
 
 
 class TestChampionPointer:
@@ -723,12 +635,9 @@ class TestChampionPointer:
 
 
 class TestCodeShaIsRequiredNotDefaulted:
-    """`alpha-engine-config-I10506`: `run_promotion`/`revert_champion` used
-    to default a missing `code_sha` to the all-zero placeholder — and every
-    real invocation WAS missing it (`crucible.cli._promote` never passed
-    one), so every champion pointer this harness ever wrote carried a value
-    that validates the same pattern as a real commit sha and answers
-    nothing. Both now refuse via `crucible.promote._require_code_sha`."""
+    """An all-zero placeholder passes the sha pattern and says nothing about what ran, so both
+    writers refuse a missing `code_sha`.
+    """
 
     def test_run_promotion_refuses_a_missing_code_sha(self, tmp_path) -> None:
         spec = get_slot("m")
@@ -797,9 +706,7 @@ class TestCodeShaIsRequiredNotDefaulted:
             )
 
     def test_a_promotion_that_never_moves_never_needs_a_code_sha(self, tmp_path) -> None:
-        """The refusal is on the WRITE, not on every call: a cycle that holds
-        never reaches `_write_pointer_if_moved`'s pointer construction, so it
-        must not demand a code_sha it will never use."""
+        """Only the write refuses: a cycle that holds never uses the sha."""
         spec = narrow(get_slot("m"))
         dates = trading_days(40)
         reg, ids = register_with("m", ["champ", "chal"], dates[0])
@@ -823,9 +730,7 @@ class TestCodeShaIsRequiredNotDefaulted:
         assert result.decision.moved is False
 
 
-# --------------------------------------------------------------------------
-# Negative results reach the EXPERIMENTS feed (plan §9.1).
-# --------------------------------------------------------------------------
+# --- Negative results reach the EXPERIMENTS feed ---
 
 
 class TestExperimentsFeed:
@@ -862,16 +767,15 @@ class TestExperimentsFeed:
         )
 
 
-# --------------------------------------------------------------------------
-# Helper: one library pointer decision, with no crucible statistic in sight.
-# --------------------------------------------------------------------------
+# --- Helper: one library pointer decision ---
 
 
 def _decide(spec, register, ids, dates, *, champ, chal, incumbent="champ"):
-    """One library pointer decision. ``champ``/``chal`` are the per-date
-    scores of the arms named "champ" and "chal", whichever of them is the
-    incumbent this cycle — so a reversal is written by swapping the scores,
-    not by swapping which arm holds which series."""
+    """One library pointer decision.
+
+    ``champ`` and ``chal`` are the scores of the arms with those names, whichever is the
+    incumbent, so a test writes a reversal by swapping the scores.
+    """
     from nousergon_lib.arena.engine import decide_pointer
 
     return decide_pointer(
@@ -885,18 +789,11 @@ def _decide(spec, register, ids, dates, *, champ, chal, incumbent="champ"):
     )
 
 
-# --------------------------------------------------------------------------
-# F3: the retirement reaches the REGISTER, not only the event log.
-# --------------------------------------------------------------------------
+# --- A retirement reaches the register, not only the event log ---
 
 
 def seed_register(store: LocalStore, slot: str, register: ArmRegister) -> None:
-    """Put ``register``'s event log where `load_slot_inputs` reads it.
-
-    The retirement is appended to the same document the next cycle folds, so
-    a test that kept the register only in memory would be asserting against
-    a store the production path never has.
-    """
+    """Write the register's event log where `load_slot_inputs` reads it, as production does."""
     from crucible.keys import arm_register_key
 
     store.put_bytes(
@@ -906,11 +803,10 @@ def seed_register(store: LocalStore, slot: str, register: ArmRegister) -> None:
 
 
 def seed_series(store: LocalStore, slot: str, series_by_arm: dict) -> None:
-    """Put every arm's score series where `load_slot_inputs` reads it.
+    """Write every arm's score series where `load_slot_inputs` reads it.
 
-    Written for every arm, retired ones included: policy §3 keeps a retired
-    arm scored for its trailing window, and the loader refuses a registered
-    arm with no series rather than silently presenting a smaller cohort.
+    Retired arms are included: they are still scored, and the loader refuses a registered arm
+    with no series.
     """
     from crucible.promote import arm_series_key
 
@@ -922,13 +818,7 @@ def seed_series(store: LocalStore, slot: str, series_by_arm: dict) -> None:
 
 
 def four_arm_slot(store: LocalStore, dates: list[str]):
-    """A cap-2, grace-1 slot where one arm is beaten by three.
-
-    The engine's Condorcet rule (policy §6.1/§6.2) then returns a RETIRE
-    verdict, which is the precondition for the defect: before this fix the
-    verdict was written to `retirements/m/events.jsonl` and to the
-    EXPERIMENTS feed, and to nothing any later cycle reads.
-    """
+    """A slot with cap 2 and grace 1 where one arm loses to three, so the engine returns RETIRE."""
     spec = replace(get_slot("m"), cap=2, grace_weeks=1, min_active_arms=2, diff_clip=0.01)
     names = ["a", "b", "c", "loser"]
     reg, ids = register_with("m", names, dates[0])
@@ -940,17 +830,8 @@ def four_arm_slot(store: LocalStore, dates: list[str]):
 
 
 class TestRetirementReachesTheRegister:
-    """F3 (`alpha-engine-config-I9757`).
-
-    Reproduced against the unfixed code with cap=2, grace_weeks=1 and one arm
-    beaten by three: the engine said RETIRE, the keys written were the arena
-    cycle, the retirement event log and the experiments log — and
-    `arms/m/register.jsonl` was not among them. `ArmRegister.retire()` was
-    called nowhere in `crucible/` or `tests/`. Because `load_slot_inputs`
-    rebuilds the register from that log, the retired arm was fully active the
-    next cycle, was re-retired every week forever, `retired_trailing_cycles`
-    never started counting, and `revert_champion`'s `retired_date is not
-    None` guard could never fire.
+    """A retirement must be appended to the arm register, which the next cycle rebuilds from.
+    Otherwise the arm stays active and is retired again every week.
     """
 
     def test_a_retired_arm_is_absent_from_active_arms_next_cycle(self, tmp_path) -> None:
@@ -981,10 +862,9 @@ class TestRetirementReachesTheRegister:
             assert state.retired_reason
 
     def test_re_running_the_same_cycle_does_not_double_retire(self, tmp_path) -> None:
-        """The runner retries a transient failure by re-entering the whole
-        job. A second `retired` event for one arm does not merely duplicate a
-        line — `ArmRegister._fold` raises `ImmutableArmError` on it, so the
-        slot would be unloadable from the next cycle onward."""
+        """The runner retries by running the whole job again. A second `retired` event for one arm
+        would make the register unloadable.
+        """
         from crucible.promote import load_slot_inputs
 
         store = LocalStore(tmp_path)
@@ -1005,9 +885,9 @@ class TestRetirementReachesTheRegister:
         load_slot_inputs(store, "m")  # folds without raising
 
     def test_a_retired_arm_is_still_scored_for_its_trailing_window(self, tmp_path) -> None:
-        """Policy §3/§6.3: retirement removes an arm from the ACTIVE pool and
-        from the cap; it does not stop it being measured, or "we retired the
-        wrong one" stops being detectable."""
+        """A retired arm leaves the active pool but is still measured, or a wrong retirement could
+        not be seen.
+        """
         from crucible.promote import load_slot_inputs
 
         store = LocalStore(tmp_path)
@@ -1026,39 +906,20 @@ class TestRetirementReachesTheRegister:
         assert set(retired) <= set(scored)
 
 
-# --------------------------------------------------------------------------
-# F4: a control arm never reaches `champions/{slot}/current.json`.
-# --------------------------------------------------------------------------
+# --- A control arm never reaches `champions/{slot}/current.json` ---
 
 
 class TestControlArmsNeverServe:
-    """F4 (`alpha-engine-config-I9757`).
-
-    Reproduced against the unfixed code by registering `control_planted_m`
-    with the best series in the slot: the decision came back `decided
-    moved=True`, the champion was the planted control, and the pointer was
-    written as `m:control_planted_m:7e8059f49558`. The planted control reads
-    next-period returns by construction (plan §10.1), so this put a
-    look-ahead arm on the single contract the trader reads.
-
-    Two defects stacked. `_write_pointer_if_moved` never called
-    `promotable_arms` at all — its only call site was a reported field on the
-    cycle artifact, not an exclusion — and `promotable_arms` matched the
-    `ControlArm.arm_id` literal against a registered `derive_arm_id` hash
-    form, so it could not have matched even where it was called.
+    """The planted control reads next-period returns by design, so it must never become champion,
+    even with the best series in the slot.
     """
 
     def _slot_with_a_winning_control(self, dates: list[str]):
-        """The planted control OUT-SCORES both real arms, and the better real
-        arm has a supported lead of its own.
+        """The planted control outscores both real arms, and the better real arm has a supported
+        lead.
 
-        Both halves matter. Without the first, the fixture never puts the
-        control in front and the exclusion is never exercised — measured:
-        with the control on 0.045 and `real_b` on 0.01 the engine held on
-        `real_a` either way, and the test passed against the unfixed code.
-        Without the second, removing the control would leave nothing to
-        promote, and "the pointer is not the control" would be satisfied by a
-        slot that promoted nobody.
+        Both are needed: otherwise the exclusion is never exercised, or the test passes because
+        nobody was promoted.
         """
         spec = get_slot("m")
         control = spec.control_arms[0].arm_id  # control_planted_m
@@ -1100,10 +961,9 @@ class TestControlArmsNeverServe:
     def test_the_control_is_vetoed_at_the_decision_and_the_reason_is_recorded(
         self, tmp_path
     ) -> None:
-        """Excluded at the decision rather than at the write, so the artifact
-        says WHY the control did not serve. A writer that silently declined
-        would leave every artifact recording a promotion that did not
-        happen — policy §7.2's dominant bug class, self-inflicted."""
+        """Excluded at the decision, so the artifact says why. A writer that silently declined would
+        record a promotion that never happened.
+        """
         store = LocalStore(tmp_path)
         dates = trading_days(40)
         spec, reg, ids, control, series_by_arm = self._slot_with_a_winning_control(dates)
@@ -1124,9 +984,9 @@ class TestControlArmsNeverServe:
         assert any("next-period returns" in v.reason for v in vetoes)
 
     def test_the_control_is_still_scored_and_laddered(self, tmp_path) -> None:
-        """§10.1: a control's whole purpose is being graded beside the real
-        arms. Barring it from serving must not bar it from measurement, or
-        the grader-integrity check it exists for stops running."""
+        """Barring a control from serving must not stop it being graded, which is its whole
+        purpose.
+        """
         store = LocalStore(tmp_path)
         dates = trading_days(40)
         spec, reg, ids, control, series_by_arm = self._slot_with_a_winning_control(dates)
@@ -1147,9 +1007,7 @@ class TestControlArmsNeverServe:
     def test_a_caller_supplied_precondition_is_kept_alongside_the_control_veto(
         self, tmp_path
     ) -> None:
-        """An arm can fail more than one gate. Replacing the caller's checks
-        with the control veto would hide a behavioural veto (§5.3) behind a
-        control flag."""
+        """Replacing the caller's checks with the control veto would hide any other failed gate."""
         store = LocalStore(tmp_path)
         dates = trading_days(40)
         spec, reg, ids, control, series_by_arm = self._slot_with_a_winning_control(dates)
@@ -1181,10 +1039,9 @@ class TestControlArmsNeverServe:
         assert names == {"behavioural_veto", "not_a_control_arm"}
 
     def test_the_writer_refuses_a_control_even_if_the_decision_names_one(self, tmp_path) -> None:
-        """The guard on the write itself. It is unreachable while the
-        decision-layer exclusion holds, and it is what makes the failure loud
-        rather than a pointer silently left on the previous arm if that
-        exclusion is ever removed."""
+        """A second guard, on the write: it fails loudly if the exclusion at the decision is ever
+        removed.
+        """
         from crucible.promote import _write_pointer_if_moved
         from crucible.store import ETAG_ABSENT
 
@@ -1217,29 +1074,16 @@ class TestControlArmsNeverServe:
             )
 
 
-# --------------------------------------------------------------------------
-# `alpha-engine-config-I10044`: `_write_pointer_if_moved` threads the
-# already-loaded register into `is_control_arm`, mirroring
-# `tests/test_slots.py::TestIsControlArmIsRegisterBacked`. Its sibling call
-# site, `_with_control_vetoes`, was removed by `alpha-engine-config-I10679`
-# (promote no longer computes the cycle, so it no longer injects the veto —
-# `crucible/slots/cycle.py::run_grade` carries its own, independent copy,
-# covered by that module's own tests).
-# --------------------------------------------------------------------------
+# --- `_write_pointer_if_moved` asks the register what is a control ---
 
 
 class TestIsControlArmIsRegisterBackedAtPromoteCallSites:
-    """A filed, non-control recipe whose generated name COLLIDES with a
-    slot's control-arm name (``control_planted_m``) must not be treated as a
-    control once it is registered with ``control=False``. Before threading
-    the register through, this fell back to the NAME match and would have
-    refused a real arm that only happened to share a control's name.
+    """A real arm whose name matches a control's must not be refused when it is registered with
+    ``control=False``.
     """
 
     def _slot_with_a_filed_name_collision(self, dates: list[str]):
-        """A real, filed arm named identically to slot m's planted control,
-        registered ``control=False`` — plus one uncontested real arm so the
-        collider has something to be compared against."""
+        """A real arm named like slot m's planted control, plus one real arm to compare it with."""
         spec = get_slot("m")
         collider_name = spec.control_arms[0].arm_id  # "control_planted_m"
         reg, ids = register_with("m", ["real_a", collider_name], dates[0])
@@ -1252,11 +1096,7 @@ class TestIsControlArmIsRegisterBackedAtPromoteCallSites:
     def test_write_pointer_if_moved_does_not_refuse_a_name_collision_as_champion(
         self, tmp_path
     ) -> None:
-        """Without the register, this champion's NAME matches a control and
-        the write would raise `PromotionRefused` against a real, promotable
-        arm — the false-positive twin of `TestControlArmsNeverServe`'s
-        guard, which is checking the opposite direction (a REAL control must
-        still be refused)."""
+        """Matching on the name alone would raise `PromotionRefused` for a promotable arm."""
         from crucible.promote import _write_pointer_if_moved
         from crucible.store import ETAG_ABSENT
 
@@ -1293,18 +1133,14 @@ class TestIsControlArmIsRegisterBackedAtPromoteCallSites:
         assert pointer.arm_id == collider_id
 
 
-# --------------------------------------------------------------------------
-# F6 on the promotion path, and the re-entrancy of the append helper.
-# --------------------------------------------------------------------------
+# --- Conditional pointer writes, and appends that survive a retry ---
 
 
 class TestPointerWriteIsConditional:
     def test_a_cycle_decided_against_a_moved_pointer_fails_loudly(self, tmp_path) -> None:
-        """The pointer moved between the read the decision rests on and the
-        write. Publishing anyway would clobber whatever moved it; retrying
-        would publish a verdict reached against inputs nobody recorded. So
-        the run fails and the next cycle decides from a premise that is
-        true."""
+        """If the pointer moved after it was read, writing would overwrite that change and retrying
+        would publish a verdict on unrecorded inputs. The run fails instead.
+        """
         from crucible.champion import ChampionPointer, read_champion_etag, write_champion
         from crucible.store import PointerConflictError
 
@@ -1354,13 +1190,8 @@ class TestPointerWriteIsConditional:
 
 
 class TestAppendIsIdempotent:
-    """The reviewer's unverified suspicion, confirmed: `_append_events` is a
-    read-modify-write, and `crucible.runner.run_job` retries a declared
-    transient class by re-running the job body from the top. A first pass
-    that wrote the retirement log and then hit an S3 throttle on the
-    experiments write left both to be appended again on the retry, doubling
-    every row of the first. "Single writer per slot per cycle" is a claim
-    about concurrency and says nothing about re-entrancy.
+    """`run_job` retries by running the job body again, so a second append must not double the
+    rows.
     """
 
     def test_re_entering_a_cycle_does_not_duplicate_its_events(self, tmp_path) -> None:
@@ -1420,13 +1251,8 @@ class TestAppendIsIdempotent:
 
 
 class TestOneProducerPerKeyShape:
-    """F11 (`alpha-engine-config-I9757`): `arm_register_key` was DECLARED
-    twice — `crucible/keys.py` and `crucible/promote.py` — both returning
-    `arms/{slot}/register.jsonl`. `arena_io.py`'s own docstring names the
-    pattern: "a second copy of it is how two slots end up writing artifacts
-    the console renders differently". Identity, not string equality: two
-    functions returning the same string today is exactly the state that
-    precedes the drift.
+    """`promote` must use the key functions from `crucible/keys.py`. This checks identity, because
+    two copies returning the same string today can still drift.
     """
 
     def test_the_register_key_has_a_single_producer(self) -> None:
@@ -1446,9 +1272,10 @@ class TestOneProducerPerKeyShape:
         import crucible.promote as promote
 
         def single_slot_arg(fn) -> bool:
-            """A plain function taking exactly `slot` — the shape of a key
-            producer. Classes and exceptions are excluded before `signature`
-            is asked, because several of them have none."""
+            """True for a plain function taking only `slot`, the shape of a key producer.
+
+            Classes are excluded first, because some of them have no signature.
+            """
             return inspect.isfunction(fn) and set(inspect.signature(fn).parameters) == {"slot"}
 
         owned_values = {
@@ -1469,11 +1296,8 @@ class TestOneProducerPerKeyShape:
 
 
 class TestArmSeriesKeyUsesTheSharedSeparator:
-    """`alpha-engine-config-I9784`: `arm_series_key` built `scores/{slot}/{arm_id}/series.json`
-    from the RAW arm id, so it carried colons while `shadow_key`/`verdict_key` both routed
-    through `arm_key_segment` (`crucible/keys.py`'s own docstring: "the one translation").
-    Same class as F11's duplicate `arm_register_key` (`crucible-PR11`), and deliberately left
-    out of that PR's scope because it changes a key shape.
+    """`arm_series_key` must translate the arm id with `arm_key_segment`, like the other arm
+    keys.
     """
 
     def test_the_series_key_has_a_single_producer(self) -> None:
@@ -1484,10 +1308,8 @@ class TestArmSeriesKeyUsesTheSharedSeparator:
         assert promote.arm_series_key.__module__ == "crucible.keys"
 
     def test_a_colon_bearing_arm_id_round_trips_through_every_arm_scoped_key(self) -> None:
-        """The round trip the module's own docstring requires: a future change to
-        `ARM_SEGMENT_SEPARATOR` cannot orphan `scores/` artifacts silently while leaving
-        `experiments/` ones intact, because all three keys are asserted against the same
-        segment here.
+        """All three keys share one segment, so changing the separator cannot orphan only
+        `scores/`.
         """
         from crucible.keys import (
             arm_id_from_segment,
@@ -1511,27 +1333,14 @@ class TestArmSeriesKeyUsesTheSharedSeparator:
 
 
 class TestAFirstChampionIsWonOnEvidence:
-    """`alpha-engine-config-I9759` gave a slot with no champion a first
-    champion won on evidence, by substituting §10.1's null control as the
-    baseline incumbent BEFORE calling `run_cycle` — a step that lived inside
-    `run_promotion`, which called `run_cycle` itself.
+    """A slot with no champion wins its first by beating the null control.
 
-    `alpha-engine-config-I10679` removed that call: `run_promotion` now acts
-    on a cycle `experiment.grade` already computed, and the substitution went
-    with it — so for a window a cold slot reached `run_promotion` with a raw
-    `bootstrap` decision and was refused.
-
-    `alpha-engine-config-I10687` moved the substitution into
-    `crucible.slots.cycle.run_grade`, the one writer that computes the cycle.
-    These tests pin the WIN again — `_cycle_for(..., baseline=...)` stands in
-    for `run_grade`'s substitution here exactly as `_control_vetoed` stands
-    in for its control veto — and keep the bootstrap refusal pinned for the
-    one case grade cannot substitute: a slot with no scored null control.
+    `run_grade` substitutes the null control as the incumbent, and `_cycle_for(baseline=...)`
+    stands in for it here. With no scored null control, promotion is refused.
     """
 
     def _cold_slot(self, lead: float):
-        """A U slot with two real arms, a registered null control, and no
-        champion — the live shape of all four slots today."""
+        """A U slot with two real arms, a registered null control and no champion."""
         spec = get_slot("u")
         dates = trading_days(40)
         reg, ids = register_with(
@@ -1548,11 +1357,9 @@ class TestAFirstChampionIsWonOnEvidence:
         return spec, dates, reg, ids, series_by_arm
 
     def test_a_cold_slot_wins_its_first_champion_on_evidence(self, tmp_path) -> None:
-        """The whole chain: substitute, grade, promote. The decision is
-        `decided` (never `bootstrap`), the champion is a REAL arm measured
-        against the null control, and the seated pointer's
-        `promotion_source` is `evidence` — the value the §6 phase-3 clause
-        accepts."""
+        """The decision is `decided`, the champion is a real arm, and `promotion_source` is
+        `evidence`, the value the phase-3 clause accepts.
+        """
         spec, dates, reg, ids, series_by_arm = self._cold_slot(0.045)
         baseline = ids["control_null_u"]
         cycle = _cycle_for(spec, dates[-1], reg, series_by_arm, incumbent=None, baseline=baseline)
@@ -1569,10 +1376,7 @@ class TestAFirstChampionIsWonOnEvidence:
         assert result.pointer.promotion_source in PROMOTION_SOURCES
 
     def test_the_baseline_is_eligible_but_never_itself_seated(self, tmp_path) -> None:
-        """The exemption makes the baseline ELIGIBLE — it is absent from
-        `ineligible` while the planted control would not be — and does NOT
-        make it promotable: with no real arm leading it, the cycle HOLDS,
-        `moved` is false, and `run_promotion` writes no pointer at all."""
+        """With no real arm ahead of the null control, the cycle holds and no pointer is written."""
         spec, dates, reg, ids, series_by_arm = self._cold_slot(0.0)
         baseline = ids["control_null_u"]
         cycle = _cycle_for(spec, dates[-1], reg, series_by_arm, incumbent=None, baseline=baseline)
@@ -1586,10 +1390,7 @@ class TestAFirstChampionIsWonOnEvidence:
         assert result.pointer is None
 
     def test_a_slot_with_no_scored_null_control_is_still_refused(self, tmp_path) -> None:
-        """The bootstrap refusal is not dead code: `run_grade` substitutes
-        only what it has, and a slot with no scored null control still
-        reaches `promote` with a §9.1 cold start, which is refused rather
-        than seated."""
+        """With nothing to substitute, the slot is a cold start, which is refused and not seated."""
         spec = get_slot("u")
         dates = trading_days(40)
         reg, ids = register_with("u", ["real_a", "real_b"], dates[0])
@@ -1604,9 +1405,9 @@ class TestAFirstChampionIsWonOnEvidence:
             run_promotion(spec=spec, register=reg, cycle=cycle, store=store, code_sha=CODE_SHA)
 
     def test_an_unscored_incumbent_is_named_in_the_refusal(self, tmp_path) -> None:
-        """A seated champion the engine did not score also cold-starts; the
-        refusal names it instead of blaming the null control (staging,
-        2026-11-30)."""
+        """A champion the engine did not score is also a cold start; the refusal must name it, not
+        the null control.
+        """
         spec = get_slot("u")
         dates = trading_days(40)
         reg, ids = register_with("u", ["real_a", "real_b"], dates[0])
@@ -1622,18 +1423,14 @@ class TestAFirstChampionIsWonOnEvidence:
 
 
 class TestReadGradedCycle:
-    """`alpha-engine-config-I10679`: `promote` no longer recomputes the
-    cycle `experiment.grade` already decided (`alpha-engine-config-I9759`
-    made the two agree by construction; this issue removes the second
-    computation entirely). `read_graded_cycle` is the read path, and it
-    refuses rather than acting on an artifact nothing vouches for."""
+    """`promote` acts on the cycle `experiment.grade` decided, and refuses one that no manifest
+    vouches for.
+    """
 
     def _write_cycle(self, store, slot: str, day: str, ineligible: dict) -> None:
-        """A REAL cycle artifact with `ineligible` substituted.
+        """A real cycle artifact with `ineligible` substituted.
 
-        Built by the library's own `run_cycle` rather than hand-written:
-        `read_arena_cycle` validates against the published contract on every
-        read, so a hand-rolled stub would test the stub.
+        Built by the library's `run_cycle`, because a hand-written one would only test itself.
         """
         import json
 
@@ -1674,12 +1471,9 @@ class TestReadGradedCycle:
         assert (check.name, check.passed, check.reason) == ("behavioural_veto", False, "why")
 
     def test_a_cycle_with_no_ineligible_arms_round_trips_an_empty_map(self, tmp_path) -> None:
-        """`decide_pointer` itself never puts an arm with an empty checks
-        list into `ineligible` (`_eligible(())` is vacuously `True`, so such
-        an arm is excluded from the map at construction) — this is now a
-        guarantee of the LIBRARY's decision, not a filter `read_graded_cycle`
-        applies on the way out, so a cycle with nothing ineligible round-trips
-        to an empty map with no special-casing here."""
+        """The library leaves arms with no failed checks out of `ineligible`, so nothing is filtered
+        here.
+        """
         from crucible.promote import read_graded_cycle
         from crucible.store import LocalStore
         from tests.support.manifests import write_grade_manifest
@@ -1700,9 +1494,7 @@ class TestReadGradedCycle:
             read_graded_cycle(store, "m", "2026-08-28")
 
     def test_an_absent_grade_manifest_refuses_before_reading_the_cycle(self, tmp_path) -> None:
-        """The manifest is checked FIRST — a cycle document sitting at the
-        expected key, with no manifest attesting to it, is not proof any run
-        wrote it (`crucible/AGENTS.md` rule 1)."""
+        """A cycle document with no manifest is not proof that any run wrote it."""
         from crucible.promote import PromotionRefused, read_graded_cycle
         from crucible.store import LocalStore
 
@@ -1723,9 +1515,9 @@ class TestReadGradedCycle:
             read_graded_cycle(store, "m", "2026-08-28")
 
     def test_a_manifest_not_claiming_the_cycle_key_refuses(self, tmp_path) -> None:
-        """A manifest existing for the slot/day is not sufficient — it must
-        claim THIS cycle key among its outputs, or a stale artifact an
-        unrelated run left behind could be read as fresh."""
+        """The manifest must list this cycle key among its outputs, or a stale artifact could pass
+        as fresh.
+        """
         import json
 
         from crucible.keys import manifest_key

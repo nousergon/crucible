@@ -1,11 +1,5 @@
-"""`fault_record.v1`'s typed boundary (`alpha-engine-config-I10320`/`-I10322`,
-M0 contract discipline: a new cross-module artifact gets a versioned JSON
-Schema plus a producer/consumer contract test at birth).
-
-Mirrors `tests/test_typed_boundary_declared_universe.py`'s shape exactly:
-the schema is GENERATED from `crucible.models.FaultRecordDocument`, never
-hand-edited, and this test is the drift guard between the committed
-`.json` file and the model that generates it.
+"""`fault_record.v1`'s typed boundary: the committed schema matches
+`crucible.models.FaultRecordDocument`, which generates it.
 """
 
 from __future__ import annotations
@@ -30,11 +24,7 @@ SCHEMA_PATH = (
 )
 
 
-#: One conforming record per outcome kind. Written out per kind rather than
-#: derived from one template by deletion: the whole point of
-#: `alpha-engine-config-I10327` is that the three shapes are DIFFERENT, and a
-#: fixture that built them by removing fields from `induced` would encode
-#: exactly the one-shape assumption the change removes.
+#: One valid record per outcome, each written out in full, because the three shapes differ.
 _BY_OUTCOME: dict[str, dict] = {
     "induced": {
         "schema_version": "fault_record.v1",
@@ -107,10 +97,9 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
 
 
 class TestTheFieldNamesMatchTheReaderTheGateAlreadyShipped:
-    """`crucible.gate._clause_fault_injection_against_scheduled_path` landed
-    FIRST and declared the contract this producer conforms to
-    (`alpha-engine-config-I10320`); this pins the two field names so a future
-    edit to either side is caught rather than silently drifting."""
+    """Pins the two field names `crucible.gate._clause_fault_injection_against_scheduled_path`
+    reads.
+    """
 
     def test_the_manifest_field_name_matches(self) -> None:
         assert "manifest_key" == FAULT_RECORD_MANIFEST_FIELD
@@ -132,9 +121,7 @@ class TestTheFieldNamesMatchTheReaderTheGateAlreadyShipped:
 
 
 class TestRunIdIsTheMatchKeyNeverTradingDayAlone:
-    """`alpha-engine-config-I10322`'s whole design constraint, pinned at the
-    schema level: `run_id` is ULID-shaped, and required for exactly the two
-    outcomes that describe a run."""
+    """`run_id` is ULID-shaped and required for exactly the two outcomes that describe a run."""
 
     def test_run_id_is_required_for_induced(self) -> None:
         with pytest.raises(ValidationError, match="run_id"):
@@ -149,18 +136,16 @@ class TestRunIdIsTheMatchKeyNeverTradingDayAlone:
             FaultRecordDocument.model_validate(_valid_document(run_id="not-a-ulid"))
 
     def test_an_unreachable_record_carrying_a_run_id_is_refused(self) -> None:
-        """`alpha-engine-config-I10327`: an `unreachable` record must be
-        STRUCTURALLY incapable of excusing a manifest, and the field the
-        exclusion is keyed on is the one it must not carry."""
+        """With a `run_id`, an `unreachable` record could excuse a manifest."""
         with pytest.raises(ValidationError, match="must not carry `run_id`"):
             FaultRecordDocument.model_validate(
                 _valid_document("unreachable", run_id="01M23BQV1C6EPDR8DEA5WS59M4")
             )
 
     def test_a_field_omitted_entirely_is_refused_not_defaulted(self) -> None:
-        """Every evidence field is required AND nullable, never optional with a
-        default: an omitted field is indistinguishable from a forgotten one, so
-        a record must DECLARE the evidence it does not carry."""
+        """Evidence fields are nullable but required, so a forgotten one never passes as
+        deliberately empty.
+        """
         document = _valid_document()
         del document["closed_paths"]
         with pytest.raises(ValidationError, match="closed_paths"):
@@ -168,18 +153,14 @@ class TestRunIdIsTheMatchKeyNeverTradingDayAlone:
 
 
 class TestBusKeyIsRequiredForInducedAndForbiddenForAbsorbed:
-    """`alpha-engine-config-I10327`. `bus_key` was nullable for any record, and
-    `-I10317`'s agent proposed satisfying §10.7 by naming an existing bus row —
-    the rubber stamp the `run_id` refusal exists to prevent, arriving through
-    the other field. Never optional, and never borrowable."""
+    """A nullable `bus_key` would let a record cite a bus row from another incident."""
 
     def test_an_induced_record_without_a_bus_key_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="requires `bus_key`"):
             FaultRecordDocument.model_validate(_valid_document(bus_key=None))
 
     def test_an_absorbed_record_carrying_a_bus_key_is_refused(self) -> None:
-        """The refusal `-I10327` names explicitly: a page here would mean the
-        retry did not work, so the row's ABSENCE is part of the claim."""
+        """A page would mean the retry did not work."""
         with pytest.raises(ValidationError, match="must not carry `bus_key`"):
             FaultRecordDocument.model_validate(
                 _valid_document("absorbed", bus_key="alerts/2026-08-07/x.json")
@@ -197,10 +178,9 @@ class TestBusKeyIsRequiredForInducedAndForbiddenForAbsorbed:
 
 
 class TestTheOutcomeMatrixIsEnforcedInEveryCell:
-    """The table in `FaultRecordDocument`'s docstring, walked rather than
-    sampled: for each outcome, every field it requires is refused when null and
-    every field it forbids is refused when present. A matrix asserted in the
-    three cells somebody remembered is a matrix with cells nobody checks."""
+    """For each outcome, every required field is refused when null and every forbidden one when
+    present.
+    """
 
     def test_every_outcome_has_a_conforming_fixture(self) -> None:
         assert set(_BY_OUTCOME) == set(FAULT_OUTCOME_VALUES)
@@ -245,8 +225,7 @@ class TestTheOutcomeMatrixIsEnforcedInEveryCell:
 
 
 class TestAnAbsorbedRecordsAttemptIsTheRetryNotTheFirstTry:
-    """An `ok` manifest's FIRST attempt says nothing about a fault being
-    handled — every clean run has one."""
+    """Every clean run has a first attempt, so only a later one shows a fault was handled."""
 
     def test_the_initial_attempt_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="must be the RETRY"):
@@ -275,8 +254,7 @@ class TestAnUnreachableRecordsEvidenceCannotBeEmpty:
             FaultRecordDocument.model_validate(_valid_document("unreachable", closed_paths=[]))
 
     def test_a_closed_path_with_no_observation_is_refused(self) -> None:
-        """`expected` and `observed` are separate fields on purpose: a probe
-        whose observation is missing is not evidence of anything."""
+        """A probe with no observation is not evidence."""
         row = dict(_BY_OUTCOME["unreachable"]["closed_paths"][0])
         row["observed"] = ""
         with pytest.raises(ValidationError, match="observed"):
@@ -296,13 +274,11 @@ class TestUnknownFieldsAreRefused:
 
 
 class TestFaultIdVocabulary:
-    """The model itself keeps `fault_id` a pattern-constrained string rather
-    than a `Literal` over `crucible.gate.SCRIPTED_FAULTS` — importing gate
-    into models would be circular (gate already imports models). Membership
-    is enforced at WRITE TIME by `crucible.faults.record_fault`
-    (`tests/faults/test_fault_record_producer.py`); this only pins that the
-    four scripted fault ids are all schema-legal strings, so the write-time
-    check is the only enforcement, not a schema gap masquerading as one."""
+    """The four scripted fault ids are legal under the schema's pattern.
+
+    The model cannot import the closed list from the gate without a cycle, so
+    `crucible.faults.record_fault` enforces membership on write.
+    """
 
     def test_every_scripted_fault_id_is_schema_legal(self) -> None:
         for fault_id in SCRIPTED_FAULTS:

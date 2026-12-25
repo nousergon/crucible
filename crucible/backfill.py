@@ -1,50 +1,22 @@
-"""`crucible experiment.backfill --slot --arm --from --to` — one arm's history.
+"""`crucible experiment.backfill --slot --arm --from --to`: one arm's history
+(`alpha-engine-config-I10696`).
 
-`alpha-engine-config-I10696` (Brian's ruling (a), 2026-09-14).
+**Why it exists.** A stacked M arm reads `predictions[<base>]` on EVERY row of its training
+window and is refused until the base has produced for every session. The weekly arc produces ONE
+session a week, so it could never get there from the schedule alone.
 
-**The structural gap this closes.** A stacked M arm declares
-`predictions[<base>]` and reads that artifact on EVERY row of its training
-window, so :func:`crucible.slots.inputs._assert_base_predictions_present`
-refuses it until the base has produced for every session in the window — a
-gap is a refusal rather than a hole, because a substituted zero is the
-2026-08-28 hard-zeroed condition by another door. A weekly arc produces ONE
-session per week, so a 504-session window is 504 weeks of weekly runs away:
-a stacked arm can never register from the scheduled cadence alone. Measured
-2026-09-13 on the M slot's first real run —
-`directional_combine_residual_stack` refused with its base
-`residual_momentum` holding predictions for 1 of 526 panel sessions.
+**It is evidence, not leakage.** Each session comes from the SAME per-arm fitting path
+`experiment.run` uses, through ``produce`` (`crucible.slots.history_producer`), and sees nothing
+after that session. This module holds no fitting code, and `experiment.grade` scores a backfilled
+session like any other.
 
-**Why this is evidence and not leakage.** Nothing here is a shortcut. Each
-session is produced by the SAME per-arm fitting path `experiment.run` calls,
-reached through the ``produce`` argument as the slot's ``produce_history``
-(`crucible.slots.history_producer`), so this module owns no fitting code and
-can never grow a second one: the fit
-sees the panel and the features as of that session and nothing after it. A
-backfilled session is byte-for-byte the artifact the weekly arc would have
-written had it run that week, which is what makes the accumulated history
-walk-forward — and what lets `experiment.grade` score these sessions like any
-other, with no backfill-aware grading code anywhere.
+**It produces, and it serves nothing**: the champion pointer is neither resolved nor required, or
+no challenger could ever build a track record.
 
-**It produces, and it serves nothing.** ``produce_history`` is the produce
-half of the slot's cycle without the serving half: a backfilled session feeds
-nothing, so the champion pointer is neither resolved nor required to have
-produced on that past session. Requiring it — which `experiment.backfill` did
-until `alpha-engine-config-I11005` — made every non-champion arm
-unbackfillable, and therefore unpromotable, since a challenger cannot
-accumulate a track record it is forbidden to produce.
-
-**In region, or it refuses** — the same guard, the same allowance and the
-same single override as `crucible data.heal`, reused rather than restated
+**In region, or it refuses**, with `crucible data.heal`'s guard, allowance and override
 (`crucible.data.heal.in_region`, :data:`~crucible.data.heal.LAPTOP_SESSION_ALLOWANCE`).
-A backfill is a larger write than a heal, not a smaller one.
 
-**One manifest for the whole range**, keyed to ``--to``, exactly as
-`data.heal` writes one for its range: this is one job, and per-session
-manifests under a job nothing schedules would be a manifest set no absence
-detector can grade. The per-session telemetry the produce path already emits
-— `feature_completeness` and the serving completeness rows — lands on that
-one manifest, because the rebound context shares its telemetry lists by
-reference.
+**One manifest for the whole range**, keyed to ``--to``. The per-session telemetry lands on it.
 """
 
 from __future__ import annotations
@@ -87,34 +59,23 @@ class BackfillProducedNothingError(RuntimeError):
     """Every session in the range refused, so the range was not backfilled."""
 
 
-#: The per-session refusals a backfill RECORDS and continues past, exhaustively.
+#: The per-session refusals a backfill RECORDS and continues past, exhaustively. Both mean this
+#: arm's declared inputs do not exist for THIS session yet, as in the early part of a range that
+#: starts before a base's history.
 #:
-#: Both mean the same thing: this arm's own declared inputs are not satisfiable
-#: on THIS session yet. A stacked arm being backfilled over a range that starts
-#: before its own base's history is the live case — the early sessions cannot
-#: be produced and the late ones can, and a job that died on the first one
-#: would make a two-level stack unbackfillable in either order.
+#: Not here, on purpose: `TrainingIntegrityError`, a defective feature layer, a non-finite
+#: prediction. Those mean the inputs are compromised and fail the whole job.
 #:
-#: Deliberately NOT here, and the reason this is a closed tuple rather than a
-#: bare `except Exception`: `TrainingIntegrityError`, a defective feature
-#: layer, a non-finite prediction. Those are evidence the inputs are
-#: compromised and they fail the whole job, the same way they fail a whole
-#: slot run (plan §4.4, Brian ruling 2026-08-29).
-#:
-#: Recording surface: one `rows_rejected` row per refused session on this
-#: run's manifest, naming the session, plus the full reason in the
-#: `backfill.v1` result document. A range that refuses ENTIRELY raises
-#: :class:`BackfillProducedNothingError` rather than reporting a completed
-#: backfill of nothing.
+#: Each refused session is a `rows_rejected` row on the manifest, with the full reason in the
+#: `backfill.v1` document. A range that refuses ENTIRELY raises
+#: :class:`BackfillProducedNothingError`.
 SESSION_REFUSALS: tuple[type[BaseException], ...] = (
     SlotUnservableError,
     BasePredictionsUnavailableError,
 )
 
-#: `record_rejected` caps a reason at the schema's length and RAISES over it,
-#: so the row carries the session and the exception class — the two facts that
-#: are actionable — and the prose reason lives in the result document, which
-#: has no cap.
+#: `record_rejected` RAISES over the schema's length, so the row carries the session and the
+#: exception class; the prose reason is in the result document.
 _REJECTED_REASON = "{session}: {kind} — this arm's declared inputs are not satisfiable yet"
 
 
@@ -125,15 +86,8 @@ class _Produce(Protocol):
 def arm_id_for(specs: Sequence[Any], *, slot: str, arm: str) -> str:
     """The registered id of ``arm``, or a refusal naming what the slot carries.
 
-    Resolved ONCE, before any session runs: the id is what the three
-    per-session artifact keys are built from, so a backfill that resolved it
-    per session could skip a session against one id and write it under
-    another.
-
-    Public because `crucible experiment.backfill --dry-run` resolves the arm
-    through THIS function rather than restating the lookup: a rehearsal that
-    accepted an arm the job would refuse is not a rehearsal
-    (`alpha-engine-config-I11005`).
+    Resolved ONCE, before any session runs, because the per-session keys are built from it.
+    Public because `--dry-run` resolves the arm through it too.
     """
     for spec in specs:
         if spec.name == arm:
@@ -146,12 +100,8 @@ def arm_id_for(specs: Sequence[Any], *, slot: str, arm: str) -> str:
 
 
 def _session_keys(arm_id: str, session: str) -> tuple[str, str, str]:
-    """The three artifacts one produced session leaves behind.
-
-    All three, not just `arm_predictions`: the stacked arm reads the first
-    and `experiment.grade` reads the other two, so a session holding one of
-    the three is a session the grader cannot score and the skip test must
-    not treat as done.
+    """The three artifacts one produced session leaves behind. All three: the stacked arm reads the
+    first and `experiment.grade` the other two, so a session holding only one is not done.
     """
     return (
         arm_predictions_key(arm_id, session),
@@ -169,12 +119,8 @@ def assert_in_region(
     end: dt.date,
     i_am_in_region: bool = False,
 ) -> tuple[bool, str]:
-    """``(on_ec2, evidence)``, or :class:`NotInRegionError` for a laptop range.
-
-    One implementation, called by the job AND by ``--dry-run``
-    (`alpha-engine-config-I11005`). The dry run existed to tell an operator
-    whether the command they are about to dispatch will work; a dry run that
-    skipped the guard the job applies answered a question nobody asked.
+    """``(on_ec2, evidence)``, or :class:`NotInRegionError` for a laptop range. Called by the job
+    AND by ``--dry-run``.
     """
     on_ec2, evidence = in_region()
     if len(sessions) > LAPTOP_SESSION_ALLOWANCE and not on_ec2 and not i_am_in_region:
@@ -207,35 +153,16 @@ def run_backfill(
 ) -> dict[str, Any]:
     """Produce ``arm`` for every NYSE session in ``[start, end]``. Idempotent.
 
-    ``produce`` is the slot's own per-session HISTORY producer, resolved by
-    :func:`crucible.slots.history_producer` — the same fitting code
-    `experiment.run` reaches, minus the serving half. Passing it in rather
-    than importing a slot module here is what keeps this job from becoming a
-    second fitting path: there is no code in this module that could fit
-    anything.
+    ``produce`` is the slot's per-session HISTORY producer
+    (:func:`crucible.slots.history_producer`), passed in so this job cannot become a second
+    fitting path. **Never the slot's ``produce``**: that is a serving cycle, which refuses when
+    the champion produced nothing, as it always does while a challenger is backfilled
+    (`alpha-engine-config-I11005`).
 
-    **Never the slot's ``produce``.** That is a production serving cycle: it
-    resolves the champion pointer and refuses when the pointer names an arm
-    that produced nothing this cycle — correct for production, and fatal
-    here, because a backfill of a NON-champion arm never produces the
-    champion. Running it made every challenger unbackfillable and so
-    unpromotable (`alpha-engine-config-I11005`, measured live 2026-09-17).
-
-    ``rehearsal`` is set by `--dry-run`, whose store RECORDS writes instead of
-    performing them (`crucible.store.capturing`, alpha-engine-config-I11012).
-    It changes exactly one thing: the in-region guard is REPORTED rather than
-    raised. That guard is a property of the HOST, not of the command, and a
-    laptop dry run of a range that will be dispatched in region is the normal
-    case — raising would refuse to rehearse exactly the dispatch the operator
-    is checking. The carve-out is the one PR323 already made in the handler's
-    own dry-run branch, moved here now that the branch executes the body.
-
-    (a) The failure mode absorbed: the in-region guard, and only that guard,
-    and only under `--dry-run`. (b) Why the deliverable survives: nothing else
-    about the rehearsal depends on where it runs; every other refusal in this
-    function still raises. (c) The recording surface: `in_region_verdict` in
-    the returned dict, which the handler prints on its own line, named as a
-    refusal. The real run still raises — `rehearsal` defaults to `False`.
+    ``rehearsal`` is set by `--dry-run`, whose store RECORDS writes instead of performing them.
+    It changes one thing: the in-region guard is REPORTED in the returned `in_region_verdict`
+    instead of raised, because a laptop rehearsal of an in-region dispatch is normal. Every other
+    refusal still raises.
     """
     sessions = sessions_in_range(start, end)
     if not sessions:
@@ -268,9 +195,7 @@ def run_backfill(
         try:
             produce(rebind_trading_day(ctx, day), settings=settings, arm_name=arm)
         except SESSION_REFUSALS as exc:
-            # The ONE swallow in this loop, and it is a record rather than a
-            # swallow: see SESSION_REFUSALS for the failure mode absorbed,
-            # why the deliverable survives, and the surface it lands on.
+            # A record, not a swallow: see SESSION_REFUSALS.
             refused.append({"session": session, "reason": str(exc)})
             ctx.record_rejected(
                 _REJECTED_REASON.format(session=session, kind=type(exc).__name__), 1

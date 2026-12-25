@@ -1,15 +1,7 @@
-"""`crucible/components.yaml` is the observability registry, and it is derived.
+"""`crucible/components.yaml` covers every job, checked against the CLI's own job table both ways.
 
-Normative source: plan §9.2 — "Both declared in one `components.yaml` — the
-registry coverage is derived from that file, never hand-listed."
-
-The failure this prevents: a job ships, runs, and has no declared log
-location, alert channel, console surface or retention. It is then not
-healthy, it is unobserved — and nothing anywhere says so, because the list of
-things to check was written by hand from the jobs someone remembered.
-
-So coverage is computed from the CLI's own job table against the registry, in
-both directions. Written before `components.yaml` and seen failing.
+A job with no declared log location, alert channel, console surface or retention runs unobserved,
+and a hand-written list of what to check would not notice.
 """
 
 from __future__ import annotations
@@ -41,15 +33,12 @@ REQUIRED_KEYS = {
     "deadline",
 }
 
-# §9.2: five signal classes, every component. `outcome` is legitimately
-# absent from a job that grades nothing, but it is then absent BY DECLARATION
-# (an explicit `null`), never by omission.
+# A component that lacks one of these signals declares it as an explicit `null`, never by omission.
 SIGNAL_CLASSES = {"execution", "cost", "resource", "lineage", "outcome"}
 
 
 def _scheduling_disagreements(components: dict) -> list[str]:
-    """Every CLI job whose `JobSpec.scheduled` disagrees with its registry
-    row's `schedule` (`alpha-engine-config-I11041`)."""
+    """Every CLI job whose `JobSpec.scheduled` disagrees with its registry row's `schedule`."""
     rows = components["components"]
     return sorted(
         name
@@ -75,11 +64,9 @@ class TestCoverage:
         )
 
     def test_the_cli_and_the_registry_agree_about_what_is_scheduled(self, components: dict) -> None:
-        """`alpha-engine-config-I11041`. `JobSpec.scheduled` exists to be
-        checked against the registry, and nothing checked it. The first run
-        of this test found three jobs the registry schedules that the CLI
-        called unscheduled: `promote` and `explain` (arc stages) and `gate`
-        (daily since `alpha-engine-config-I10508`)."""
+        """`JobSpec.scheduled` must match the registry, or a scheduled job is described as
+        unscheduled.
+        """
         assert _scheduling_disagreements(components) == []
 
     def test_the_scheduling_cross_check_names_a_disagreeing_job(self, components: dict) -> None:
@@ -92,10 +79,7 @@ class TestCoverage:
         assert _scheduling_disagreements(flipped) == ["report"]
 
     def test_every_registry_row_is_a_real_job(self, components: dict) -> None:
-        """The other direction. A row for a job that no longer exists makes
-        the registry look complete while covering something that never runs —
-        and its absence deadline can never fire, so it is a permanently
-        silent monitor."""
+        """A row for a removed job looks like coverage of something that never runs."""
         extra = sorted(
             set(components["components"])
             - set(JOBS)
@@ -108,35 +92,25 @@ class TestCoverage:
         )
 
     def test_every_declared_trader_job_has_a_registry_row(self, components: dict) -> None:
-        """`crucible.models.TRADER_JOB_VALUES` jobs are written by the trader,
-        not the CLI, and are observed exactly like CLI jobs: a trader job with
-        no row would write manifests no failure page reads."""
+        """The trader writes these manifests, not the CLI; without a row no failure page reads
+        them.
+        """
         missing = sorted(set(TRADER_JOB_VALUES) - set(components["components"]))
         assert not missing, f"trader jobs with no components.yaml row: {missing}"
 
     def test_a_trader_job_is_never_also_a_cli_job(self) -> None:
-        """Disjoint by construction. A name in both would let the harness run a
-        trader job body, which plan §3 forbids."""
+        """A name in both would let the harness run a trader job body."""
         assert not set(TRADER_JOB_VALUES) & set(JOBS)
 
     def test_every_declared_workflow_job_has_a_registry_row(self, components: dict) -> None:
-        """The trader half's mirror, for the jobs a GitHub Actions workflow
-        writes (`crucible.models.WORKFLOW_JOB_VALUES` — `deploy`).
-
-        `alpha-engine-config-I10969`: `deploy` was in the manifest schema's
-        `job` enum and in no registry row, and the difference was asserted as
-        `enum - registry == {"deploy"}`. An exemption spelled as a literal in
-        a test is a suppression collection with one member; the one-member
-        case is the one that reads as harmless, and it froze the gap for the
-        single most consequential mutation in the system."""
+        """Jobs a GitHub Actions workflow writes (`deploy`) need a row too, with no exempt names."""
         missing = sorted(set(WORKFLOW_JOB_VALUES) - set(components["components"]))
         assert not missing, f"workflow jobs with no components.yaml row: {missing}"
 
     def test_a_workflow_job_is_never_also_a_cli_job(self) -> None:
-        """Disjoint by construction, and this one is a security property, not
-        only a hygiene one: `crucible/deploy.py`'s module docstring states that
-        putting the deploy behind `crucible <job>` would give every runtime
-        identity a subcommand it must never be able to execute."""
+        """A security property: a CLI `deploy` would hand every runtime identity a command it must
+        not have.
+        """
         assert not set(WORKFLOW_JOB_VALUES) & set(JOBS)
         assert not set(WORKFLOW_JOB_VALUES) & set(TRADER_JOB_VALUES)
 
@@ -158,9 +132,7 @@ class TestRowShape:
             )
 
     def test_a_scheduled_job_declares_a_deadline(self, components: dict) -> None:
-        """§4.6: the ABSENCE page reads a deadline table. A scheduled job with
-        no deadline can never be reported missing — the exact blindness that
-        let a weekly pipeline not really run for two weeks."""
+        """A scheduled job with no deadline can never be reported missing."""
         for name, row in components["components"].items():
             if row["schedule"] is not None:
                 assert row["deadline"], f"{name} is scheduled but declares no deadline"
@@ -176,9 +148,9 @@ class TestRowShape:
                 )
 
     def test_retention_is_declared_in_the_unit_the_source_bills_in(self, components: dict) -> None:
-        """§4.12's exhaustive exception list: log retention is CALENDAR days,
-        because that is an AWS property. Manifests are `forever`. Both are
-        declared rather than inferred."""
+        """Logs are kept in calendar days, because AWS bills that way; manifests are kept
+        `forever`.
+        """
         for name, row in components["components"].items():
             assert isinstance(row["log_retention_days"], int), name
             assert row["artifact_retention"] in ("forever", "90d", "365d"), (
@@ -188,28 +160,16 @@ class TestRowShape:
 
 class TestVocabulary:
     def test_disabled_and_retired_are_declared_never_inferred(self, components: dict) -> None:
-        """§9.2: the console classifies a job from its manifests into a closed
-        vocabulary, but DISABLED and RETIRED are declared here. A job inferred
-        to be retired because it stopped producing is indistinguishable from
-        one that broke."""
+        """A job inferred to be retired because it stopped producing looks the same as one that
+        broke.
+        """
         for name, row in components["components"].items():
             assert row.get("lifecycle", "ACTIVE") in ("ACTIVE", "DISABLED", "RETIRED"), name
 
     def test_the_manifest_schema_job_enum_matches_the_registry(self, components: dict) -> None:
-        """Third direction: the schema's `job` enum, the CLI's table and the
-        registry are one closed set stated in three files, so any two
-        disagreeing is caught rather than discovered.
-
-        There is no permitted difference. `deploy` used to be one — it is in
-        the enum, it is not a CLI job, and the deploy workflow writes a
-        manifest in the same schema so §4.5's page shows deploys beside runs
-        (§4.11). Naming it here did keep it from becoming a general
-        exemption, and it also froze the gap: `deploy` had no registry row at
-        all, so the one component that moves `releases/current` declared no
-        log location, no alert channel, no console surface and no absence
-        watcher (`alpha-engine-config-I10969`). It has a row now, and it is
-        admitted as a job through `crucible.models.WORKFLOW_JOB_VALUES` —
-        checked in both directions, like the trader half."""
+        """The schema's `job` enum, the CLI's table and the registry are one closed set, with no
+        exceptions.
+        """
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         enum = set(schema["properties"]["job"]["enum"])
         registry = set(components["components"])
@@ -220,13 +180,7 @@ class TestVocabulary:
             "admitted as a job by crucible.models.WORKFLOW_JOB_VALUES, "
             "in both directions, not by a literal here."
         )
-        # The other direction (alpha-engine-config-I9907). Measured before
-        # this assertion existed: deleting one job from the schema enum left
-        # this file at 18 passed, 0 failed — the "three files, any two
-        # disagreeing is caught" claim in AGENTS.md rule 1 held for two of the
-        # three pairs. A job present in the CLI table and the registry but
-        # absent from the enum ships fine and fails at runtime on its first
-        # manifest, with schema validation as the only (indirect) catch.
+        # A job missing only from the enum would ship and then fail on its first manifest.
         assert set(JOBS) - enum == set(), (
             f"CLI jobs missing from the manifest schema's job enum: {sorted(set(JOBS) - enum)}"
         )
@@ -236,8 +190,7 @@ class TestVocabulary:
 
 
 class TestDeadlinesAreMachineReadable:
-    """§4.6 reads the deadline table; a prose deadline needs its parse written
-    twice, and a contract restated twice has already drifted."""
+    """A prose deadline would have to be parsed in two places, which then drift apart."""
 
     def test_every_deadline_is_structured_not_prose(self, components: dict) -> None:
         for name, row in components["components"].items():
@@ -308,9 +261,7 @@ class TestNothingWatchesItself:
     def test_exactly_one_row_is_watched_by_a_human_and_it_is_the_heartbeat(
         self, components: dict
     ) -> None:
-        """Naming it is what keeps it from being mistaken for coverage that
-        does not exist. A second human-watched row is a gap that has been
-        declared rather than closed."""
+        """A second human-watched row would be a gap declared rather than closed."""
         human = {
             name
             for name, row in components["components"].items()
@@ -335,19 +286,11 @@ class TestSignalClassesAreDeclaredForEveryRow:
 
 
 class TestTheLogLocationIsDerivedNotAsserted:
-    """`alpha-engine-config-I10971`.
+    """Every row names a log location its dispatch path can really create.
 
-    20 of 33 rows named a CloudWatch group that does not exist in the account,
-    and `crucible/board.py` and `crucible/console/render.py` render that
-    string to an operator as the place to look when a component misbehaves.
-    For most of them no dispatch path could ever create one: the box shell
-    derives the group from the DISPATCHED job and the arc dispatches as one
-    job, so every stage lands in `/crucible/weekly`; and a `github-actions`
-    row's logs live in its Actions run, with no path to CloudWatch at all.
-
-    The fix is to make the declaration honest and then to make the honest
-    value the only spellable one — so these tests derive the expected value
-    from the row rather than restating a table of 34 strings.
+    The box names the group after the dispatched job, so all arc stages log to
+    `/crucible/weekly`; a `github-actions` row's logs live in its Actions run. The expected value
+    is derived from the row.
     """
 
     def test_every_clock_started_row_declares_what_its_dispatch_produces(
@@ -365,9 +308,9 @@ class TestTheLogLocationIsDerivedNotAsserted:
     def test_every_on_demand_row_names_a_location_a_dispatch_could_create(
         self, components: dict
     ) -> None:
-        """The on-demand half, where the registry does not say whether a
-        person will dispatch the row to a box or a workflow will run it. The
-        scheme is open; the locator is not."""
+        """The registry does not say whether a box or a workflow runs these, so either scheme is
+        allowed.
+        """
         workflows = {
             path.name for path in (COMPONENTS_PATH.parents[1] / ".github" / "workflows").iterdir()
         }
@@ -391,19 +334,14 @@ class TestTheLogLocationIsDerivedNotAsserted:
     def test_no_row_claims_a_per_stage_group_the_arc_can_never_create(
         self, components: dict
     ) -> None:
-        """The guard firing on the exact shape this issue was filed over. Named
-        separately from the derivation test because it is the one an operator
-        would recognise: `promote` declared `/crucible/promote`, and the arc
-        cannot create it."""
+        """For example `/crucible/promote`: the arc runs as one job, so that group never exists."""
         arc_rows = {n for n, r in components["components"].items() if r["dispatch"] == "arc"}
         assert arc_rows, "no arc-dispatched rows — this guard has stopped measuring anything"
         for name in arc_rows:
             assert components["components"][name]["log_location"] == "cloudwatch:/crucible/weekly"
 
     def test_the_loader_refuses_a_log_location_the_dispatch_cannot_produce(self) -> None:
-        """The self-test: the guard is shown firing (`AGENTS.md` test
-        discipline — a detector nobody has made fail is a detector nobody
-        knows works)."""
+        """Shows the loader's guard firing."""
         from crucible.models import ComponentsDocument
 
         document = yaml.safe_load(COMPONENTS_PATH.read_text(encoding="utf-8"))
@@ -427,14 +365,8 @@ class TestTheLogLocationIsDerivedNotAsserted:
 
 
 class TestAbsenceWatchedByIsDeclaredNotDefaulted:
-    """`alpha-engine-config-I10970`.
-
-    The field that answers *what would notice this component is missing* was
-    defaulted to `alerts.sweep`, so leaving the key out was spellable and read
-    as coverage. `holdout` left it out, and `crucible/board.py` and
-    `crucible/console/render.py` both told an operator it was watched — a
-    coverage claim manufactured by a default rather than declared by anyone.
-    `observability-policy` §2.2: coverage is derived, never assumed.
+    """What would notice a missing component is declared; a default would read as coverage nobody
+    chose.
     """
 
     def test_every_row_declares_its_watcher(self, components: dict) -> None:
@@ -446,9 +378,7 @@ class TestAbsenceWatchedByIsDeclaredNotDefaulted:
         assert not missing, f"rows with no declared absence watcher: {missing}"
 
     def test_the_loader_refuses_a_row_that_omits_the_watcher(self) -> None:
-        """The self-test. Modelled on `tests/test_typed_boundaries.py`'s
-        `log_location` case: delete the field from a parsed document and
-        assert the refusal NAMES it."""
+        """The refusal names the missing field."""
         from crucible.models import ComponentsDocument
 
         document = yaml.safe_load(COMPONENTS_PATH.read_text(encoding="utf-8"))

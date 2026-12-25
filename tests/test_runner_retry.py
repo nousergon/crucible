@@ -1,11 +1,4 @@
-"""One declared transient class, one retry, both attempts in the manifest.
-
-Normative source: plan §11 risk 2.
-
-"Autonomous" that only covers the success path is minimal-touch, not
-zero-touch: two of August's three Saturday failures were transient, and each
-was a 3am page for something that would have succeeded on a fresh instance.
-"""
+"""Declared transient failures get one retry, with both attempts recorded in the manifest."""
 
 from __future__ import annotations
 
@@ -40,8 +33,7 @@ def _manifest(store, job="data.daily"):
 
 class TestTheDeclaredClass:
     def test_the_class_matches_the_schema_enum_exactly(self) -> None:
-        """A class the schema cannot record cannot be retried — that is what
-        keeps the two from drifting apart."""
+        """A retry reason the schema cannot record must not exist."""
         assert {r for r, _, _ in TRANSIENT_CLASSIFIERS} == set(TRANSIENT_RETRY_REASONS)
 
     @pytest.mark.parametrize(
@@ -61,9 +53,7 @@ class TestTheDeclaredClass:
         [ValueError("schema drift in the fundamentals frame"), KeyError("missing_column")],
     )
     def test_an_undeclared_failure_is_not_transient(self, exc) -> None:
-        """The classifier's fall-through is None. A fall-through of 'probably
-        transient' would retry real defects and halve the rate at which they
-        are noticed."""
+        """Treating unknown failures as transient would retry real defects and hide them."""
         assert classify_transient(exc) is None
 
 
@@ -88,9 +78,7 @@ class TestRetry:
         ]
 
     def test_exactly_one_manifest_is_written_across_both_attempts(self, tmp_path) -> None:
-        """A `failed` manifest for attempt 1 and an `ok` one for attempt 2 at
-        the same key would leave the store's answer to "did this run work"
-        decided by write ordering."""
+        """Two manifests at one key would let write order decide whether the run worked."""
         store = LocalStore(tmp_path)
         calls = []
 
@@ -129,9 +117,9 @@ class TestRetry:
         assert _manifest(store)["attempts"] == [{"n": 1, "reason": "initial"}]
 
     def test_the_retry_ladder_is_one_rung_and_never_a_loop(self, tmp_path) -> None:
-        """A transient fault that survives a fresh instance is not transient,
-        and a retry budget larger than one burns an afternoon of spot time
-        before anyone is told."""
+        """A fault that survives a fresh instance is not transient, and more retries only delay the
+        page.
+        """
         store = LocalStore(tmp_path)
         calls = []
 
@@ -173,14 +161,8 @@ class TestRetry:
 
 
 class TestInterruptionsCounter:
-    """`resource.interruptions` is DERIVED from `attempts[]`, never a second
-    counter (`alpha-engine-config-I10463`). Measured 2026-09-10: a genuinely
-    absorbed spot interruption (`runs/data.daily/2026-08-11/run.json`)
-    produced `status: ok`, `attempts: [initial, spot_interruption]` and
-    `resource.interruptions: 0` — the guard raised, the retry succeeded, and
-    the literal `0` the runner wrote never moved. These tests fail against
-    that code (the field hardcoded to `0`) and pass once the count is derived
-    from `attempts[]`.
+    """`resource.interruptions` is derived from `attempts[]`, so an absorbed interruption is
+    counted.
     """
 
     def test_an_absorbed_interruption_reports_one(self, tmp_path) -> None:
@@ -211,9 +193,7 @@ class TestInterruptionsCounter:
     def test_a_run_that_fails_after_one_absorbed_interruption_still_counts_it(
         self, tmp_path
     ) -> None:
-        """The counter reflects what was OBSERVED, not just the outcome:
-        `resource.interruptions == 1` on a `failed` manifest whose retry
-        ladder was exhausted by a second, undeclared failure."""
+        """The count reflects what was observed, whatever the outcome."""
         store = LocalStore(tmp_path)
         calls = []
 
@@ -235,15 +215,8 @@ class TestInterruptionsCounter:
 
 
 class TestInterruptionsOnNoRetry:
-    """`resource.interruptions` on a `transient_retry=False` call
-    (`alpha-engine-config-I10520`). Three real call sites disable the retry
-    ladder deliberately (`track_c.py`, `track_f.py`, `fault_probe.py`) — a
-    caller that must see the first failure rather than a fresh attempt. The
-    spot-interruption guard is still installed unconditionally by `run_job`
-    regardless of `transient_retry`, so a real reclamation on one of those
-    jobs used to write `resource.interruptions: 0` beside a `reason` that
-    named `spot_interruption` — an interruption that unambiguously happened
-    and went uncounted.
+    """With `transient_retry=False` the spot guard is still installed, so an interruption still
+    counts.
     """
 
     def test_a_classified_transient_with_no_retry_records_the_interruption(self, tmp_path) -> None:
@@ -288,10 +261,9 @@ class TestInterruptionsOnNoRetry:
         assert manifest["resource"]["interruptions"] == 0
 
     def test_the_retry_path_is_unchanged(self, tmp_path) -> None:
-        """An absorbed interruption on the default (retried) path still
-        reports exactly one, not two — `spot_interruption_observed` is only
-        ever set on the ctx of a TERMINAL, non-retried attempt, so it cannot
-        add to a count `attempts[]` already derives correctly."""
+        """`spot_interruption_observed` is set only on a terminal attempt, so a retried one counts
+        once.
+        """
         store = LocalStore(tmp_path)
         calls = []
 
@@ -312,29 +284,12 @@ class TestInterruptionsOnNoRetry:
 
 class TestSpotGuard:
     def test_sigterm_without_an_external_guard_still_produces_a_manifest(self, tmp_path) -> None:
-        """`run_job` must install `spot_interruption_guard` ITSELF (defect #8,
-        alpha-engine-config-I9757): before the fix, `grep -rn
-        spot_interruption_guard crucible` found only the definition and
-        `track_c.py`'s smoke job — no track-A job installed it, and
-        `data.weekly`, the 1-3 hour job plan §4.7 puts on a spot instance,
-        ran unguarded. A SIGTERM there killed the process with no manifest
-        at all: an ABSENCE page with the cause discarded, which is precisely
-        what the guard's own docstring says it prevents.
+        """`run_job` installs `spot_interruption_guard` itself; without it a SIGTERM leaves no
+        manifest.
 
-        A previous version of this test wrapped the `run_job` call in its
-        OWN `with spot_interruption_guard():` — which passes whether or not
-        `run_job` installs the guard internally, because the external guard
-        converts the signal before `run_job` ever sees it. That is a test
-        that cannot fail (§11 risk 1): it asserts a property of the test's
-        own scaffolding, not of `run_job`.
-
-        This version calls `run_job` with NO external guard, in a
-        subprocess: the delivered SIGTERM is real, and if `run_job` does not
-        catch it the interpreter dies with the default disposition (process
-        termination) rather than raising anything a `pytest.raises` could
-        observe in this process — which is itself the bug being tested for,
-        so the assertion is on the subprocess's OUTPUT (a manifest file on
-        disk), not on how it exited.
+        No guard is added here, since that would pass whether or not `run_job` installs one. It
+        runs in a subprocess because an uncaught SIGTERM kills the interpreter, so the check is
+        the manifest on disk.
         """
         import subprocess
         import sys
@@ -371,14 +326,8 @@ class TestSpotGuard:
         manifest = json.loads(manifest_path.read_text())
         assert manifest["status"] == "failed"
         assert "spot_interruption" in manifest["reason"]
-        # `transient_retry=False` here (deliberately, to isolate the guard
-        # install from the retry ladder): `attempts` never grows a
-        # `spot_interruption` entry for a call site that opted out of
-        # retrying, so the ATTEMPTS-derived half of the counter alone would
-        # read 0 even though a real SIGTERM was observed. Fixed by
-        # `alpha-engine-config-I10520`: `ctx.spot_interruption_observed` is
-        # the second signal that covers exactly this terminal, no-retry
-        # case, and `resource.interruptions` now reads 1.
+        # With no retry, `attempts` has no `spot_interruption` entry;
+        # `ctx.spot_interruption_observed` supplies the count.
         assert manifest["resource"]["interruptions"] == 1
 
     def test_the_previous_handler_is_restored(self) -> None:
@@ -393,14 +342,11 @@ class TestSpotGuard:
 
 
 class TestSubstrateOwnedRedispatch:
-    """`alpha-engine-config-I10732`. Measured 2026-09-14: two `data.heal`
-    spot boxes (`i-0b1b6f9b3d815f536`, `i-09d65be6660176a64`) were reclaimed
-    ten minutes into the job. The in-process retry deferred the manifest to
-    a second attempt on the SAME box, the box went away, and the store held
-    no manifest, no log and no retry. On a dispatched spot box the dispatcher
-    now re-launches the job from the EventBridge interruption warning, and
-    the runner's half is: write nothing for the reclaimed attempt, and record
-    the declared ladder on the attempt that can finish.
+    """On a dispatched spot box the dispatcher relaunches a reclaimed job, because the box goes
+    away.
+
+    The runner writes nothing for the reclaimed attempt and records the retry on the one that
+    finishes.
     """
 
     FIRST = '[{"n": 1, "reason": "initial"}]'
@@ -452,9 +398,7 @@ class TestSubstrateOwnedRedispatch:
     def test_the_redispatched_attempt_records_the_interruption_and_the_escalation(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The issue's closes-when, on the runner's side: an `ok` manifest,
-        `attempts[]` carrying the n=2 `spot_interruption` row,
-        `resource.interruptions == 1` and `escalated_to_on_demand: true`."""
+        """The finished manifest shows the interruption and the move to on-demand."""
         monkeypatch.setenv("CRUCIBLE_DISPATCH_ATTEMPTS", self.REDISPATCHED)
         monkeypatch.setenv("CRUCIBLE_LIFECYCLE", "on-demand")
         store = LocalStore(tmp_path)
@@ -473,8 +417,9 @@ class TestSubstrateOwnedRedispatch:
     def test_a_signal_on_the_last_rung_writes_the_terminal_failed_manifest(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The dispatcher does not re-launch a box whose ladder is full, so
-        the runner must be the one that writes — exactly one of the two."""
+        """The dispatcher does not relaunch after the last attempt, so the runner must write the
+        manifest.
+        """
         monkeypatch.setenv("CRUCIBLE_DISPATCH_ATTEMPTS", self.REDISPATCHED)
         monkeypatch.setenv("CRUCIBLE_LIFECYCLE", "on-demand")
         store = LocalStore(tmp_path)
@@ -491,8 +436,7 @@ class TestSubstrateOwnedRedispatch:
     def test_an_on_demand_first_dispatch_is_not_handed_to_the_dispatcher(
         self, tmp_path, monkeypatch
     ) -> None:
-        """An escalated on-demand box receives no interruption warning, so
-        nothing would re-launch it — the runner keeps the in-process retry."""
+        """An on-demand box gets no interruption warning, so nothing would relaunch it."""
         monkeypatch.setenv("CRUCIBLE_DISPATCH_ATTEMPTS", self.FIRST)
         monkeypatch.setenv("CRUCIBLE_LIFECYCLE", "on-demand")
         store = LocalStore(tmp_path)

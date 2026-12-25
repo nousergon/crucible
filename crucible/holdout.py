@@ -1,67 +1,23 @@
-"""The sealed holdout, and the ruling-gated `--unseal` that is the only way in.
+"""The sealed holdout, and the ruling-gated `--unseal` that is the only way in
+(`alpha-engine-config-I10502`; plan §9.4).
 
-Normative source: `alpha-engine-config-I10502` (phase-3 deliverable, quoted
-verbatim from `crucible/gate.py::PHASE3_DELIVERABLES`):
+**Why a lock and not a convention.** A holdout is data the harness grades itself *outside* of.
+One that anyone may read while promising not to is a test set, and nobody could tell afterwards
+whether the promise held. So :func:`read_sealed_holdout` returns the seal's METADATA only, and
+the payload is reachable only through :func:`unseal`, which REFUSES without a ruling reference
+and returns the record to file.
 
-    sealed_holdout
-      "sealed holdout `strategy/holdout.json` with `--unseal` requiring a
-      ruling reference"
+**The seal is a content address, not encryption.** ``seal.digest`` is ``sha256:`` + the SHA-256
+of the canonical JSON of ``payload``. Every unseal record therefore names the exact bytes
+released, and an edit that does not re-seal is refused. It does not protect against rewriting the
+payload AND the seal together; the strategy tree's git history and the store's retention do that.
 
-Plan §9.4 reserved the seam; `crucible/gate.py`'s runbook clause has read
-"unseal: reserved, no command, no such job" since phase 2, honestly, because
-there was no command and no such job. This module is the mechanism.
+**Unsealing is a reserved matter** (`principles.md` §3.2): :func:`assert_ruling_reference`
+refuses, and never warns and proceeds.
 
-── WHY A HOLDOUT NEEDS A LOCK AND NOT A CONVENTION ───────────────────────
-
-Plan §11 risk 1 is "v2 passes its gates because its tests were written to
-pass". A holdout is the principal defence against it — data the harness
-grades itself *outside* of, so a result on it is a result nobody tuned
-towards. That defence is worth exactly as much as the difficulty of looking
-at the data. A holdout anyone may read while promising not to is a test set,
-and the promise leaves no artifact, so nobody can ever tell afterwards
-whether it held.
-
-So: the payload is not reachable by reading the document. :func:`read_sealed_holdout`
-returns the seal's METADATA and nothing else — no code path in this package
-hands a caller the payload except :func:`unseal`, which REFUSES without a
-ruling reference and returns the record that must be filed with it.
-
-── WHAT THE SEAL IS, AND WHAT IT IS NOT ──────────────────────────────────
-
-The seal is a **content address**: ``seal.digest`` is ``sha256:`` + the
-SHA-256 of the canonical JSON (sorted keys, no whitespace) of ``payload``
-alone — the same canonicalisation `crucible.portfolio.params_digest` and
-`crucible.attribution.params_digest` already use, so whitespace and key order
-in the published file cannot change a holdout's identity.
-
-It is **not encryption**, deliberately: encrypting the payload would put a
-KMS key, a grant and a rotation schedule between every grading run and its
-own data, and the thing being defended against is not an attacker — it is the
-much likelier failure where a well-meaning process reads the holdout because
-nothing stopped it. What the content address buys is that every unseal record
-names the exact bytes released (`holdout_unseal.v1::holdout_digest`), and an
-edit to the payload that does not re-seal is refused by the reader. What it
-does not buy is protection against someone who rewrites the payload AND the
-seal together; that is what the strategy tree's git history and the store's
-own object retention are for, and this module claims nothing more.
-
-── UNSEALING IS A RESERVED MATTER ────────────────────────────────────────
-
-`principles.md` §3.2: unsealing waits for a human ruling no matter how
-confident the system is. :func:`assert_ruling_reference` refuses anything that
-is not a fleet ruling reference (``alpha-engine-config-I<N>``), non-zero exit,
-named reason — it does not warn and proceed, and the refusal is the tested
-behaviour, not the happy path.
-
-**No parallel reserved-action list lives here.** `alpha-engine-config-I10416`
-§11 row 9 already declares one config surface for this class —
-`crucible.config.Settings.autonomy_reserved_events`, which
-`crucible.autonomy.count_operator_actions` applies so a ruled unseal's
-CloudTrail event is excluded from phase 2's human-mutating-call count. A
-second list here would be a second thing to widen, in a repository that goes
-public, out of sight of the operator who audits the first. Whether an unseal's
-event name belongs in that set is an operator's `gh variable set`; this module
-declares no event names at all, and `tests/test_holdout.py` asserts it.
+**No reserved-action list lives here.** `crucible.config.Settings.autonomy_reserved_events` is
+the one place that excludes a ruled action from the human-call count, and `tests/test_holdout.py`
+asserts this module names no event.
 """
 
 from __future__ import annotations
@@ -109,17 +65,13 @@ __all__ = [
 SEALED_HOLDOUT_SCHEMA_VERSION = "sealed_holdout.v1"
 UNSEAL_RECORD_SCHEMA_VERSION = "holdout_unseal.v1"
 
-#: The CLI job name. One job, two modes: the default READ (seal state, no
-#: payload, no write) and `--unseal` (the ruled read, which writes the record).
+#: The CLI job name. The default READS the seal state; `--unseal` is the ruled read, which writes
+#: the record.
 HOLDOUT_JOB = "holdout"
 
-#: A fleet ruling reference, `<repo>-I<N>`, in one of the two repositories
-#: that hold rulings: `system-ops` takes new ones, `alpha-engine-config` keeps
-#: the old ones. No other repo's issue number is a ruling. Anchored and
-#: digit-led so `alpha-engine-config-I0` and
-#: `see alpha-engine-config-I123 maybe` are both refused — a reference a
-#: reader has to interpret is a reference that will be interpreted wrongly
-#: once.
+#: A fleet ruling reference, `<repo>-I<N>`, in one of the two repositories that hold rulings:
+#: `system-ops` takes new ones, `alpha-engine-config` keeps the old. Anchored, so text around a
+#: reference is refused.
 RULING_REFERENCE_PATTERN = r"^(alpha-engine-config|system-ops)-I[1-9][0-9]*$"
 _RULING_RE = re.compile(RULING_REFERENCE_PATTERN)
 
@@ -163,12 +115,7 @@ def _validate(document: Mapping[str, Any], schema_version: str, *, source: str) 
 
 
 def assert_ruling_reference(ruling: str | None, *, action: str) -> str:
-    """``ruling`` if it is a fleet ruling reference; raise otherwise.
-
-    The refusal, not a warning. `principles.md` §3.2 reserves unsealing to a
-    human ruling, and a reserved decision that proceeds with a complaint in
-    the log has not been reserved — it has been announced.
-    """
+    """``ruling`` if it is a fleet ruling reference; raise otherwise. A refusal, not a warning."""
     if not ruling:
         raise UnsealRulingRequiredError(
             f"{action} requires --ruling <system-ops-I<N>>, and none was given. "
@@ -188,13 +135,9 @@ def assert_ruling_reference(ruling: str | None, *, action: str) -> str:
 
 
 def payload_digest(payload: Mapping[str, Any]) -> str:
-    """The content address of ``payload``: ``sha256:`` + SHA-256 of its
-    canonical JSON (sorted keys, no whitespace).
-
-    Canonical, so the published file's formatting is not part of the
-    holdout's identity — a re-indent is not a re-seal. Mirrors
-    `crucible.portfolio.params_digest` exactly rather than inventing a second
-    canonicalisation for the same job.
+    """The content address of ``payload``: ``sha256:`` + SHA-256 of its canonical JSON (sorted keys,
+    no whitespace), so formatting is not part of a holdout's identity. The same canonicalisation
+    as `crucible.portfolio.params_digest`.
     """
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -202,13 +145,10 @@ def payload_digest(payload: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class SealedHoldout:
-    """What a reader is allowed to know about the holdout: the seal, not the data.
+    """What a reader may know about the holdout: the seal, not the data.
 
-    **There is deliberately no ``payload`` attribute.** This is the whole
-    mechanism: a grading path that resolves the holdout through
-    :func:`read_sealed_holdout` holds an object that cannot leak the
-    reservation, however it is logged, rendered or serialised. Releasing the
-    payload goes through :func:`unseal` and produces an audit record.
+    **There is deliberately no ``payload`` attribute**, so this object cannot leak the
+    reservation however it is logged or serialised.
     """
 
     digest: str
@@ -238,9 +178,8 @@ class SealedHoldout:
 class UnsealRecord:
     """One filed unseal, as read back from the store."""
 
-    #: The store key this record was read from. Named `store_key` rather than
-    #: `key` so a reader of `record.store_key` cannot be misread as the
-    #: holdout's own identity, which is `holdout_digest`.
+    #: The store key this record was read from. Not the holdout's identity, which is
+    #: `holdout_digest`.
     store_key: str
     trading_day: str
     ruling: str
@@ -260,16 +199,11 @@ def seal_document(
 ) -> dict[str, Any]:
     """Build the `sealed_holdout.v1` document for ``payload``.
 
-    The authoring half, run once when a holdout is reserved; the result is
-    committed to the private strategy tree as `strategy/holdout.json` and
-    published to :func:`crucible.keys.strategy_holdout_key`. This function
-    writes nothing: the holdout's contents are strategy edge and this
-    repository neither stores them nor invents them (the same boundary
-    `crucible.attribution.load_attribution_params` holds for the factor
-    spec).
+    Run once when a holdout is reserved. It writes nothing: the result is committed to the
+    private strategy tree and published to :func:`crucible.keys.strategy_holdout_key`.
 
-    ``ruling`` is optional HERE and mandatory on the way out: sealing
-    reserves data and needs no ruling; unsealing releases it and always does.
+    ``ruling`` is optional HERE and mandatory on the way out: sealing reserves data, unsealing
+    releases it.
     """
     if not payload:
         raise HoldoutError(
@@ -296,12 +230,8 @@ def seal_document(
 
 
 def _read_document(store: Store) -> dict[str, Any]:
-    """The raw sealed document, verified against its own seal.
-
-    Private on purpose: it is the one function in this package that holds the
-    payload and a store handle at the same time, and everything public above
-    it either drops the payload (:func:`read_sealed_holdout`) or demands a
-    ruling for it (:func:`unseal`).
+    """The raw sealed document, verified against its own seal. Private: it is the one function that
+    holds the payload.
     """
     key = strategy_holdout_key()
     read = read_store_document(store, key)
@@ -330,12 +260,9 @@ def _read_document(store: Store) -> dict[str, Any]:
 def read_sealed_holdout(store: Store) -> SealedHoldout:
     """The seal state, with the payload dropped. The ONLY reader a grading path calls.
 
-    Raises :class:`HoldoutAbsentError` when nothing is published,
-    :class:`HoldoutUnsealedError` when the document is not a
-    `sealed_holdout.v1`, and :class:`HoldoutSealBrokenError` when the payload
-    does not match its own seal. None of the three returns a value: a caller
-    that cannot tell "absent" from "broken" from "fine" is the shape of a
-    silent no-op (AGENTS.md rule 5).
+    Raises :class:`HoldoutAbsentError` when nothing is published, :class:`HoldoutUnsealedError`
+    when the document is not a `sealed_holdout.v1`, and :class:`HoldoutSealBrokenError` when the
+    payload does not match its seal.
     """
     document = _read_document(store)
     seal = document["seal"]
@@ -359,19 +286,12 @@ def unseal(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Release the holdout payload under ``ruling``, with the record to file.
 
-    Returns ``(payload, record)``. The record is a validated
-    `holdout_unseal.v1` document and its caller writes it at
-    :func:`crucible.keys.holdout_unseal_key` — through
-    `RunContext.record_output`, so the release also lands in the manifest's
-    lineage rather than only in a prefix somebody has to know to look at.
+    Returns ``(payload, record)``. The caller writes the validated `holdout_unseal.v1` record at
+    :func:`crucible.keys.holdout_unseal_key` through `RunContext.record_output`, so the release
+    is in the manifest's lineage.
 
-    The ruling is checked FIRST, before the store is touched: a refused
-    unseal must not depend on whether the document happened to be readable,
-    or the refusal would be a different answer on a bad day.
-
-    ``now_utc`` is passed, never read from a clock here — the same rule
-    `crucible.attribution.attribution_metric_record` follows, so a test
-    asserts the record's content rather than tolerating it.
+    The ruling is checked FIRST, before the store is touched. ``now_utc`` is passed, never read
+    from a clock here.
     """
     assert_ruling_reference(ruling, action="`crucible holdout --unseal`")
     if not operator:
@@ -394,11 +314,8 @@ def unseal(
         "operator": operator,
         "reason": reason,
         "holdout_digest": document["seal"]["digest"],
-        # `...Z`, not `+00:00`: this string is also the metric row's
-        # `last_updated_utc`, and `run_manifest.v2` pins that spelling — a
-        # `+00:00` offset fails validation at write time and routes the whole
-        # manifest through `_minimal_failed_manifest`, which drops every
-        # job-contributed field. Measured on the first run of this job.
+        # `...Z`, not `+00:00`: this is also the metric row's `last_updated_utc`, and
+        # `run_manifest.v2` pins that spelling.
         "unsealed_at_utc": now_utc.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     _validate(record, UNSEAL_RECORD_SCHEMA_VERSION, source="the unseal record just built")
@@ -411,12 +328,9 @@ def unseal_record_bytes(record: Mapping[str, Any]) -> bytes:
 
 
 def unseal_records(store: Store) -> tuple[list[UnsealRecord], list[str]]:
-    """Every filed unseal, and every record that could not be read as one.
-
-    Returns ``(records, problems)``. A malformed record is a PROBLEM, never a
-    dropped row: the prefix exists so an unseal cannot happen unobserved, and
-    a reader that silently skips what it cannot parse reintroduces exactly
-    the blindness the prefix removes.
+    """Every filed unseal, and every record that could not be read as one, as ``(records,
+    problems)``. A malformed record is a PROBLEM, never a dropped row: an unseal must not go
+    unobserved.
     """
     records: list[UnsealRecord] = []
     problems: list[str] = []
@@ -445,13 +359,8 @@ def unseal_records(store: Store) -> tuple[list[UnsealRecord], list[str]]:
 
 
 def load_holdout_payload_file(path: Path | str) -> dict[str, Any]:
-    """A plaintext candidate holdout payload, for :func:`seal_document`.
-
-    Used by `crucible holdout --seal <path>`, the authoring step, which reads
-    a candidate from disk and prints the sealed document for committing to
-    the private strategy tree. An absent file RAISES: there is no default
-    holdout this repository can supply, for the same reason there is no
-    default factor spec (`crucible.attribution.load_attribution_params`).
+    """A plaintext candidate payload, for :func:`seal_document`. Used by `crucible holdout --seal
+    <path>`. An absent file RAISES: this repository has no default holdout.
     """
     resolved = Path(path)
     if not resolved.exists():
@@ -471,42 +380,19 @@ def load_holdout_payload_file(path: Path | str) -> dict[str, Any]:
 
 
 def holdout_key_readers() -> tuple[str, ...]:
-    """The modules allowed to name the holdout key, exhaustively.
+    """The modules allowed to name the holdout key, exhaustively. `tests/test_holdout.py` fails when
+    any other module calls `crucible.keys.strategy_holdout_key`.
 
-    Read by `tests/test_holdout.py`, which walks the tree and fails when any
-    other module calls `crucible.keys.strategy_holdout_key` — the sealed
-    reader is only the only way in while nothing else opens a second door
-    (the deliverable's own words: read "only through the sealed reader").
-
-    `crucible/gate.py` is the second entry and it is not an exception to the
-    rule: `_clause_sealed_holdout` names the key in its REQUIREMENT string and
-    its evidence list, so an operator reading the gate knows which document
-    was graded, and reads the document itself only through
-    :func:`read_sealed_holdout` like everyone else. A member of this tuple
-    that ever calls `store.get_bytes` on the holdout key is a defect; naming
-    the key is not.
-
-    `crucible/manifest.py` is the third entry and is the same shape as the
-    second (`alpha-engine-config-I10414`): `MONEY_PATH_PREDICATES` names the
-    key to decide whether a run that WROTE it joins the money-path hash chain.
-    It never reads the document — it compares a key it was handed against this
-    one — and it names the key by calling `crucible.keys.strategy_holdout_key`
-    rather than restating the literal, which is the behaviour this tuple
-    exists to keep honest: the alternative (aliasing the import so the AST
-    walk stops matching) would be evading the detector rather than
-    registering with it.
+    `crucible/gate.py` names the key in a clause's text and reads the document through
+    :func:`read_sealed_holdout`. `crucible/manifest.py` compares keys against it in
+    `MONEY_PATH_PREDICATES` and never reads the document. A member that calls `store.get_bytes`
+    on the key is a defect.
     """
     return ("crucible/holdout.py", "crucible/gate.py", "crucible/manifest.py")
 
 
 def add_holdout_arguments(parser: Any) -> None:
-    """The `crucible holdout` flag surface.
-
-    Lives here rather than inline in `crucible.cli.build_parser` for the
-    reason `crucible.track_a.add_track_a_arguments` already exists: the flags
-    and the handler that reads them are one contract, and splitting them
-    across two files is how a flag ends up accepted and unread.
-    """
+    """The `crucible holdout` flag surface, beside the handler that reads the flags."""
     parser.add_argument(
         "--unseal",
         action="store_true",
@@ -563,31 +449,15 @@ def add_holdout_arguments(parser: Any) -> None:
 def holdout_handler(args: Any) -> int:
     """`crucible holdout [--seal PAYLOAD.json | --unseal --ruling REF --reason WHY]`.
 
-    **Three modes, and only one of them writes.**
+    * default: READ and print the seal state and the filed unseal records. Never the payload, no
+      store write and no manifest.
+    * ``--seal``: build a sealed document from a plaintext candidate and print it. Touches no
+      store.
+    * ``--unseal``: the ruled read. Runs through `run_job` and writes the `holdout_unseal.v1`
+      record.
 
-    * default — READ the seal state and print it. The payload is not reachable
-      on this path at all; what is printed is `SealedHoldout.render()` plus the
-      filed unseal records. No store write and **no manifest**, the same shape
-      and the same reason as `crucible gate` without `--publish`
-      (`alpha-engine-config-I10576`): a read publishes no shared artifact, so it
-      has no lineage to record, and a manifest over nothing is a write like any
-      other — measured there to have made the very gate it was reading
-      unmeetable.
-    * ``--seal`` — AUTHOR a sealed document from a plaintext candidate and print
-      it. Touches no store either: the holdout's contents are strategy edge and
-      this repository is the mechanism, not the custodian.
-    * ``--unseal`` — the ruled read. This one runs through `run_job`, writes the
-      `holdout_unseal.v1` record through `RunContext.record_output` (so the
-      release is in the manifest's lineage, not only in a prefix somebody has
-      to know to look at) and exits 0.
-
-    **A refused unseal is a USAGE error, not a failed run.** No ruling, a
-    malformed one, or a missing reason means the dispatch was malformed — the
-    holdout is exactly as sealed afterwards as before, nothing in the system is
-    wrong, and writing a `status: failed` manifest for it would fire the failure
-    page condition at an operator typo. `crucible.cli.UsageError` is the class
-    that already means this, so the refusal exits 2 with its reason on stderr,
-    writes nothing, and is not a page.
+    **A refused unseal is a USAGE error, not a failed run**: nothing changed, so it exits 2 with
+    its reason on stderr and does not page.
     """
     import os  # noqa: PLC0415 - a handler-local import, not a package-level dependency
 
@@ -634,11 +504,8 @@ def holdout_handler(args: Any) -> int:
         try:
             sealed = read_sealed_holdout(store)
         except HoldoutError as exc:
-            # Not raised: this is the READ form, which writes no manifest, so a
-            # traceback here would be the whole record of a reading that is a
-            # legitimate answer ("nothing is published yet"). The reason is
-            # printed and the exit code carries it. The phase-3 `sealed_holdout`
-            # clause is what grades the same fact durably.
+            # Not raised: the READ form writes no manifest, and "nothing is published yet" is a
+            # legitimate answer. The exit code carries it.
             print(str(exc))
             return 1
         print(sealed.render())
@@ -709,9 +576,7 @@ def holdout_handler(args: Any) -> int:
         trading_day=args.trading_day,
         dry_run=dry_run,
         run_mode=getattr(args, "run_mode", None),
-        # One manifest per INVOCATION, not per trading day: this job is on
-        # demand, so nothing bounds how often it runs on one day
-        # (`alpha-engine-config-I11033`; `crucible.runner.invocation_discriminator`).
+        # One manifest per INVOCATION: this job is on demand, so it can run several times a day.
         discriminator=invocation_discriminator,
     )
     _ = result

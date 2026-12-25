@@ -1,24 +1,8 @@
-"""`crucible gate` without `--publish` reaches the store for reads only.
+"""`crucible gate` without `--publish` only reads the store.
 
-`alpha-engine-config-I10576`. `--publish` already gated the two SHARED
-artifacts — the dated reading `gates/{gate}/{day}/gate.json` and
-`gates/ladder.json` (`alpha-engine-config-I10492`) — but the job's OWN
-manifest at `runs/gate/{day}/run.json` was still written on every
-non-`--dry-run` invocation, on the stated ground that rule 1 is
-unconditional.
-
-Measured 2026-09-12T20:12Z: a laptop `crucible gate` read as the operator
-profile wrote `runs/gate/2026-09-11/run.json`, and `crucible.autonomy` counts
-that PutObject as a human-originated mutating call inside phase 2's own
-`zero_human_mutating_calls` window. The read recipe `crucible/AGENTS.md`
-documents was therefore a phase-2 exit hazard every time anyone followed it —
-a surface asserting a control ("reads and prints") that did not exist.
-
-Three cases, and they are the whole contract: the default writes NOTHING,
-`--publish` writes all three artifacts, and `--dry-run` still writes nothing.
-Asserted against a store that RECORDS every mutating call rather than only
-against the key listing afterwards: a write that was attempted and refused,
-and a write that landed and was cleaned up, both leave an empty listing.
+A write from a laptop read counts as a human mutating call in phase 2's own autonomy window. The
+default and `--dry-run` write nothing; `--publish` writes all three artifacts. The store records
+every mutating call, because a listing would miss a refused or cleaned-up write.
 """
 
 from __future__ import annotations
@@ -33,8 +17,7 @@ from crucible.gate import GATE_DELIVERABLES, GATES, LADDER_KEY, Clause
 from crucible.keys import gate_key
 from crucible.store import LocalStore
 
-#: A real NYSE session, fixed. Never `today` arithmetic — a test whose subject
-#: moves with the clock stops testing the same thing.
+#: A real NYSE session, fixed.
 DAY = dt.date(2026, 8, 28)
 
 GATE = "phase2"
@@ -43,10 +26,7 @@ GATE = "phase2"
 class RecordingStore(LocalStore):
     """A `LocalStore` that appends every mutating call to `self.mutations`.
 
-    A subclass rather than a wrapper, for the same reason
-    `crucible.store.read_only` builds one: `isinstance(store, S3Store)` checks
-    elsewhere in the tree are real, and the read-only wrapper this test's
-    subject applies is itself a dynamic subclass of whatever it is handed.
+    A subclass, not a wrapper, because other code relies on `isinstance` checks of the store.
     """
 
     def __init__(self, root: Any) -> None:
@@ -79,12 +59,9 @@ def recorder(tmp_path, monkeypatch) -> RecordingStore:
 
 @pytest.fixture(autouse=True)
 def _a_readable_phase2(monkeypatch) -> None:
-    """Two unmet clauses, and the two environment variables `crucible gate`
-    refuses to start without (`alpha-engine-config-I10492`/`I10438`).
+    """Two unmet clauses, and the two environment variables `crucible gate` needs to start.
 
-    The clauses are faked so this test measures the WRITE behaviour of the
-    command and not the live readability of phase 2's real clauses, several of
-    which reach CloudTrail, Cost Explorer and SNS.
+    The clauses are faked because several real ones reach CloudTrail, Cost Explorer and SNS.
     """
     monkeypatch.setenv("CRUCIBLE_CLOUDTRAIL_ARCHIVE", "s3://example/trail")
     monkeypatch.setenv("CRUCIBLE_MUTED_TOPIC", "example-muted")
@@ -120,8 +97,7 @@ class TestTheDefaultInvocationWritesNothing:
     def test_no_publish_records_zero_mutating_calls(self, recorder, capsys) -> None:
         exit_code = main(_argv())
 
-        # The reading still happened, was printed, and the unmet gate still
-        # exits non-zero — this is a READ that reports, not a suppressed run.
+        # The reading was still printed, and the unmet gate still exits non-zero.
         assert exit_code == 1
         printed = capsys.readouterr().out
         assert GATE in printed
@@ -130,10 +106,9 @@ class TestTheDefaultInvocationWritesNothing:
         assert list(recorder.list_keys()) == []
 
     def test_the_printed_line_does_not_call_a_live_read_a_dry_run(self, recorder, capsys) -> None:
-        """The reason `run_job` gained `write_manifest` instead of reusing
-        `dry_run`: this run read live state, and a line telling the operator
-        they performed a "dry_run" would be the same class of false surface
-        claim the issue is about."""
+        """This run read live state, which is why `run_job` has `write_manifest` apart from
+        `dry_run`.
+        """
         main(_argv())
 
         printed = capsys.readouterr().out
@@ -160,6 +135,5 @@ class TestDryRunStillWritesNothing:
         assert exit_code == 1
         assert recorder.mutations == []
         assert list(recorder.list_keys()) == []
-        # And the dry-run wording is still the dry-run wording: the second
-        # parameter added for the read path must not have collapsed the two.
+        # The dry-run wording stays separate from the read-only wording.
         assert "dry_run: gate" in capsys.readouterr().out

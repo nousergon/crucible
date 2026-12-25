@@ -1,15 +1,7 @@
-"""`dispatch_exit.v1`'s typed boundary (`alpha-engine-config-I11050`).
+"""`dispatch_exit.v1`'s typed boundary: the committed schema matches the model that generates it.
 
-M0 contract discipline: a new cross-repo artifact gets a versioned JSON
-Schema plus a producer/consumer contract test at birth. The producer is
-`crucible.dispatch_exit` (invoked from the box's EXIT trap, and by the
-bootstrap shell in `nous-ergon-ops/infrastructure/cloudformation/
-crucible-v2.yaml` when the wheel was never installed); the consumer is
-`crucible.alerts._classify_dispatch_absence`.
-
-Mirrors `tests/test_typed_boundary_fault_record.py`'s shape exactly: the
-schema is GENERATED from the model, never hand-edited, and this file is the
-drift guard between the committed `.json` and the model that generates it.
+`crucible.dispatch_exit` writes the record from the box's EXIT trap, and
+`crucible.alerts._classify_dispatch_absence` reads it.
 """
 
 from __future__ import annotations
@@ -34,7 +26,7 @@ SCHEMA_PATH = (
 VALID = {
     "schema_version": "dispatch_exit.v1",
     "dispatch_id": "441e55ef6f6d6478f42e84919b81a960",
-    "instance_id": "i-02d1de194ea8420d5",
+    "instance_id": "i-00000000000000003",
     "job": "data.heal",
     "argv": "--date 2026-01-30 --from 2025-07-01 --to 2026-01-30 --run-mode live",
     "exit_code": 1,
@@ -44,7 +36,7 @@ VALID = {
     ),
     "console_tail": "reclaimed by a spot interruption (exit 1): no page",
     "log_group": "/crucible/data.heal",
-    "log_stream": "i-02d1de194ea8420d5",
+    "log_stream": "i-00000000000000003",
     "expected_manifest_key": "runs/data.heal/2026-01-30/run.json",
     "manifest_written": False,
     "redispatch_expected": True,
@@ -75,8 +67,9 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
 
 
 class TestTheClassAndTheCodeCannotContradictEachOther:
-    """Every consumer splits on `exit_class`; a record whose class and code
-    disagree would silence a page for a run that failed."""
+    """Consumers read `exit_class`, so a class that contradicts its code would silence a real
+    failure.
+    """
 
     def test_ok_with_a_nonzero_code_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="contradicts its code"):
@@ -95,25 +88,17 @@ class TestTheClassAndTheCodeCannotContradictEachOther:
             )
 
     def test_a_redispatch_promise_outside_the_reclaimed_path_is_refused(self) -> None:
-        """`alpha-engine-config-I11051`: the promise is what the manifest
-        suppression is made on. Declared anywhere else it would owe an
-        attempt that nothing launches."""
+        """The promise suppresses a missing-manifest page, so elsewhere it would hide a run nothing
+        relaunches.
+        """
         with pytest.raises(ValidationError, match="only on the reclaimed path"):
             DispatchExitDocument.model_validate(_valid(exit_class="failed"))
 
     def test_ok_without_a_manifest_is_RECORDED_not_refused(self) -> None:
-        """Repo rule 1 is enforced where it can PAGE, not where it can only
-        destroy the record (`alpha-engine-config-I11050`, 2026-09-18).
+        """Refusing this combination inside the EXIT trap would lose the record and hide the
+        problem.
 
-        This combination used to raise. The refusal ran inside the box's EXIT
-        trap, its `|| echo` fell into a console that had already been shipped,
-        and the fleet wrote ZERO exit records for the whole time the mechanism
-        was live — including the first clean dispatch after it shipped
-        (`data.heal` 4deef7de…, 2026-09-18T19:23Z, exit 0). A document that
-        refuses to carry its own worst finding reports nothing at all.
-
-        The finding did not move to nowhere: it moved to
-        `crucible.alerts._exit_record_classification`, asserted in
+        `crucible.alerts._exit_record_classification` reports it instead, tested in
         `tests/test_alerts_dispatch_absence.py`.
         """
         document = DispatchExitDocument.model_validate(
@@ -145,9 +130,9 @@ class TestTheKeyShapeCannotBeMistakenForADispatchRecord:
         )
 
     def test_parse_dispatch_key_refuses_an_exit_record(self) -> None:
-        """Both end `.json` under the same prefix. Parsed as a dispatch
-        record, an exit record is a dispatch with no manifest anywhere near
-        it — the detector would manufacture an absence per box."""
+        """Both end in `.json` under one prefix. Read as a dispatch, an exit record would page an
+        absence.
+        """
         assert parse_dispatch_key(dispatch_exit_key("data.heal", "abc")) is None
 
 
@@ -183,8 +168,9 @@ class TestTheClassifier:
 
 class TestTheWriter:
     def test_the_promise_is_derived_from_the_ladder_not_passed_in(self) -> None:
-        """One predicate, in one place: the same "spot and room on the
-        ladder" the runner applies when it suppresses the manifest."""
+        """The same rule the runner uses when it suppresses the manifest: spot, with an attempt
+        left.
+        """
         exhausted = build_exit_document(
             dispatch_id="abc",
             instance_id="i-0x",
@@ -236,10 +222,9 @@ class TestTheWriter:
 
 
 class TestTheRunLeavesTheKeyItActuallyBound:
-    """`alpha-engine-config-I11050`/`-I11048`: the box's exit trap runs after
-    the process is over — including on the reclaimed path, where no manifest
-    is written — so the only party that can state WHICH manifest was owed is
-    the run itself, before its body starts."""
+    """Only the run itself can say which manifest is owed, and it must say so before its body
+    starts, because a reclaimed box writes no manifest.
+    """
 
     def test_it_writes_the_key_into_the_box_state_dir(self, tmp_path, monkeypatch) -> None:
         from crucible.runner import EXPECTED_MANIFEST_KEY_FILE, STATE_DIR_ENV, run_job
@@ -289,30 +274,16 @@ class TestTheRunLeavesTheKeyItActuallyBound:
 
 
 class TestACleanDispatchStillRecordsItsExit:
-    """The live regression (`alpha-engine-config-I11050`, measured 2026-09-18).
+    """A clean run whose breadcrumb is missing still leaves an exit record.
 
-    The mechanism shipped and wrote **nothing**. `data.heal` dispatch
-    `4deef7debc3225a1b4ae29ea65cd829f` ran on `i-03eeaac4e6d14b561` from
-    19:23:32Z, wrote `runs/data.heal/2026-01-30/run.json` at 21:18:32Z, logged
-    `crucible data.heal exited 0`, and left no `.exit.json` — nor did any
-    other dispatch, fleet-wide, for as long as the trap had been live.
-
-    Two causes, one class: the box's bootstrap ASSIGNS `CRUCIBLE_STATE_DIR`
-    without exporting it, so the run's breadcrumb was a no-op and
-    `expected_manifest_key` came back `None`; and the model then REFUSED
-    `exit_class: ok` with `manifest_written: false`, which turned a missing
-    breadcrumb into a missing record. Neither failure could be seen: the
-    writer's `|| echo` lands in a console the trap has already shipped.
-
-    This is the test that fails if either half comes back. It exercises the
-    CLI end to end with the real dispatch's arguments and **no breadcrumb at
-    all**, which is the configuration every live box was in.
+    The CLI runs end to end with no breadcrumb, as on a box that sets `CRUCIBLE_STATE_DIR`
+    without exporting it.
     """
 
     def _argv(self, store: pathlib.Path, **over: str) -> list[str]:
         argv = {
             "--dispatch-id": "4deef7debc3225a1b4ae29ea65cd829f",
-            "--instance-id": "i-03eeaac4e6d14b561",
+            "--instance-id": "i-0000000000000000b",
             "--job": "data.heal",
             "--argv": (
                 "--date 2026-01-30 --run-mode live --from 2025-07-01 --to 2026-01-30 "
@@ -320,7 +291,7 @@ class TestACleanDispatchStillRecordsItsExit:
             ),
             "--exit-code": "0",
             "--log-group": "/crucible/data.heal",
-            "--log-stream": "i-03eeaac4e6d14b561",
+            "--log-stream": "i-0000000000000000b",
             "--expected-manifest-key-file": str(store / "no-such-state-dir" / "manifest-key"),
             "--store": str(store),
         }
@@ -333,8 +304,8 @@ class TestACleanDispatchStillRecordsItsExit:
         from crucible.dispatch_exit import main
 
         store = LocalStore(tmp_path)
-        # The manifest the range job actually bound: `--to`, not `--date`
-        # (`crucible.keys.RANGE_BOUND_JOBS`, `alpha-engine-config-I11048`).
+        # A range job's manifest is keyed by `--to`, not `--date`
+        # (`crucible.keys.RANGE_BOUND_JOBS`).
         store.put_bytes("runs/data.heal/2026-01-30/run.json", b"{}")
 
         assert main(self._argv(tmp_path)) == 0
@@ -351,9 +322,9 @@ class TestACleanDispatchStillRecordsItsExit:
     def test_a_clean_exit_with_no_manifest_anywhere_is_still_recorded(
         self, tmp_path, capsys
     ) -> None:
-        """The combination the model used to refuse. It is a finding about the
-        world, not a contradiction in the document, and refusing to write it
-        deleted the only evidence that the world was in that state."""
+        """A clean exit with no manifest is a finding; refusing to write it would delete the
+        evidence.
+        """
         from crucible.dispatch_exit import main
 
         store = LocalStore(tmp_path)
@@ -366,14 +337,12 @@ class TestACleanDispatchStillRecordsItsExit:
         )
         assert written["exit_class"] == "ok"
         assert written["manifest_written"] is False
-        # Rung 3 never ASSERTS a key it cannot see: a derived key absent from
-        # the store is indistinguishable from a derivation that does not apply
-        # to a discriminator-bearing job.
+        # A derived key that is absent from the store is never asserted: the derivation may simply
+        # not apply to a job with a discriminator.
         assert written["expected_manifest_key"] is None
 
     def test_the_runs_own_breadcrumb_still_wins(self, tmp_path) -> None:
-        """Rung 2 is authoritative wherever it survives: the run states which
-        manifest it bound, and no derivation may overrule it."""
+        """The run states which manifest it bound, and no derived key may overrule it."""
         from crucible.dispatch_exit import main
 
         store = LocalStore(tmp_path)

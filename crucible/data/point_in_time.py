@@ -1,137 +1,62 @@
-"""Point-in-time non-price inputs: fundamentals, sector and 13F accumulation.
+"""Point-in-time non-price inputs: fundamentals, sector and 13F accumulation (plan §4.3, §9.7,
+`alpha-engine-config-I10721`).
 
-Normative source: plan §4.3 (sources behind an adapter), §9.7 (a restatement
-is versioned, never overwritten), and `alpha-engine-config-I10721`.
+The one place the feature layer reads what the attractiveness pillars need beyond prices.
+Its one rule: **a value is what was known on the trading day it is used for**, never a later
+snapshot.
 
-The price panel is not enough for the attractiveness pillars
-(`crucible.slots.rankers.ATTRACTIVENESS_PILLAR_COLUMNS`): four of the seven are
-built from vendor fundamentals, and all seven are ranked WITHIN SECTOR. This
-module is the one place the feature layer reads those inputs, and the one rule
-it enforces is that **a value is what was known on the trading day it is used
-for** — never a later snapshot, never today's value stamped onto history.
-
-The contract
-============
-
-:class:`PointInTimeSource.load` returns a :class:`PointInTimeInputs` for one
-session: one row per requested symbol, the columns of
-:data:`POINT_IN_TIME_COLUMNS`, and one :class:`GroupReading` per input group
-saying whether that group MEASURED anything on the session and why not if it
-did not. A group that did not measure leaves its columns null for every
-ticker. It never substitutes a neutral value (v1's collectors wrote `0.0` for
-an absent field, which is how `fcf_yield` read one distinct value across 903
-names for months, `alpha-engine-config-I8255`).
+:class:`PointInTimeSource.load` returns one row per symbol for one session, and a
+:class:`GroupReading` per input group saying whether it MEASURED anything and why not. A
+group that did not leaves its columns null. It never substitutes a neutral value.
 
 Knowledge time, per group
 -------------------------
 
-A snapshot is admissible for session ``S`` only when its KNOWLEDGE DATE is
-strictly before ``S``. The knowledge date is established per group from what
-the artifact itself records, never assumed from a folder name:
+A snapshot is admissible for session ``S`` only when its KNOWLEDGE DATE is strictly before
+``S``:
 
-* **Fundamentals** (`features/{date}/fundamental.parquet`): the folder label.
-  Measured 2026-09-14 over all 130 snapshots: every object was last written
-  on or before its label date in New York time (128 on the day, 2 the evening
-  before), so "strictly after the label" never admits a value written after
-  the session it is used for.
-* **Sector** (`market_data/weekly/{date}/constituents.json`): the document's
-  own ``fetched_at``, converted to the New York calendar date. The folder
-  label is NOT a knowledge date here — measured on the same day, every folder
-  from 2026-06-25 on was fetched the NEXT business morning, so reading the
-  label would admit a sector map on a session before it existed.
-* **13F accumulation** (`data/inst_ownership/{YYYYQn}/latest.parquet`): the
-  quarter end plus the 45-day Form 13F filing deadline — the regulatory date
-  by which every filing in the quarter is public on EDGAR. It is a PUBLIC
-  availability date, not the date this fleet ingested the bulk file (the
-  2026Q1 table was written on 2026-09-13); that is the point-in-time
-  convention every institutional PIT store uses, and it is written here so it
-  is a declared choice rather than an accident.
+* **Fundamentals** (`features/{date}/fundamental.parquet`): the folder label. Every object
+  was last written on or before its label date.
+* **Sector** (`market_data/weekly/{date}/constituents.json`): the document's own
+  ``fetched_at`` as a New York date. The folder label is NOT a knowledge date here, because
+  folders are fetched the next business morning.
+* **13F accumulation** (`data/inst_ownership/{YYYYQn}/latest.parquet`): the quarter end plus
+  the 45-day filing deadline, when every filing is PUBLIC, not when this fleet ingested it.
 
 What makes a group unmeasured
 -----------------------------
 
-1. No admissible snapshot exists yet (``predates_source``) — a fact about
-   history, recorded `unmeasurable`, not a failure.
-2. The newest admissible snapshot is older than the group's staleness bound
-   (``stale``) — an outage, recorded `FAIL`.
-3. The snapshot covers fewer than :data:`GROUP_COVERAGE_FLOOR_RATIO` of the
-   requested symbols (``below_coverage``) — recorded `FAIL`. A sector map
-   covering the S&P 500 but not the 400 (every snapshot before 2026-04-30)
-   would otherwise rank half the universe within sector and silently drop the
-   rest.
-4. A FIELD whose non-null cross-section carries fewer distinct values than
-   :func:`distinctness_floor` is unmeasured on that session even when its
-   group is measured — recorded `FAIL`, per field. Non-null is not the same as
-   informative: measured 2026-09-14, `fcf_yield` carries ONE distinct value on
-   every v1 snapshot before 2026-08-19, `gross_margin` two, `roe` 14-19 and
-   `capex_growth_5y` one.
+1. ``predates_source``: no admissible snapshot exists yet. `unmeasurable`, not a failure.
+2. ``stale``: the newest admissible snapshot is older than the staleness bound. `FAIL`.
+3. ``below_coverage``: it covers less than :data:`GROUP_COVERAGE_FLOOR_RATIO` of the
+   symbols. `FAIL`, because ranking within sector would silently drop the rest.
+4. A FIELD with fewer distinct values than :func:`distinctness_floor` is unmeasured on its
+   own, `FAIL`. Non-null is not the same as informative.
 
 Sector before the first full-universe snapshot: a flagged backfill
 ------------------------------------------------------------------
 
-No free dated GICS history exists, and the first constituents snapshot that
-covers the declared universe was fetched for 2026-05-01. Brian's ruling
-(a) on `alpha-engine-config-I10733`, 2026-09-14: a session BEFORE that first
-adequate snapshot's knowledge date resolves the EARLIEST adequate snapshot's
-sector map instead of reading unmeasured. It is a declared, named source
-mode, not a silent fallback. The reading carries
-``source_mode="earliest_snapshot_backfill"`` (every other reading carries
-``"point_in_time"``), its ``knowledge_date`` is the snapshot's real fetch date
-(which is AFTER the session, stated rather than hidden), and
-``known_look_ahead`` lists, as data, every entry of
-:data:`KNOWN_GICS_RECLASSIFICATIONS` that took effect between the session and
-that knowledge date: those tickers carry their post-change sector on a
-session that pre-dates the change. The feature layer stamps the mode onto
-every row (`sector_earliest_snapshot_backfill_raw`), and `experiment.grade` carries it into
-each arm's series lineage, its `scores/` document and the `arena_cycle`
-artifact, so a reader can see which part of a score rests on backfilled
-sectors. A session at or after the first adequate snapshot's knowledge date
-is resolved strictly point-in-time exactly as before.
+No free dated GICS history exists. A session before the first adequate snapshot (known from
+2026-05-01) uses that snapshot's map as a NAMED mode (`alpha-engine-config-I10733`):
+``source_mode="earliest_snapshot_backfill"``, the snapshot's real ``knowledge_date``, and
+``known_look_ahead`` listing every entry of :data:`KNOWN_GICS_RECLASSIFICATIONS` between the
+two. The feature layer stamps the mode on every row and `experiment.grade` carries it into
+the scores.
 
-**Measured depth (2026-09-14).** Sector measured point-in-time from 2026-05-01;
-backfilled (flagged) before it. Every
-fundamental field the pillars read is measured from 2026-08-20 (the first
-session after the 2026-08-19 snapshot). 13F accumulation is measured from
-2026-05-18 (2026Q1: 2026-03-31 + 45 days). So the four attractiveness arms
-have point-in-time pillars from **2026-08-20** onward; before it, the pillars
-are null and the rankers refuse by name.
+Fundamentals keyed by filing date
+---------------------------------
 
-A second fundamentals source, keyed by filing date
-===================================================
+:class:`FilingDatePointInTimeSource`, the production source, reads SEC EDGAR XBRL
+`companyfacts` at `fundamentals_pit/edgar/v1/sessions/{date}.parquet` for the fundamental
+group. The rule is the same: the file labelled ``L`` uses only facts `filed` by ``L`` and
+``L``'s own close, and is admissible only when ``L < S``. A row that contradicts its own
+key stops the compile.
 
-:class:`FilingDatePointInTimeSource` reads a different producer's tree —
-SEC EDGAR XBRL `companyfacts`, at
-`fundamentals_pit/edgar/v1/sessions/{date}.parquet`
-(`crucible.keys.edgar_fundamentals_session_key`) — for the fundamental group
-only; sector and 13F are the same reads :class:`SnapshotPointInTimeSource`
-already makes. The knowledge rule is identical: the file labelled ``L`` uses
-only EDGAR facts with `filed` <= ``L`` and ``L``'s own split-adjusted close,
-and it is admissible for session ``S`` only when ``L < S``. Every row also
-declares its own `schema_version`, `knowledge_date` and `latest_filed`, and
-:class:`FilingDatePointInTimeSource` refuses (rather than silently reads) a
-snapshot whose self-declaration is inconsistent with its own key — a
-look-ahead in the producer stops the compile, never gets averaged into a
-pillar.
+The fundamentals in the ArcticDB `universe` library are not read: a backfill there stamps
+the collection day's value onto every historical row.
 
-Why these snapshots and not ArcticDB
-====================================
-
-`nousergon-data` also writes fundamentals into the ArcticDB `universe`
-library, but as a SCALAR broadcast over the whole frame being written
-(`features/feature_engineer.py`, ``df["pe_ratio"] = ...``): a backfill stamps
-the collection day's value onto every historical row. That is look-ahead by
-construction, so it is not a point-in-time source and is not read here.
-
-**SOTA:** a filing-date-indexed fundamentals store (SEC EDGAR XBRL
-`companyfacts`, whose every fact carries its `filed` date) now EXISTS as
-:class:`FilingDatePointInTimeSource`, reaching back as far as the producer's
-backfill (planned from 2022-01-03). **Delta:** sector still has no free
-dated GICS history and is measured only from 2026-05-01 (constituents
-`fetched_at`), and 13F is still bound by its 45-day quarterly filing
-deadline — so the fundamental pillar's own depth grows with the EDGAR
-backfill while sector and institutional remain the shallower bound on the
-seven attractiveness pillars until a dated GICS source and a filing-date 13F
-feed exist too.
+Sector and 13F stay the shallower bound on the pillars until a dated GICS source and a
+filing-date 13F feed exist.
 """
 
 from __future__ import annotations
@@ -195,9 +120,8 @@ SourceMode = Literal["point_in_time", "earliest_snapshot_backfill"]
 
 #: The mode of a reading resolved strictly from what was known before the session.
 POINT_IN_TIME_MODE: SourceMode = "point_in_time"
-#: The mode of a sector reading resolved from the earliest adequate constituents
-#: snapshot for a session that pre-dates it (Brian's ruling (a),
-#: `alpha-engine-config-I10733`). Carries a known look-ahead; never silent.
+#: A sector reading resolved from a snapshot that is LATER than its session
+#: (`alpha-engine-config-I10733`). Carries a known look-ahead; never silent.
 EARLIEST_SNAPSHOT_BACKFILL_MODE: SourceMode = "earliest_snapshot_backfill"
 
 
@@ -205,13 +129,10 @@ EARLIEST_SNAPSHOT_BACKFILL_MODE: SourceMode = "earliest_snapshot_backfill"
 class GicsReclassification:
     """One public GICS change that a backfilled sector map cannot see.
 
-    ``effective_session`` is the first NYSE session the new classification
-    applied to. A backfilled map for a session BEFORE it carries each
-    ticker's ``to_sector`` where the truth was ``from_sector``.
-    ``tickers`` are the symbols as the constituents snapshots key them today
-    (Fleetcor is `CPAY`, Fiserv is `FI`); the list is the S&P 500 members
-    named in the public notices and is NOT exhaustive for the S&P 400, nor
-    for single-company reclassifications, which no free source enumerates.
+    ``effective_session`` is the first NYSE session of the new classification. Before it, a
+    backfilled map carries ``to_sector`` where the truth was ``from_sector``. ``tickers`` are
+    the S&P 500 members in the public notices, as today's snapshots key them; S&P 400 members
+    and single-company changes are not covered.
     """
 
     effective_session: dt.date
@@ -237,11 +158,8 @@ _GICS_2023_NOTICE = (
     "2023-03-17 (S&P DJI Indexology, '2023 GICS Changes: S&P 500 Impact Analysis')"
 )
 
-#: Every GICS STRUCTURE change effective between the start of the v2 history
-#: (2022-01-03) and the first adequate constituents snapshot (2026-05-01).
-#: There is exactly one: the March 2023 change. The next structure review's
-#: consultation closes 2026-10-30, after the snapshots begin, so it is a
-#: point-in-time event the snapshots themselves record.
+#: Every GICS STRUCTURE change between the start of the v2 history (2022-01-03) and the first
+#: adequate constituents snapshot (2026-05-01). Later ones are in the snapshots themselves.
 KNOWN_GICS_RECLASSIFICATIONS: tuple[GicsReclassification, ...] = (
     GicsReclassification(
         effective_session=dt.date(2023, 3, 20),
@@ -271,11 +189,9 @@ KNOWN_GICS_RECLASSIFICATIONS: tuple[GicsReclassification, ...] = (
     ),
 )
 
-#: v1 fundamental field -> feature column. The v1 values are carried AS STORED,
-#: including `nousergon-data/collectors/fundamentals.py`'s normalisations, and
-#: the column name says so: `pe_ratio` there is trailing P/E divided by 30 and
-#: clipped to [-3, 3], so a column named `pe_ratio` here would be read as a P/E
-#: and be off by thirty — the `avg_volume_20d` defect in a new place.
+#: v1 fundamental field -> feature column. Values are carried AS STORED, with v1's
+#: normalisations, and the names say so: v1's `pe_ratio` is P/E divided by 30 and clipped to
+#: [-3, 3].
 FUNDAMENTAL_FIELD_COLUMNS: dict[str, str] = {
     "roe": "roe_ratio",
     "debt_to_equity": "debt_to_equity_div2_ratio",
@@ -292,8 +208,8 @@ FUNDAMENTAL_FIELD_COLUMNS: dict[str, str] = {
 
 SECTOR_COLUMN = "sector_raw"
 
-#: The 13F inputs, raw fund counts. `crucible.features.compute` derives the
-#: catalogue column `institutional_accumulation_raw` from them.
+#: The 13F inputs, raw fund counts. `crucible.features.compute` derives
+#: `institutional_accumulation_raw` from them.
 INSTITUTIONAL_COLUMNS: dict[str, str] = {
     "n_funds_increasing": "n_funds_increasing_raw",
     "n_funds_decreasing": "n_funds_decreasing_raw",
@@ -305,33 +221,24 @@ POINT_IN_TIME_COLUMNS: tuple[str, ...] = (
     *INSTITUTIONAL_COLUMNS.values(),
 )
 
-#: v1's staleness bound on a fundamentals snapshot
-#: (`crucible-research/scoring/factor_scoring.py::_MAX_FUNDAMENTAL_STALENESS_TD`).
+#: v1's staleness bound on a fundamentals snapshot.
 MAX_FUNDAMENTAL_STALENESS_SESSIONS = 10
-#: The constituents snapshot is written most sessions and at least weekly; the
-#: same bound, so a sector map two weeks old is an outage rather than a value.
+#: The constituents snapshot is written at least weekly, so two weeks old is an outage.
 MAX_SECTOR_STALENESS_SESSIONS = 10
 
 #: Form 13F is due 45 calendar days after the quarter ends (17 CFR 240.13f-1).
 THIRTEEN_F_FILING_LAG_DAYS = 45
 
-#: v1's cross-sectional distinct-count floor
-#: (`crucible-research/scoring/universe_board.py::_FUNDAMENTAL_DISTINCTNESS_FLOOR`).
+#: v1's cross-sectional distinct-count floor.
 FUNDAMENTAL_DISTINCTNESS_FLOOR = 100
 
-#: The share of requested symbols a group snapshot must cover before any of
-#: its values are used. The same 0.90 `crucible.data.daily.COVERAGE_FLOOR_RATIO`
-#: holds the price panel to, restated rather than imported because `daily`
-#: imports this module.
+#: The share of requested symbols a group snapshot must cover before any of its values are
+#: used. Equal to `crucible.data.daily.COVERAGE_FLOOR_RATIO`, restated because `daily` imports
+#: this module.
 GROUP_COVERAGE_FLOOR_RATIO = 0.90
 
-#: The `schema_version` every row of an EDGAR filing-date session must carry
-#: (`alpha-engine-config-I10733`). A row at any other version, or with the
-#: column absent, is a producer contract violation and stops the compile
-#: (`FilingDatePointInTimeSource._validate_fundamental_snapshot`) rather than
-#: being silently admitted — the same "refuse an outage, never guess" rule
-#: `SnapshotPointInTimeSource._require_listing` already keeps for an empty
-#: source.
+#: The `schema_version` every row of an EDGAR session must carry. Any other version, or none,
+#: stops the compile (`alpha-engine-config-I10733`).
 EDGAR_SESSION_SCHEMA_VERSION = 1
 
 _ISO = r"(\d{4}-\d{2}-\d{2})"
@@ -354,10 +261,8 @@ def quarter_knowledge_date(year: int, quarter: int) -> dt.date:
 def distinctness_floor(covered: int) -> int:
     """Distinct non-null values a field needs over ``covered`` names.
 
-    v1's 100, capped at half the covered cross-section so a small but real
-    universe is not declared degenerate by construction (v1 exempted any
-    universe under 200 names outright, which let a 25-name all-zero snapshot
-    through — the 2026-03-27 v1 snapshot is exactly that).
+    v1's 100, capped at half the cross-section so that a small but real universe is not
+    declared degenerate.
     """
     return max(2, min(FUNDAMENTAL_DISTINCTNESS_FLOOR, math.ceil(covered / 2)))
 
@@ -371,10 +276,9 @@ class SnapshotReader(Protocol):
 
 
 class MappingSnapshotReader:
-    """An in-memory :class:`SnapshotReader` over ``{key: bytes}``.
+    """An in-memory :class:`SnapshotReader` over ``{key: bytes}``, for fixtures.
 
-    The fixture backend. Not a mock: :class:`SnapshotPointInTimeSource` runs its
-    real resolution over it, so a test exercises the production rules.
+    :class:`SnapshotPointInTimeSource` runs its real resolution over it.
     """
 
     def __init__(self, objects: Mapping[str, bytes]) -> None:
@@ -404,10 +308,10 @@ class GroupReading:
     #: column -> reason, for fields unmeasured while the group itself measured.
     unmeasured_fields: dict[str, str] = field(default_factory=dict)
     #: How the value was resolved. Only the sector group can read anything but
-    #: :data:`POINT_IN_TIME_MODE` (`alpha-engine-config-I10733`, ruling (a)).
+    #: :data:`POINT_IN_TIME_MODE`.
     source_mode: SourceMode = POINT_IN_TIME_MODE
-    #: The public reclassifications the resolved map is known to get wrong on
-    #: this session. Empty for a point-in-time reading, by construction.
+    #: The public reclassifications the resolved map gets wrong on this session. Empty for a
+    #: point-in-time reading.
     known_look_ahead: tuple[GicsReclassification, ...] = ()
 
     @property
@@ -456,9 +360,8 @@ class PointInTimeInputs:
     def sector_source_mode(self) -> SourceMode | None:
         """The sector reading's mode, or None when sector measured nothing.
 
-        This is what `crucible.features.compute` stamps onto every feature row
-        as `sector_earliest_snapshot_backfill_raw`: a session whose sector is null has no
-        sector-derived value to qualify.
+        `crucible.features.compute` stamps it on every row as
+        `sector_earliest_snapshot_backfill_raw`.
         """
         sector = next(r for r in self.readings if r.group == "sector")
         return sector.source_mode if sector.state == "measured" else None
@@ -508,11 +411,8 @@ class PointInTimeSource(ABC):
 class UnavailablePointInTimeSource(PointInTimeSource):
     """A run that declares, by name and with a reason, that it has no such inputs.
 
-    Every group reads ``not_supplied`` and every point-in-time column is null,
-    so a pillar built on them is null and a ranker reading it refuses by name.
-    Production never constructs this (`crucible.track_a` builds
-    :class:`SnapshotPointInTimeSource`); it exists for a fixture market that has
-    no fundamentals, where an empty snapshot store would be read as an outage.
+    For a fixture market with no fundamentals, where an empty store would read as an outage.
+    Every group reads ``not_supplied``. Production never constructs it.
     """
 
     name = "unavailable"
@@ -556,14 +456,11 @@ def _sessions_between(start: dt.date, end: dt.date) -> int:
 
 
 class SnapshotPointInTimeSource(PointInTimeSource):
-    """The production source: v1's dated snapshots, read-only, in the data bucket.
+    """v1's dated snapshots, read-only, in the data bucket.
 
-    ``reader`` is any :class:`SnapshotReader` rooted at the data bucket — in
-    production a read-only `crucible.store.S3Store` built from
-    ``CRUCIBLE_ARCTIC_BUCKET`` (`crucible.track_a`), so no bucket name appears
-    in this package. Listings and parsed snapshots are cached per instance:
-    `data.heal` recompiles hundreds of sessions through one source, and
-    re-listing the prefix per session would be the whole cost of the heal.
+    ``reader`` is any :class:`SnapshotReader` rooted at that bucket. Listings and parsed
+    snapshots are cached per instance, because `data.heal` compiles hundreds of sessions
+    through one source.
     """
 
     name = "v1-snapshots"
@@ -644,14 +541,8 @@ class SnapshotPointInTimeSource(PointInTimeSource):
 
     # -- fundamental-group resolution parameters, overridable per source ----
     #
-    # `SnapshotPointInTimeSource` and `FilingDatePointInTimeSource` share ONE
-    # resolution path — listing prefix, key regex and key function are the
-    # only things that differ between v1's dated snapshots and the EDGAR
-    # filing-date tree, and the knowledge-time rule (`label < day`), the
-    # staleness bound, the coverage floor and the per-field distinctness
-    # floor are identical for both (`alpha-engine-config-I10733`). A
-    # subclass wanting a fourth source implements these four hooks rather
-    # than re-copying `_load_fundamentals`.
+    # v1's snapshots and the EDGAR tree differ only in prefix, key regex and key function; the
+    # knowledge rule and every floor are shared. A new source implements these hooks.
 
     def _fundamental_source_prefix(self) -> str:
         return "features/"
@@ -665,10 +556,8 @@ class SnapshotPointInTimeSource(PointInTimeSource):
     def _validate_fundamental_snapshot(
         self, key: str, label: dt.date, snapshot: pd.DataFrame
     ) -> None:
-        """A hook for a subclass to refuse a snapshot beyond the base shape
-        checks (`ticker` present) `_load_fundamentals` already makes. A no-op
-        for v1's dated snapshots, which carry no `schema_version` or
-        `knowledge_date` self-declaration to check.
+        """A hook for a subclass to refuse a snapshot beyond the base shape checks. A no-op here,
+        because v1's snapshots declare nothing about themselves.
         """
 
     def _load_fundamentals(
@@ -712,9 +601,8 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         snapshot = self._parquet(key)
         self._validate_fundamental_snapshot(key, label, snapshot)
         missing = [c for c in ("ticker", *FUNDAMENTAL_FIELD_COLUMNS) if c not in snapshot.columns]
-        # A snapshot written before a field existed (the growth and payout
-        # fields arrived 2026-05-21) does not carry it: that field is
-        # unmeasured on the session, by name, rather than the snapshot refused.
+        # A snapshot older than a field does not carry it: that field is unmeasured on the session,
+        # and the snapshot is still used.
         if "ticker" in missing:
             raise MissingSourceError(f"{key!r} carries no `ticker` column")
         block = snapshot.drop_duplicates("ticker", keep="last").set_index("ticker")
@@ -754,9 +642,8 @@ class SnapshotPointInTimeSource(PointInTimeSource):
             dt.date.fromisoformat(m.group(1))
             for m in self._require_listing("market_data/weekly/", _CONSTITUENTS_KEY_RE)
         )
-        # A document labelled D was fetched no earlier than the evening before
-        # D, so only labels up to a week past `day` can possibly be admissible;
-        # the knowledge date itself is read from each candidate document.
+        # A document labelled D is fetched no earlier than the evening before D, so only labels up
+        # to a week past `day` can be admissible.
         candidates = [label for label in labels if label <= day + dt.timedelta(days=7)]
         chosen: tuple[str, dt.date, dict[str, Any]] | None = None
         for label in reversed(candidates):
@@ -767,12 +654,8 @@ class SnapshotPointInTimeSource(PointInTimeSource):
                 break
         backfill = self._earliest_adequate_sector_snapshot(labels, wanted)
         if backfill is not None and backfill[1] >= day:
-            # Brian's ruling (a), `alpha-engine-config-I10733`: before the first
-            # snapshot that covers the universe became known, use that snapshot's
-            # map as a NAMED mode. `chosen` may exist here (an S&P-500-only map,
-            # which reads below_coverage) — it is superseded by the flagged
-            # backfill because the ruling covers every session before the first
-            # adequate map, not only sessions before any map at all.
+            # The flagged backfill (`alpha-engine-config-I10733`). It also replaces a `chosen` map
+            # that is not adequate, because it covers every session before the first adequate one.
             return self._backfilled_sector(day, wanted, frame, *backfill)
         if chosen is None:
             return GroupReading(
@@ -838,20 +721,16 @@ class SnapshotPointInTimeSource(PointInTimeSource):
     def _earliest_adequate_sector_snapshot(
         self, labels: list[dt.date], wanted: list[str]
     ) -> tuple[str, dt.date, dict[str, Any]] | None:
-        """The earliest-FETCHED constituents snapshot covering the coverage floor.
+        """The earliest-FETCHED constituents snapshot that covers
+        :data:`GROUP_COVERAGE_FLOOR_RATIO`.
 
-        "Adequate" is the same :data:`GROUP_COVERAGE_FLOOR_RATIO` a
-        point-in-time reading must meet: the earliest map in the store is an
-        S&P-500-only document that would rank half the universe within sector,
-        so it is not the map the ruling means. Ordered by knowledge date, not
-        folder label (the two disagree, see the module docstring).
+        Ordered by knowledge date, not folder label. The earliest map in the store covers only
+        the S&P 500, so it is not adequate.
         """
         wanted_set = frozenset(wanted)
         best: tuple[str, dt.date, dict[str, Any]] | None = None
         for label in labels:
-            # A document labelled L is fetched no earlier than the evening
-            # before L, so once labels pass the best knowledge date by a week
-            # no later label can be known earlier; stop reading.
+            # Once labels pass the best knowledge date by a week, no later one can be known earlier.
             if best is not None and label > best[1] + dt.timedelta(days=7):
                 break
             key = constituents_key(label)
@@ -938,8 +817,8 @@ class SnapshotPointInTimeSource(PointInTimeSource):
         year, quarter = admissible[-1]
         key = inst_ownership_key(year, quarter)
         known = quarter_knowledge_date(year, quarter)
-        # One missing quarter is tolerated (the SEC bulk data set for the latest
-        # quarter publishes weeks after its deadline); a second is an outage.
+        # One missing quarter is tolerated, because the SEC's bulk data appears weeks after its
+        # deadline; a second is an outage.
         skipped = _quarter_offset(year, quarter, 2)
         if quarter_knowledge_date(*skipped) < day:
             return GroupReading(
@@ -990,25 +869,16 @@ class SnapshotPointInTimeSource(PointInTimeSource):
 
 
 class FilingDatePointInTimeSource(SnapshotPointInTimeSource):
-    """The SOTA fundamentals source: SEC EDGAR XBRL `companyfacts`, keyed by
-    the filing date every fact carries (`alpha-engine-config-I10733`).
+    """SEC EDGAR XBRL `companyfacts`, keyed by the filing date every fact carries
+    (`alpha-engine-config-I10733`).
 
-    Sector and institutional (13F) are UNCHANGED from
-    :class:`SnapshotPointInTimeSource` — this class narrows only the
-    fundamental group's resolution to a different producer's key shape
-    (:func:`crucible.keys.edgar_fundamentals_session_key`), by way of the
-    four ``_fundamental_*`` hooks that method defines. The knowledge rule is
-    identical to v1's: the file labelled ``L`` uses only facts with EDGAR
-    ``filed`` <= ``L`` and ``L``'s own close, and it is admissible for
-    session ``S`` only when ``L < S``.
+    Only the fundamental group differs from :class:`SnapshotPointInTimeSource`, through the
+    ``_fundamental_*`` hooks.
 
-    A row that fails the producer's own declared contract stops the compile
-    rather than being read as if it were valid: a `schema_version` other
-    than :data:`EDGAR_SESSION_SCHEMA_VERSION`, a `knowledge_date` that does
-    not equal the file's own label, or a `latest_filed` that is null or
-    later than the label (a look-ahead) all raise :class:`MissingSourceError`
-    naming the key and the reason — never a `stale`/`below_coverage` reading,
-    which would let a corrupt producer write pass as an ordinary outage.
+    A row that breaks the producer's own contract raises :class:`MissingSourceError`: a wrong
+    `schema_version`, a `knowledge_date` that is not the file's label, or a `latest_filed` that
+    is null or later than the label, which is a look-ahead. It never reads as `stale`, which
+    would pass a corrupt write off as an outage.
     """
 
     name = "edgar-filing-date"
@@ -1065,31 +935,11 @@ class FilingDatePointInTimeSource(SnapshotPointInTimeSource):
             )
 
 
-#: The point-in-time source PRODUCTION compiles the feature layer from.
-#:
-#: Declared here, beside the implementations, so that "which source is the
-#: production one" is ONE fact in the tree rather than a string repeated at
-#: every reader. `crucible.features.depth.check_feature_layer_provenance`
-#: defaults to it, so a future switch of the production source moves this
-#: line and the detector follows -- it is not a source NAME literal sitting
-#: in a detector, which is the shape that cannot be changed safely.
-#:
-#: Why it exists (`alpha-engine-config-I10733`, measured 2026-09-17): the
-#: live layer `features/v553618c991dd` holds 1,180 sessions, and 92 of them
-#: (2025-07-09..2025-11-14) were compiled by `v1-snapshots` while every
-#: neighbouring session was compiled by `edgar-filing-date`. Each of those 92
-#: sessions carries 11 unmeasured columns and all four attractiveness pillars
-#: null. The per-session `coverage.json` recorded the source correctly the
-#: whole time -- nothing READ it, so a heal chunk that booted a release
-#: predating the EDGAR switch wrote a shallow-source band into an
-#: EDGAR-source layer and no reading went red.
-#:
-#: The CLASS is the unit (`alpha-engine-config-I10978`): the production
-#: constructor (`crucible.track_a._point_in_time_source`) builds
-#: :data:`PRODUCTION_FUNDAMENTALS_SOURCE_CLASS`, and the name the detector
-#: grades against is read off that same class. Before, the constructor named
-#: `FilingDatePointInTimeSource` itself and the two agreed by coincidence, so a
-#: switch that moved one would have left the detector grading the old source.
+#: The source PRODUCTION compiles the feature layer from: ONE fact, read by the constructor
+#: (`crucible.track_a._point_in_time_source`) and by the detector
+#: (`crucible.features.depth.check_feature_layer_provenance`). A heal that ran an older
+#: release once wrote 92 sessions from the other source into this layer, and no reading went
+#: red (`alpha-engine-config-I10733`, `alpha-engine-config-I10978`).
 PRODUCTION_FUNDAMENTALS_SOURCE_CLASS: type[SnapshotPointInTimeSource] = FilingDatePointInTimeSource
 PRODUCTION_FUNDAMENTALS_SOURCE = PRODUCTION_FUNDAMENTALS_SOURCE_CLASS.name
 

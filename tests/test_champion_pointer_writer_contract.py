@@ -1,29 +1,7 @@
-"""Every writer of `champion_key(slot)` writes a document
-`ChampionPointer.from_dict` accepts.
+"""Every writer of `champion_key(slot)` writes a document `ChampionPointer.from_dict` accepts.
 
-`alpha-engine-config-I10691`: `crucible.migrate.run_migrate_history` hand-
-rolled `{"schema_version": "champion.v1", "champion": ...}` at
-`champions/{slot}/current.json` — a shape `ChampionPointer.from_dict`
-refuses outright (wrong `schema_version`; the serving-arm field is `arm_id`,
-not `champion`). `crucible.champion.write_champion` was always safe by
-construction: it takes a `ChampionPointer` and validates `to_dict()` against
-the same `ChampionPointerDocument` `from_dict` validates against, so a
-caller cannot go through it and produce a bad shape.
-
-This module pins two things:
-
-1. **The inventory is exhaustive.** A grep/AST scan of every `crucible/*.py`
-   module for a function that both derives a key from `champion_key(...)`
-   and hands that key to a raw store-write primitive
-   (`put_bytes`/`compare_and_swap`/`record_output_cas`/`record_output`).
-   `crucible/champion.py` (the sanctioned `write_champion` path) and
-   `crucible/migrate.py` (this issue's writer) are the only two today. A
-   THIRD writer appearing anywhere else and bypassing `write_champion` fails
-   this test rather than being discovered by the trader.
-2. **Each known writer's REAL output round-trips.** `run_migrate_history`
-   run end to end through `crucible.runner.run_job`, and `write_champion`
-   called directly, both produce bytes that
-   `ChampionPointer.from_dict(json.loads(...))` accepts without raising.
+A scan of the package fails on any writer outside the known two, and each known writer's real
+output is read back.
 """
 
 from __future__ import annotations
@@ -43,28 +21,19 @@ from crucible.store import LocalStore
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRUCIBLE_SRC = REPO_ROOT / "crucible"
 
-#: `champion.py` is the sanctioned writer (`write_champion`, validated on the
-#: way out); `migrate.py` is this issue's writer, dynamically exercised
-#: below. A file the scan finds that is not in this set is an undocumented
-#: writer of `champions/{slot}/current.json`.
+#: `champion.py` holds `write_champion`; `migrate.py` imports v1 pointers. Any other file the scan
+#: finds is an unreviewed writer of `champions/{slot}/current.json`.
 KNOWN_WRITER_MODULES = frozenset({"champion.py", "migrate.py"})
 
 _WRITE_ATTRS = ("put_bytes", "compare_and_swap", "record_output_cas", "record_output")
 
 
 def _champion_key_writers(source: str) -> set[str]:
-    """Attribute names of raw-write calls, in any function of ``source``,
-    whose first argument is either `champion_key(...)` directly or a local
-    name that function assigned from `champion_key(...)` earlier in the same
-    function body.
+    """Raw-write calls in ``source`` whose first argument is `champion_key(...)`, directly or
+    through a local name in the same function.
 
-    Deliberately per-function and value-traced rather than "the file
-    contains both substrings somewhere" — several read-only modules
-    (`crucible/slots/cycle.py`, `crucible/slots/model.py`, `crucible/cli.py`,
-    `crucible/console/*.py`, `crucible/gate.py`) call `champion_key(...)` to
-    *read* a pointer in one function and call an unrelated write primitive
-    for a different key in another; a same-file substring scan would flag
-    all of them as writers.
+    Traced per function, because several modules read a pointer in one function and write an
+    unrelated key in another.
     """
     tree = ast.parse(source)
     hits: set[str] = set()
@@ -136,13 +105,8 @@ def _from_dict_accepts(store: LocalStore, slot: str) -> ChampionPointer:
 
 
 def _seed_admissible(store: LocalStore, recipe: Any, *, slot: str = "r") -> None:
-    """Make ``recipe`` a slot the migration will ADMIT.
-
-    `crucible.migrate.admission_refusal` seats a slot only once its arms have
-    arrived and the arm the v1 champion resolves to has PRODUCED
-    (`alpha-engine-config-I10961`/`-I10964`): a pointer seated on an arm that
-    emits nothing points the trader's contract at silence. Both conditions are
-    seeded here rather than waived, because both are what production has.
+    """Make ``recipe`` a slot the migration will admit: its arms have arrived and the v1 champion's
+    arm has produced.
     """
     from crucible.keys import shadow_key
     from crucible.slots.arms import read_register, register_arms, write_register
@@ -188,16 +152,10 @@ class TestKnownWritersRoundTrip:
             ).encode(),
         )
         store = LocalStore(tmp_path / "store")
-        # The fixture tree holds U recipes and the v1 source here is R's pointer;
-        # a recipe for another slot is refused, so the same recipe is declared R.
+        # The fixture recipes are for U and the v1 pointer is R's, so declare them R.
         recipes = {
             s.name: replace(s, slot="r") for s in load_arm_specs("u", strategy_dir=strategy_dir)
         }
-        # The migration ADMITS a slot only once its arms have arrived and the
-        # arm the v1 champion resolves to has produced (`admission_refusal`,
-        # `alpha-engine-config-I10961`/`-I10964`): a pointer seated on an arm
-        # that emits nothing points the trader's contract at silence. Both are
-        # seeded here rather than waived, because both are what production has.
         _seed_admissible(store, recipes["momentum_sleeve"])
 
         def job(ctx: Any) -> None:
@@ -220,10 +178,9 @@ class TestKnownWritersRoundTrip:
     def test_migrate_history_maps_an_unrecognized_v1_promotion_source(
         self, tmp_path, strategy_dir, cycle_date
     ) -> None:
-        """A v1 value outside the closed set (`gate_engine`, seen in
-        production) must not reach `ChampionPointer.__post_init__` unmapped —
-        that would raise `ValueError` and fail the whole migration run rather
-        than importing the pointer as an operator-placed decision."""
+        """A v1 value outside the closed set, such as `gate_engine`, is mapped to an operator
+        decision; left unmapped, it would fail the whole migration.
+        """
         from crucible.slots.arms import load_arm_specs
 
         v1 = LocalStore(tmp_path / "v1")
@@ -238,8 +195,7 @@ class TestKnownWritersRoundTrip:
             ).encode(),
         )
         store = LocalStore(tmp_path / "store")
-        # The fixture tree holds U recipes and the v1 source here is R's pointer;
-        # a recipe for another slot is refused, so the same recipe is declared R.
+        # The fixture recipes are for U and the v1 pointer is R's, so declare them R.
         recipes = {
             s.name: replace(s, slot="r") for s in load_arm_specs("u", strategy_dir=strategy_dir)
         }

@@ -1,18 +1,8 @@
-"""`arc_runs_ok`/`replays_ok` require of a day only the stages that day's own
-release carried (`alpha-engine-config-I10478`).
+"""`arc_runs_ok` and `replays_ok` require of a day only the stages that day's release carried.
 
-The defect, restated from the issue: the clause graded PAST days against the
-registry in the grader's own process, so merging one new `dispatch: arc` row
-turned four Saturdays that had closed before the row existed retroactively
-red — no artifact having changed, attributed to days nobody touched, by a
-commit that named neither. `replays_ok` went from MET to NOT MET on a merge.
-
-Both directions are asserted here, plus the two refusals that keep the
-narrowing from becoming an excuse-collection: a day with NO arc at all is
-excused from nothing, and a release that cannot be READ excuses nothing
-either. Seeded by hand in the style of `tests/test_gate_fault_exclusion.py`
-— a two-component synthetic registry, one row standing for the stage that
-existed all along and one for the stage a later release introduced.
+Otherwise merging a new arc stage turns past days red. A day with no arc at all, or whose release
+cannot be read, is excused from nothing. The registry here has two rows: one stage that always
+existed and one that a later release introduced.
 """
 
 from __future__ import annotations
@@ -75,8 +65,9 @@ def _component(name: str, at: str) -> Component:
 
 
 def _registry() -> dict[str, Component]:
-    """TODAY's registry — both stages. This is the tree the grader runs in,
-    and the whole point is that it is not what a past day is graded against."""
+    """Today's registry, with both stages: what the grader runs, not what a past day is graded
+    on.
+    """
     return {
         OLD_STAGE: _component(OLD_STAGE, "09:00"),
         NEW_STAGE: _component(NEW_STAGE, "17:15"),
@@ -92,17 +83,11 @@ def _components_yaml(*names: str) -> bytes:
 
 
 def _publish_release(store: LocalStore, sha: str, *names: str, slots: tuple[str, ...] = ()) -> None:
-    """A release whose published wheel declares ``names`` as its arc and
-    ``slots`` as the slots it could dispatch.
+    """A release whose wheel declares ``names`` as its arc and ``slots`` as its dispatchable slots.
 
-    Built through `ReleaseRecord` and `wheel_key_for`, not by hand: the
-    grader resolves the wheel through `crucible.release`'s own resolver, so
-    a fixture that invented the key shape would stop testing the resolution.
-
-    A slot is shipped as its real module path carrying both entry points —
-    the same artifact `crucible.slots.dispatchable_slots` would import, which
-    is what makes the release-derived reading a reading of that release
-    rather than of the tree the test happens to run in.
+    Built with `ReleaseRecord` and `wheel_key_for` so the real resolver finds it. Each slot ships
+    as its real module path with both entry points, so the reading is of the release, not this
+    tree.
     """
     wheel_filename = f"crucible-0.1.0+g{sha[:12]}-py3-none-any.whl"
     buffer = io.BytesIO()
@@ -162,9 +147,7 @@ class TestAStagePredatingItsReleaseIsNotRequired:
     def test_the_narrowing_is_stated_in_the_detail_rather_than_silent(
         self, tmp_path: object
     ) -> None:
-        """A requirement the grader narrowed is a fact about the reading. A
-        clause that quietly asked for fewer stages reads identically to one
-        that graded them and found them present."""
+        """Otherwise asking for fewer stages reads the same as finding all of them."""
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         _publish_release(store, OLD_RELEASE, OLD_STAGE)
         _seed_arc(store, FRIDAY, OLD_RELEASE, OLD_STAGE)
@@ -173,10 +156,7 @@ class TestAStagePredatingItsReleaseIsNotRequired:
         assert f"{NEW_STAGE}@{FRIDAY.isoformat()}" in clause.detail
 
     def test_replays_ok_inherits_it(self, tmp_path: object) -> None:
-        """`_clause_replays_ok` re-reads this predicate verbatim — the clause
-        the regression was actually reported on. Its window is the five
-        replay Saturdays anchored on the render day, so all five are seeded
-        on the release that predates the new stage."""
+        """`replays_ok` reads five Saturdays, so all five are seeded on the older release."""
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         _publish_release(store, OLD_RELEASE, OLD_STAGE)
         for day in weekly_window(FRIDAY, PHASE2_REPLAY_SATURDAYS):
@@ -204,8 +184,9 @@ class TestTheNarrowingRefusesInEveryOtherDirection:
     def test_a_day_whose_arc_never_ran_at_all_is_excused_from_nothing(
         self, tmp_path: object
     ) -> None:
-        """No arc manifest means no release to consult — and "no arc ran" is
-        the finding, not a reason to ask for fewer stages."""
+        """With no arc manifest there is no release to consult; "no arc ran" is itself the
+        finding.
+        """
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         _publish_release(store, OLD_RELEASE, OLD_STAGE)
         clause = _clause_arc_runs_ok(store, [FRIDAY], _registry())
@@ -284,9 +265,7 @@ class TestTheNarrowingRefusesInEveryOtherDirection:
 
 
 class TestWhatAReleaseDeclaresIsReadNarrowly:
-    """The registry a release shipped is read for two fields only — a gate
-    clause defeated by a since-required field could not consult the history
-    it exists for."""
+    """Only two registry fields are read, so an old release missing a newer field stays readable."""
 
     def test_only_active_arc_rows_count(self) -> None:
         raw = (
@@ -298,8 +277,9 @@ class TestWhatAReleaseDeclaresIsReadNarrowly:
         assert _arc_jobs_declared_by(raw) == frozenset({"a"})
 
     def test_a_row_carrying_a_field_todays_loader_requires_still_reads(self) -> None:
-        """`crucible.components.load_registry` would raise on this row — it
-        declares a deadline with no `cadence`. The history reader must not."""
+        """`load_registry` would raise on this deadline with no `cadence`; the history reader must
+        not.
+        """
         raw = (
             b"version: 1\ncomponents:\n"
             b"  a:\n    lifecycle: ACTIVE\n    dispatch: arc\n"
@@ -322,9 +302,7 @@ class TestWhatAReleaseDeclaresIsReadNarrowly:
 
 class TestTheHistoryIsNotConsultedWhenNothingIsMissing:
     def test_a_complete_arc_reads_no_release_at_all(self, tmp_path: object) -> None:
-        """Lazy by construction: the live arcs are complete, so the structural
-        fix costs them nothing. Asserted by giving the store no release to
-        read — an eager lookup would report it unreadable."""
+        """The store holds no release, so an eager lookup would report it unreadable."""
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         _seed_arc(store, FRIDAY, OLD_RELEASE, OLD_STAGE, NEW_STAGE)
         clause = _clause_arc_runs_ok(store, [FRIDAY], _registry())
@@ -336,9 +314,7 @@ class TestTheHistoryIsNotConsultedWhenNothingIsMissing:
 def test_the_arc_manifests_own_status_does_not_gate_the_lookup(
     tmp_path: object, status: str
 ) -> None:
-    """A failed arc still names the release that ran it, and that is the
-    question being asked — an arc that failed at stage one still could not
-    have run a stage its release did not carry."""
+    """A failed arc still names its release, which could not have run a stage it did not carry."""
     store = LocalStore(tmp_path)  # type: ignore[arg-type]
     _publish_release(store, OLD_RELEASE, OLD_STAGE)
     store.put_bytes(
@@ -353,26 +329,18 @@ def test_the_arc_manifests_own_status_does_not_gate_the_lookup(
 
 
 # ---------------------------------------------------------------------------
-# The SLOT axis — `alpha-engine-config-I10628`, the other half of `-I10478`.
-#
-# `crucible.weekly.arc_stages` expands a slot-scoped job into one stage per
-# DISPATCHABLE slot, and `dispatchable_slots()` is read from the grader's own
-# process. So promoting the M slot at phase 3 would retroactively add
-# `experiment.run[m]@<every past day>` to the requirement set of days whose
-# release could not have dispatched it — the same class, a second axis, and no
-# live instance yet only because `dispatchable_slots()` has not moved since the
-# replay Saturdays ran.
-#
-# The fixture inverts the live situation deliberately: the grading process
-# dispatches two slots, and the release under test shipped one.
+# The slot axis: a slot-scoped job expands to one stage per dispatchable slot, so a newly
+# dispatchable slot must not be required of past days. Here the grading process dispatches two
+# slots and the release under test shipped one.
 # ---------------------------------------------------------------------------
 
 SLOT_JOB = "experiment.run"
 
 
 def _slot_registry() -> dict[str, Component]:
-    """TODAY's registry, with a SLOT-SCOPED arc row. `experiment.run` is in
-    `crucible.weekly.ARC_SLOT_JOBS`, so `arc_stages` expands it per slot."""
+    """Today's registry with `experiment.run`, which `arc_stages` expands into one stage per
+    slot.
+    """
     return {SLOT_JOB: _component(SLOT_JOB, "12:00")}
 
 
@@ -387,15 +355,7 @@ def _seed_slot_arc(store: LocalStore, day: dt.date, sha: str, *slots: str) -> No
 
 @pytest.fixture
 def two_live_slots() -> tuple[str, str]:
-    """Two slots this process can dispatch, so the test asks a question about
-    the grading tree it is actually running in rather than a hypothetical one.
-
-    Read live, never listed: the dispatchable set GROWS (m at phase 3, s after
-    it) and these assertions must not need editing when it does. It never
-    shrinks below two — `dispatchable_slots` itself raises on an empty set, and
-    u and r have both been dispatchable since phase 1 — so a tree with fewer is
-    a broken tree and is asserted rather than stepped around.
-    """
+    """Two slots this process can dispatch, read live so the tests survive the set growing."""
     live = list(dispatchable_slots())
     assert len(live) >= 2, (
         f"fewer than two dispatchable slots in this tree: {live}. The slot axis cannot "
@@ -461,7 +421,7 @@ class TestTheSlotNarrowingRefusesInEveryOtherDirection:
     def test_a_slot_stage_that_FAILED_is_never_narrowed_away(
         self, tmp_path: object, two_live_slots: tuple[str, str]
     ) -> None:
-        """The narrowing touches an ABSENT manifest only — on this axis too."""
+        """Only an absent manifest can be excused."""
         shipped, promoted = two_live_slots
         store = LocalStore(tmp_path)  # type: ignore[arg-type]
         _publish_release(store, OLD_RELEASE, SLOT_JOB, slots=(shipped,))
@@ -505,9 +465,7 @@ class TestWhatAReleaseDeclaresAboutSlotsIsReadFromItsSource:
             assert _slots_declared_by(archive) == frozenset()
 
     def test_a_slot_module_that_will_not_parse_raises_rather_than_narrowing(self) -> None:
-        """A member that is THERE and unreadable is a fact about our reading,
-        and `_ArcRegistryHistory` reports it as unmeasurable. Silently reading
-        it as "not dispatchable" would let a corrupt wheel clear a phase."""
+        """Reading it as "not dispatchable" would let a corrupt wheel clear a phase."""
         slot = next(iter(SLOTS))
         module = SLOTS[slot].module
         with self._wheel(**{f"crucible/slots/{module}.py": "def produce(:\n"}) as archive:
@@ -516,9 +474,7 @@ class TestWhatAReleaseDeclaresAboutSlotsIsReadFromItsSource:
 
 
 def test_one_wheel_read_answers_both_axes(tmp_path: object) -> None:
-    """Both axes come out of the same immutable artifact, so they are cached
-    together — reading the wheel twice would double the S3 round trips for one
-    question about one release."""
+    """Stages and slots come from one artifact; reading it twice would double the S3 round trips."""
     store = LocalStore(tmp_path)  # type: ignore[arg-type]
     _publish_release(store, OLD_RELEASE, OLD_STAGE, slots=(next(iter(SLOTS)),))
     _seed_arc(store, FRIDAY, OLD_RELEASE, OLD_STAGE)

@@ -1,18 +1,7 @@
-"""A deadline says WHEN a manifest is due; the cadence says WHICH DAYS it is
-due on. Before the cadence existed, only the first question had an answer.
+"""A deadline says when a manifest is due; the cadence says on which days.
 
-**The measured defect (2026-09-08).** `crucible.alerts.evaluate_absence`
-graded every scheduled registry row against every trading day in its
-catch-up window. Eight rows declare `schedule: weekly, Saturday` — prose,
-read by nothing — so on each of the four weekdays a weekly job was never
-going to run, each of them was reported absent. The ABSENCE page for trading
-day 2026-09-08 named twenty-two members; seven of them (`console`, `drift`,
-`experiment.grade`, `experiment.run`, `report`, `weekly`, `data.weekly`)
-were that, and would have recurred every week for as long as the system ran.
-
-A page that is mostly noise on most days is how the one true page stops
-being read, which is exactly what §4.6's two-conditions design exists to
-prevent — so this is a defect in the alerter, never a case for a mute.
+Without the cadence, every weekly job is reported absent on the other weekdays, and the noise
+hides the real page.
 """
 
 from __future__ import annotations
@@ -44,16 +33,14 @@ class TestTheWeekFinalSessionIsReadFromTheCalendar:
         assert not is_week_final_trading_day(MIDWEEK)
 
     def test_a_short_holiday_week_moves_the_final_session_off_friday(self) -> None:
-        """2026-07-03 is the observed Independence Day holiday, so that week's
-        last session is Thursday the 2nd. A `weekday() == 4` predicate would
-        skip the week entirely — which is the whole reason this is asked of
-        the NYSE calendar rather than of the date."""
+        """2026-07-03 is a holiday, so that week ends on Thursday. A `weekday() == 4` check would
+        skip the week.
+        """
         assert is_week_final_trading_day(dt.date(2026, 7, 2))
         assert not is_week_final_trading_day(dt.date(2026, 7, 1))
 
     def test_a_non_session_is_a_raise_not_a_false(self) -> None:
-        """A cadence question about a day the market never opened is a caller
-        bug. Answering `False` would let it pass as 'not due today'."""
+        """`False` would read as "not due today", hiding the caller's bug."""
         with pytest.raises(NonTradingDayKeyError):
             is_week_final_trading_day(dt.date(2026, 9, 12))  # a Saturday
 
@@ -66,10 +53,7 @@ class TestEveryDeadlineDeclaresItsCadence:
             assert component.deadline.cadence in CADENCES, name
 
     def test_the_prose_schedule_and_the_machine_cadence_agree(self) -> None:
-        """`schedule` is prose and `cadence` is wiring — the same split
-        `schedule` and `dispatch` already carry. They may not disagree: a row
-        reading 'weekly, Saturday' while graded daily is precisely the state
-        that produced the 2026-09-08 page."""
+        """A row whose `schedule` text says weekly must not be graded daily."""
         for name, component in load_registry().items():
             if component.deadline is None:
                 continue
@@ -82,8 +66,7 @@ class TestEveryDeadlineDeclaresItsCadence:
             )
 
     def test_a_deadline_row_without_a_cadence_is_refused(self) -> None:
-        """Not defaulted. A default would let an omission read as a
-        declaration, which is the same rule every signal class follows."""
+        """A default would let an omission read as a declaration."""
         with pytest.raises(ValueError, match="declares no `cadence`"):
             Deadline.from_yaml({"anchor": "close_plus", "offset_hours": 3})
 
@@ -94,28 +77,20 @@ class TestEveryDeadlineDeclaresItsCadence:
 
 class TestAWeeklyRowIsNotPagedMidWeek:
     def _absent_jobs(self, tmp_path, trading_day: dt.date) -> set[str]:
-        """Every job the absence condition names for ``trading_day``, against
-        an EMPTY store — so nothing is present and the only thing deciding
-        which rows appear is whether they were due at all."""
+        """Every job reported absent for ``trading_day`` against an empty store, so only what was
+        due decides.
+        """
         store = LocalStore(tmp_path)
-        # `days_to_evaluate` reads the sweep's own manifests to bound the
-        # window; with none, it evaluates exactly today's trading day, which
-        # is what this test wants to pin.
+        # With no sweep manifests, `days_to_evaluate` grades only today's trading day.
         pages = evaluate_absence(store, now=self._close_of(trading_day))
         return {page.job for page in pages}
 
     @staticmethod
     def _close_of(trading_day: dt.date) -> dt.datetime:
-        """One minute before the NEXT session's close: late enough that every
-        deadline in the registry for ``trading_day`` has passed, while still
-        resolving to ``trading_day`` as the current session.
+        """One minute before the next session's close.
 
-        Was 23:30Z on the calendar day after, which for a midweek day is
-        19:30 ET on the next SESSION, after its close - so it resolved to the
-        next day and only passed because that day's `data.daily` deadline
-        (then 19:00 ET) had also gone by. Once that deadline moved to 22:00 ET
-        (alpha-engine-config-I11581) the moment it named was no longer "late
-        enough", which is what it had claimed to be all along.
+        Every deadline for ``trading_day`` has passed by then, and it is still the current
+        session.
         """
         following = trading_day + dt.timedelta(days=1)
         while not is_trading_day(following):
@@ -126,13 +101,10 @@ class TestAWeeklyRowIsNotPagedMidWeek:
         assert not (self._absent_jobs(tmp_path, MIDWEEK) & WEEKLY_ROWS)
 
     def test_every_weekly_row_appears_on_the_week_final_session(self, tmp_path) -> None:
-        """The other half of the same assertion. A cadence that only ever
-        suppressed would be a suppression collection (§11.1) wearing a field
-        name; this is what makes it a schedule."""
+        """A cadence that only ever suppressed would be a mute, not a schedule."""
         assert WEEKLY_ROWS <= self._absent_jobs(tmp_path, WEEK_FINAL)
 
     def test_the_daily_rows_are_paged_on_both(self, tmp_path) -> None:
-        """`data.daily` is due every trading day and the cadence must not
-        have quietly narrowed anything else."""
+        """The cadence must not suppress `data.daily`, which is due every trading day."""
         assert "data.daily" in self._absent_jobs(tmp_path, MIDWEEK)
         assert "data.daily" in self._absent_jobs(tmp_path, WEEK_FINAL)

@@ -1,18 +1,9 @@
-"""Track-A CLI handlers: the data, feature, U/R, ledger and explain jobs.
+"""Track-A CLI handlers: the data, feature, U/R, ledger and explain jobs (plan §4.1).
 
-Normative source: plan §4.1. `crucible/cli.py` owns the argument surface and
-the dispatch table; the handler bodies live here so three tracks can land
-job implementations without three sets of edits to one file.
-
-**Every handler goes through `crucible.runner.run_job`.** That is not style:
-`run_job` is where the manifest guarantee lives, and a job invoked around it
-produces no telemetry on precisely the path where telemetry matters — the
-one where it failed.
-
-**A handler resolves configuration and then does nothing clever.** The store
-URI, the strategy tree and the ArcticDB bucket come from
-`crucible.config.settings`, which records where each value came from, so
-`explain` can report why a run read what it read.
+`crucible/cli.py` owns the arguments and the dispatch table. Every handler here goes
+through `crucible.runner.run_job`, which is what guarantees a manifest when a job fails.
+Configuration comes from `crucible.config.settings`, which records where each value came
+from so that `explain` can report it.
 """
 
 from __future__ import annotations
@@ -62,15 +53,12 @@ from crucible.store import Store
 
 __all__ = ["HANDLERS", "add_track_a_arguments"]
 
-#: Derived from the slot modules themselves (`crucible.slots.dispatchable_slots`),
-#: so the arc, the phase-1 gate and this dispatch table cannot disagree about
-#: which slots the CLI can run. Today that resolves to `universe` and
-#: `research`; `tests/test_weekly.py` pins it.
+#: Derived from the slot modules, so the arc, the phase-1 gate and this table cannot disagree
+#: about which slots the CLI can run. `tests/test_weekly.py` pins it.
 _SLOT_MODULES = dispatchable_slots()
 
-#: "M and S arrive with track B" names phase 3 ("All three slots" — plan
-#: §6). Derived rather than hardcoded so a phase renumbering cannot leave
-#: `_slot_module`'s message stale (alpha-engine-config-I9839).
+#: The phase in which M and S arrive, derived so that `_slot_module`'s message cannot go
+#: stale (`alpha-engine-config-I9839`).
 _ALL_SLOTS_PHASE = next(p for p in PHASES if p.id == "phase3")
 
 
@@ -81,36 +69,22 @@ def _now() -> dt.datetime:
 
 
 def _today() -> dt.date:
-    """The NYSE calendar date at this instant — never the box's local date.
+    """The NYSE calendar date at this instant, never the box's local date.
 
-    Used only by the `data.daily` holiday guard below (alpha-engine-config-I9781).
-
-    Was `dt.date.today()`, the box's LOCAL date, and the dispatcher's boxes run
-    on UTC. That was harmless while `data-daily` fired at 18:30 America/New_York
-    (22:30Z / 23:30Z, the same calendar date). It stopped being harmless when
-    the decoupled data cutover (nousergon-data#1930) moved the EOD collection
-    to 18:15-20:55 ET and `data-daily` to 21:15 ET — 01:15Z or 02:15Z on the
-    NEXT UTC date (alpha-engine-config-I11581). Read as a UTC date, every
-    Friday firing sees a Saturday and every weekday-holiday eve sees the
-    holiday, and the guard files a holiday no-op with a real `ok` manifest in
-    place of that session's compile — so the absence watcher sees a manifest
-    and nothing pages. The exchange's own date is the only one this guard's
-    question ("is today a session?") can be asked of.
+    The boxes run on UTC and `data.daily` fires at 21:15 ET, which is already the next day in
+    UTC. By that date every Friday firing would look like a holiday, and the guard below would
+    file an `ok` no-op in place of the session's compile (`alpha-engine-config-I11581`).
     """
     now = _now()
     if now.tzinfo is None:
-        # A naive instant has no date on the exchange's calendar; guessing a
-        # zone for it is the defect this function exists to remove.
+        # A naive instant has no date on the exchange's calendar.
         raise ValueError("_today needs a timezone-aware instant; got a naive datetime")
     return now.astimezone(NYSE_TZ).date()
 
 
 def _settings(args: argparse.Namespace) -> Any:
-    # `dry_run` threaded here, once, rather than at each of this module's
-    # eight `config.store()` call sites (alpha-engine-config-I9922 N1): every
-    # track-A handler that reaches `config.store()` gets a read-only store
-    # under `--dry-run` regardless of whether that handler's own body checks
-    # the flag.
+    # Threaded here once, so every handler gets a store that writes nothing under `--dry-run`
+    # (`alpha-engine-config-I9922`).
     return resolve_settings(
         store_uri=getattr(args, "store", None),
         strategy_dir=getattr(args, "strategy_dir", None),
@@ -121,17 +95,11 @@ def _settings(args: argparse.Namespace) -> Any:
 def _source(args: argparse.Namespace, config: Any) -> PriceSource:
     """The price source named on the command line.
 
-    `arctic` is the only production source. A source that is unavailable
-    raises by name from inside `load_panel`; it never falls back, because a
-    substituted source measures something other than what the run reports.
+    `arctic` is the only production source. An unavailable source raises and never falls back,
+    because the run would then report something other than what it measured.
 
-    `--arctic-library` (`alpha-engine-config-I10457`) is additive and
-    production-inert: production never passes it, so `library` resolves to
-    `None` and `ArcticPriceSource` reads the production `universe` library
-    exactly as before this flag existed. The integration tier is the only
-    caller (`tests/integration/test_cli_jobs.py`), and the value it passes is
-    resolved through `crucible.required.require_env` in its own conftest —
-    RAISE-on-absent already lives there, not here.
+    `--arctic-library` is for the integration tier only. Without it the production `universe`
+    library is read (`alpha-engine-config-I10457`).
     """
     name = getattr(args, "source", None) or "arctic"
     if name == "arctic":
@@ -148,11 +116,8 @@ def _source(args: argparse.Namespace, config: Any) -> PriceSource:
 def _point_in_time_source(config: Any) -> PointInTimeSource:
     """The fundamentals / sector / 13F source every feature compile reads.
 
-    Rooted at the same data bucket the price source reads
-    (`CRUCIBLE_ARCTIC_BUCKET`), opened READ-ONLY: this job never writes the
-    bucket it reads inputs from. No bucket name lives in this package, and an
-    unset setting refuses by name rather than reading from nowhere
-    (`alpha-engine-config-I10721`).
+    It reads the same data bucket as the price source, READ-ONLY. An unset bucket refuses by
+    name (`alpha-engine-config-I10721`).
     """
     from crucible.config import store_from_uri  # noqa: PLC0415 - one call site
     from crucible.store import read_only  # noqa: PLC0415 - one call site
@@ -167,9 +132,8 @@ def _point_in_time_source(config: Any) -> PointInTimeSource:
         store_from_uri(f"s3://{config.arctic_bucket}"),
         reason="point-in-time inputs are read from the data bucket, never written",
     )
-    # The declared production class, read at call time and never a class named
-    # here: `crucible.features.depth.check_feature_layer_provenance` grades
-    # against the same declaration (`alpha-engine-config-I10978`).
+    # The declared production class, which `check_feature_layer_provenance` also grades against
+    # (`alpha-engine-config-I10978`).
     source_class = point_in_time.PRODUCTION_FUNDAMENTALS_SOURCE_CLASS
     return source_class(reader, label=config.arctic_bucket)
 
@@ -179,18 +143,13 @@ def _declared_universe(
 ) -> DeclaredUniverse | None:
     """The denominator of the coverage ratio, with its provenance.
 
-    Resolution order is the one every other setting uses: the explicit
-    argument (`--symbols`), then the environment (`CRUCIBLE_UNIVERSE_URI`,
-    via `config.universe_uri`), then nothing — and nothing is returned as
-    `None` so `run_daily`/`run_weekly` raise their own
-    `UndeclaredUniverseError`, which names the fix. A document that exists
-    and is malformed raises here, before the source is touched, and never
-    degrades to "whatever the source has" (`crucible.data.universe`).
+    `--symbols`, then `CRUCIBLE_UNIVERSE_URI`, then `None`, on which `run_daily`/`run_weekly`
+    raise `UndeclaredUniverseError`. A malformed document raises here and never degrades to
+    "whatever the source has".
 
-    ``expected_date`` is passed only by `data.weekly`: a pointer from the
-    environment must then be dated the week being graded, or the run refuses
-    (`StaleUniversePointerError`, nous-ergon-ops-I2018). An explicit
-    `--symbols` is the operator's own declaration and carries no week.
+    `data.weekly` passes ``expected_date``: a pointer from the environment must then be dated
+    the week being graded (`StaleUniversePointerError`, `nous-ergon-ops-I2018`). An explicit
+    `--symbols` carries no week.
     """
     raw = getattr(args, "symbols", None)
     if raw:
@@ -207,9 +166,7 @@ def _declared_universe(
 def _expected_symbols(declared: DeclaredUniverse | None, ctx: Any) -> list[str] | None:
     """Record the universe beside the run, then hand its symbols to the job.
 
-    Called from inside the job body so the store copy lands under the run's
-    own lineage (`outputs[]`); a copy written before `run_job` would belong
-    to no manifest.
+    Called inside the job body so that the store copy belongs to the run's `outputs[]`.
     """
     if declared is None:
         return None
@@ -223,13 +180,12 @@ def _expected_symbols(declared: DeclaredUniverse | None, ctx: Any) -> list[str] 
 def handle_data_daily(args: argparse.Namespace) -> int:
     """`data.daily`, under the daily-chain lease, then optionally the serve chain.
 
-    alpha-engine-config-I12020: the compile decides and writes while holding
-    :func:`crucible.daily_chain.daily_chain_lock`, so two starters of the same
-    session (the collection's completion event and the 21:15 ET backstop)
-    can never both decide it is not done. ``--then-serve`` then runs
-    `serve.daily --skip-if-ok` for M, U and S in order — but only once THIS
-    day's `data.daily` manifest reads `ok`: a failed compile leaves the serve
-    to its own backstops, each of which fails loud on its own manifest.
+    The lease stops two starters of one session (the collection's completion event and the
+    21:15 ET backstop) from both deciding it is not done (`alpha-engine-config-I12020`).
+
+    ``--then-serve`` then runs `serve.daily --skip-if-ok` for M, U and S in order, but only
+    once this day's manifest reads `ok`. After a failed compile the serve jobs' own backstops
+    run, and each fails loud on its own manifest.
     """
     today = _today()
     config = _settings(args)
@@ -266,9 +222,7 @@ def handle_data_daily(args: argparse.Namespace) -> int:
 def _daily_chain_lease(store: Any, job: str, args: argparse.Namespace) -> Any:
     """The daily-chain lease (`crucible.daily_chain.daily_chain_lock`).
 
-    Taken on a dry run too: the capturing store RECORDS the lease writes
-    instead of performing them, so a rehearsal reports the same key set the
-    real run writes (alpha-engine-config-I11012) and writes nothing.
+    Taken on a dry run too, so that a rehearsal reports the same keys as the real run.
     """
     label = f"{job}[{args.slot}]" if getattr(args, "slot", None) else job
     return daily_chain_lock(store, job=label, trading_day=args.trading_day.isoformat())
@@ -277,11 +231,9 @@ def _daily_chain_lease(store: Any, job: str, args: argparse.Namespace) -> Any:
 def _already_ok_noop(job: str, canonical: str) -> tuple[Callable[[Any], None], str]:
     """`--skip-if-ok` found the day done: the body of its `ok` no-op manifest.
 
-    The caller files it through `run_job` under a discriminator led by the
-    calendar day it ran on, so it can never overwrite the canonical manifest
-    it found, and a dispatch that ended here is still cleared by a manifest of
-    its own (`evaluate_dispatch_absence`). The `run_job` call stays at the call
-    site so its job name is a literal the manifest-contract scan can read.
+    The caller files it under a discriminator led by the calendar day, so it cannot overwrite
+    the manifest it found and still clears its own dispatch. The `run_job` call stays at the
+    call site, where the manifest-contract scan can read the job name.
     """
     detail = (
         f"{canonical} already reads `ok`; --skip-if-ok leaves it as it is. This firing "
@@ -310,10 +262,8 @@ def _already_ok_noop(job: str, canonical: str) -> tuple[Callable[[Any], None], s
 def _data_daily_body(args: argparse.Namespace, config: Any, store: Any, today: dt.date) -> int:
     day = args.trading_day.isoformat()
     skip_if_ok = bool(getattr(args, "skip_if_ok", False))
-    # alpha-engine-config-I12020. Checked INSIDE the lease, so the answer
-    # cannot change between reading it and acting on it. Only the canonical
-    # key counts: a holiday or already-ok no-op is filed under a
-    # discriminator and is not evidence that the day was compiled.
+    # Checked INSIDE the lease, so the answer cannot change before it is acted on. Only the
+    # canonical key counts: a no-op's manifest does not show that the day was compiled.
     if skip_if_ok and already_ok(store, "data.daily", day):
         noop, detail = _already_ok_noop("data.daily", manifest_key("data.daily", day))
         ctx = run_job(
@@ -327,44 +277,21 @@ def _data_daily_body(args: argparse.Namespace, config: Any, store: Any, today: d
         )
         print(json.dumps({"run_id": ctx.run_id, "outputs": [], "detail": detail}, indent=2))
         return 0
-    # `data.daily`'s EventBridge schedule fires every weekday close, and a
-    # market holiday (Thanksgiving, Independence Day observed, ...) is still
-    # a weekday: without this guard the job resolves `trading_day` back to
-    # the last real session (rule 3 — that resolution is legitimate) and
-    # reruns the whole compile for it, overwriting that session's already-
-    # good manifest with a second, unrelated writer's output — the same
-    # last-writer-wins shape as the slot collision this fix addresses
-    # (alpha-engine-config-I9781). Guarded only when `--date` was NOT given:
-    # an explicit `--date` is a deliberate backfill/replay and is honoured
-    # even on a holiday, same as everywhere else in this repo (rule 3).
+    # The schedule fires every weekday, holidays included. `--date` then resolves to the last
+    # session, and compiling it again would overwrite its good manifest
+    # (`alpha-engine-config-I9781`). So a holiday firing files its own `ok` manifest instead,
+    # discriminated by the calendar date, because a silent `return 0` would look like a job that
+    # stopped working.
     #
-    # The guard does not skip the job. Rule 2: "if a job had nothing to do,
-    # it produced a complete correct result — that is `ok`." A holiday
-    # firing goes through `run_job` like any other invocation and writes a
-    # real `ok` manifest, discriminated by the wall-clock calendar date it
-    # actually fired on so it cannot collide with — or be mistaken for — the
-    # prior session's real manifest at the same `trading_day`. A silent
-    # `return 0` with no manifest is rule 1's and rule 2's exact shape: no
-    # record exists to distinguish a holiday no-op from a `data.daily` that
-    # has stopped working, and the alerting absence check has nothing to see
-    # either way.
-    #
-    # With `--skip-if-ok` the guard is SUBSUMED rather than applied: its whole
-    # job was to keep a holiday firing from overwriting the prior session's
-    # good manifest, which the check above now does for any firing — and a
-    # firing after midnight ET on a Friday (a late collection; measured
-    # 2026-10-07/08 at 04:07Z and 03:18Z) is a Saturday whose session is
-    # Friday's, still owed its compile.
+    # An explicit `--date` is a deliberate replay and is honoured on a holiday. `--skip-if-ok`
+    # replaces this guard: it protects a good manifest on any firing, and a late firing after
+    # midnight on Friday still owes Friday's compile.
     if not skip_if_ok and getattr(args, "date", None) is None and not is_trading_day(today):
         detail = (
             f"{today.isoformat()} is not an NYSE trading day; the schedule fired on a "
             f"holiday. Nothing to compile for trading_day {args.trading_day.isoformat()}."
         )
-        # No `--dry-run` branch here either: the holiday no-op writes one
-        # manifest and nothing else, and under a capturing store that
-        # manifest is recorded rather than written — so a dry run of a
-        # holiday firing reports the exact key the real firing files
-        # (alpha-engine-config-I11012).
+        # No `--dry-run` branch: the capturing store records this manifest instead of writing it.
 
         def _holiday_noop(ctx: Any) -> None:
             ctx.record_metric(
@@ -398,13 +325,9 @@ def _data_daily_body(args: argparse.Namespace, config: Any, store: Any, today: d
     source = _source(args, config)
     point_in_time = _point_in_time_source(config)
     declared = _declared_universe(args, config)
-    # NO `--dry-run` branch (alpha-engine-config-I11012). `data.daily` is the
-    # job whose dry run most needed to be a rehearsal: the compile is where a
-    # missing feature column, an unsatisfiable declared input or a refusing
-    # store grant lives, and every one of those was invisible to a print that
-    # only named the source and the store URI. The READS below are real — a
-    # dry run of this job talks to ArcticDB and to the point-in-time source,
-    # which is the point — and every WRITE is recorded rather than performed.
+    # NO `--dry-run` branch (`alpha-engine-config-I11012`): a rehearsal runs the real compile
+    # with real reads, where a missing column or a refused grant shows up, and only the writes
+    # are recorded instead of performed.
     ctx = run_job(
         "data.daily",
         lambda c: run_daily(
@@ -424,22 +347,14 @@ def _data_daily_body(args: argparse.Namespace, config: Any, store: Any, today: d
 
 def handle_data_weekly(args: argparse.Namespace) -> int:
     config = _settings(args)
-    # FIRST, before the store, the price source or the point-in-time source
-    # is opened (nous-ergon-ops-I2018, alpha-engine-config-I13065): the
-    # pointer is written by `nousergon-data`'s weekly Phase 1 on its own
-    # schedule, and this job used to follow it whatever week it named. A
-    # pointer not dated this run's trading day is refused here, by name.
+    # FIRST, before any source is opened: another repository writes the pointer on its own
+    # schedule, and one not dated this run's trading day is refused
+    # (`alpha-engine-config-I13065`).
     declared = _declared_universe(args, config, expected_date=args.trading_day.isoformat())
     store = config.store()
     source = _source(args, config)
     point_in_time = _point_in_time_source(config)
-    # NO `--dry-run` branch (alpha-engine-config-I11079), for `data.daily`'s
-    # reason: the weekly job IS the daily compile of the week's last session
-    # plus a gap check over the week, so its rehearsal costs what
-    # `data.daily`'s already does and reaches the same failures — a missing
-    # feature column, an unsatisfiable declared input, a refusing grant. The
-    # print this replaces named the source and the store URI, and could
-    # surface none of them.
+    # NO `--dry-run` branch, for `data.daily`'s reason (`alpha-engine-config-I11079`).
     ctx = run_job(
         "data.weekly",
         lambda c: run_weekly(
@@ -466,12 +381,8 @@ def handle_data_heal(args: argparse.Namespace) -> int:
     end = dt.date.fromisoformat(args.to_date)
     declared = _declared_universe(args, config)
     dry_run = bool(getattr(args, "dry_run", False))
-    # NO early return under `--dry-run` (alpha-engine-config-I11079): the
-    # body EXECUTES against a store that records its writes. How much of the
-    # range it compiles is decided in `crucible.data.heal`, by the in-region
-    # guard's own predicate — the full range where the job may run, the
-    # guard's laptop allowance where it would refuse — and the module
-    # docstring there says why a bounded prefix and not the full range.
+    # NO early return under `--dry-run` (`alpha-engine-config-I11079`). `crucible.data.heal`
+    # decides how much of the range a rehearsal compiles.
     result: dict[str, Any] = {}
     ctx = run_job(
         "data.heal",
@@ -491,9 +402,8 @@ def handle_data_heal(args: argparse.Namespace) -> int:
         store=store,
         trading_day=end,
         dry_run=dry_run,
-        # One manifest per INVOCATION, not per trading day: this job is on
-        # demand, so nothing bounds how often it runs on one day
-        # (`alpha-engine-config-I11033`; `crucible.runner.invocation_discriminator`).
+        # One manifest per INVOCATION: nothing bounds how often an on-demand job runs on one day
+        # (`alpha-engine-config-I11033`).
         discriminator=invocation_discriminator,
     )
     report: dict[str, Any] = {"run_id": ctx.run_id, "outputs": [o["key"] for o in ctx.outputs]}
@@ -523,24 +433,13 @@ def _slot_module(slot: str) -> Any:
 def _recipes_for_registration(slot: str, *, config: Any, store: Any) -> list[Any]:
     """The slot's loaded recipes, in the shape `register_arms` reads.
 
-    One entry point over three recipe SCHEMAS (`alpha-engine-config-I9957`,
-    `-I10512`), and since `alpha-engine-config-I10927` that entry point is
-    `crucible.registration.load_registrable_recipes` — shared with
-    `experiment.register` and with the gate clause that grades the
-    recipe-to-register gap, so the three cannot disagree about what a
-    registrable recipe is. U and R recipes are `ArmSpec`s; an M recipe is a
-    `ModelRecipe`, wrapped in `crucible.slots.model.RegisteredModelArm`; an S
-    recipe is a `StrategyRecipe`, wrapped in
-    `crucible.slots.strategy.RegisteredStrategyArm`. Each wrapper carries its
-    own id — the hash of its own spec — so it is what registers.
-    Re-deriving an id here from an `ArmSpec` view would give one arm two
-    identities, and the register, the shadow/session-inputs artifacts and the
-    series would each speak about a different one.
+    `crucible.registration.load_registrable_recipes` is shared with `experiment.register` and
+    the gate clause, so the three agree about what is registrable. U and R recipes are
+    `ArmSpec`s; M and S recipes come wrapped with their own id, the hash of their own spec.
+    Deriving an id here would give one arm two identities.
 
-    The refusals are PRINTED here and returned nowhere, because this is
-    `experiment.new`'s reader and `experiment.new` is an operator command
-    whose reader is a terminal. `experiment.register` calls the shared loader
-    directly and records each refusal on its manifest instead.
+    Refusals are PRINTED, because `experiment.new` is an operator command.
+    `experiment.register` records them on its manifest.
     """
     load = load_registrable_recipes(slot, strategy_dir=config.strategy_dir, store=store)
     if load.refusals:
@@ -560,33 +459,12 @@ def _recipes_for_registration(slot: str, *, config: Any, store: Any) -> list[Any
 def handle_experiment_new(args: argparse.Namespace) -> int:
     """Register the slot's recipes, appending only what is new.
 
-    ``--dry-run`` resolves the same inputs a real run would (the arm specs
-    and the existing register) and reports what would be added — but
-    computing that diff is read-only until `write_register` runs, so the
-    dry-run path never calls `run_job` and writes nothing: not the register,
-    not a manifest (defect #4b, 2026-09-01 adversarial review — the flag's
-    own help text is "report what would be written; write nothing", and
-    this handler wrote the register regardless of it).
+    ``--dry-run`` reports what would be added and writes nothing, not even a manifest.
 
-    **Neither M nor S is refused by name any longer**
-    (`alpha-engine-config-I9957`, `-I10512`). Both recipe types —
-    `ModelRecipe` and `StrategyRecipe` documents — are not `ArmSpec`s, so
-    `load_arm_specs` still refuses slots `m` and `s` — that refusal is
-    correct and stays, it is simply never reached for them any more: this
-    handler resolves each slot's own loader
-    (`crucible.slots.model.load_model_recipes`,
-    `crucible.slots.strategy.load_strategy_slot`) instead of converting the
-    refusal into an exit. Both read the same two sources (a checkout or the
-    synced store tree), and each slot's refused arms are reported here rather
-    than silently dropped: an arm that will not register is the fact an
-    operator running `experiment.new` most needs.
-
-    All four slots admit `--slot` now. The `ForeignRecipeSchemaError` handler
-    below is kept as a defensive backstop — `_recipes_for_registration`
-    dispatches M and S to their own loaders before `load_arm_specs` is ever
-    asked for either, so the exception path is not expected to fire for any
-    of the four current slots; it stays in case a future slot adds a fourth
-    recipe schema without a loader wired in here yet.
+    M and S recipes are not `ArmSpec`s, so each slot uses its own loader
+    (`_recipes_for_registration`), and refused arms are reported. The
+    `ForeignRecipeSchemaError` handler below is a backstop for a future slot whose recipe
+    schema has no loader yet.
     """
     config = _settings(args)
     store = config.store()
@@ -601,9 +479,8 @@ def handle_experiment_new(args: argparse.Namespace) -> int:
         ) from exc
     arm = getattr(args, "arm", None)
     if arm:
-        # Bare name or registered id, both resolved by `name_component` — see
-        # `crucible.slots.cycle.run_produce` for why the id form has to work:
-        # this command is the one that PRINTS the ids.
+        # `name_component` takes a bare name or a registered id. This command PRINTS the ids, so
+        # both must work.
         selector = name_component(arm)
         specs = [s for s in specs if s.name == selector]
         if not specs:
@@ -613,10 +490,8 @@ def handle_experiment_new(args: argparse.Namespace) -> int:
             )
     register = read_register(store, args.slot)
     before = set(register.all_arms())
-    # The trading day this run binds to, resolved the same way `run_job`
-    # resolves it (`crucible.runner.run_job`: explicit when passed, else the
-    # last completed session). It is what each new `registered` event is dated
-    # with — never the recipe's own `registered_at`
+    # The trading day this run binds to, as `run_job` resolves it. Each new `registered` event is
+    # dated with it, never with the recipe's own `registered_at`
     # (`alpha-engine-config-I10948`).
     filed_on = (args.trading_day or resolve_trading_day()).isoformat()
     register, _ = register_arms(register, specs, filed_on=filed_on)
@@ -654,28 +529,10 @@ def handle_experiment_new(args: argparse.Namespace) -> int:
         store=store,
         trading_day=args.trading_day,
         run_mode=getattr(args, "run_mode", None),
-        # One manifest per INVOCATION, not per trading day
-        # (`alpha-engine-config-I10948`). This is an operator command that
-        # registers one named arm at a time, so registering seven arms is
-        # seven invocations — and with the slot alone as the discriminator
-        # (or none at all, which is what it had) they all write the same key
-        # and each overwrites the last. Measured 2026-09-17: seven runs, one
-        # surviving manifest, `rows_out: 1`, and the other six recoverable
-        # only from S3 object versions. `experiment.new` is on-demand
-        # (`components.yaml`: `schedule: null`, `deadline: null`), so no
-        # absence grading keys off a predictable manifest key here.
-        #
-        # Led by the CALENDAR day this process ran on
-        # (`alpha-engine-config-I10999`). Those same seven registrations ran
-        # on 2026-09-17 with `--trading-day 2026-09-11`, so every manifest
-        # landed under `runs/experiment.new/2026-09-11/`,
-        # `runs/experiment.new/2026-09-17/` did not exist, and "what mutated
-        # the store today" was answerable only from S3 object-version
-        # metadata. The trading-day SEGMENT is unchanged — moving it is what
-        # would blind `crucible.alerts`' absence grading for a scheduled job,
-        # which is why this is the on-demand half of a deliberate asymmetry.
-        # The whole decision is written at
-        # `crucible.keys.calendar_day_discriminator`.
+        # One manifest per INVOCATION: an operator registers one arm at a time, and with the slot
+        # alone each run overwrote the last (`alpha-engine-config-I10948`). Led by the CALENDAR day,
+        # so "what changed the store today" can be answered (`alpha-engine-config-I10999`, see
+        # `crucible.keys.calendar_day_discriminator`). No absence check reads this job's key.
         discriminator=lambda ctx: calendar_day_discriminator(
             ctx.calendar_date, suffix=f"{args.slot}-{ctx.run_id}"
         ),
@@ -683,26 +540,16 @@ def handle_experiment_new(args: argparse.Namespace) -> int:
     return 0 if ctx else 0
 
 
-#: The metric both registration jobs file naming WHICH arms they appended and
-#: on which trading day (`alpha-engine-config-I10948`).
-#:
-#: `rows_out` counts them; this names them. A count is not a durable record of
-#: an append: measured 2026-09-17, seven arms were appended across two slots
-#: and the only surviving manifest said `rows_out: 1` and named one register
-#: key, because each invocation overwrote the last at the same manifest key.
-#: Reconstructing which seven arms they were, and when, took S3 object-version
-#: archaeology — which is precisely the reconstruction "manifest or it did not
-#: happen" exists to make unnecessary.
+#: The metric both registration jobs file naming WHICH arms they appended and on which trading
+#: day. `rows_out` only counts them (`alpha-engine-config-I10948`).
 ARMS_APPENDED_METRIC = "arms_appended"
 
 
 def _arms_appended_metric(*, slot: str, added: list[str], filed_on: str, now: dt.datetime) -> dict:
     """The `arms_appended` MetricRecord for one registration run.
 
-    `filed_on` is carried as its own field, not only inside the prose: it is
-    the value stamped onto each new `ArmEvent.date`, and a reader checking
-    that the register agrees with the manifest must not have to parse a
-    sentence to find it.
+    `filed_on` is its own field, so a reader comparing the register with the manifest does not
+    have to parse a sentence.
     """
     return {
         "name": ARMS_APPENDED_METRIC,
@@ -724,79 +571,38 @@ def _arms_appended_metric(*, slot: str, added: list[str], filed_on: str, now: dt
     }
 
 
-#: The metric `experiment.register` files every run, on every slot, whether or
-#: not it registered anything. Four numbers rather than one: "registered 0"
-#: and "read 0" are opposite facts that a single count renders identically,
-#: and the second is a broken release while the first is a quiet week.
+#: Filed by `experiment.register` on every run. Four numbers, because "registered 0" (a quiet
+#: week) and "read 0" (a broken release) look the same as one count.
 REGISTER_COVERAGE_METRIC = "arm_recipes_registered"
 
 
 def handle_experiment_register(args: argparse.Namespace) -> int:
-    """Register every recipe the release in force declares and the slot's
-    register lacks (`alpha-engine-config-I10927`).
+    """Register every recipe the release in force declares and the slot's register lacks
+    (`alpha-engine-config-I10927`).
 
-    **Not a relaxation of `experiment.new --arm`.** That flag stays required
-    and that job's meaning is unchanged: naming one arm is how an operator
-    registers one arm deliberately. This job's deliberate act is a different
-    one, one layer up — **pinning the release**. What the pinned release
-    declares under `strategy/current/arms/{slot}/` is then DERIVED from that
-    pin, exactly as `crucible.slots.dispatchable_slots` derives the
-    dispatchable slots from the modules and `crucible.weekly.arc_stages`
-    derives the arc from the registry. Nobody keeps a list of arms current,
-    because there is no list.
+    The deliberate act is pinning the release; what it declares is derived from that pin.
+    `experiment.new --arm` stays the way to register one arm by hand.
 
-    **A registration is never a promotion.** This job appends `registered`
-    events to `arms/{slot}/register.jsonl` and touches nothing else: no
-    `champions/` pointer, no serving contract. It makes an arm SCORED — the
-    arena decides, later and on evidence, whether it is ever served.
+    **A registration is never a promotion.** It appends `registered` events to
+    `arms/{slot}/register.jsonl` and touches no pointer. It makes an arm SCORED.
 
-    **Idempotent, and it says so per recipe.** Re-running appends nothing —
-    `crucible.slots.arms.register_arms` skips an id already in the fold — and
-    the run reports `registered` against `already_present` the way `data.heal`
-    reports `repaired` against `already_present`, so "nothing to do" is
-    legible rather than indistinguishable from "did not look".
+    Running it again appends nothing, and the run reports `registered` against
+    `already_present`.
 
-    **A refusal is recorded, not swallowed, and does not fail the stage.** An
-    arm whose declared inputs no producer can resolve
-    (`sota_directional_combine`, ruled expected behaviour in
-    `alpha-engine-config-I10695`) comes back as a
-    `crucible.slots.inputs.InputRefusal` value, is recorded as a rejection
-    with its reason and as an `unservable` MetricRecord, and its siblings
-    still register. An unreadable tree or a malformed recipe still raises,
-    and the manifest carries the cause (AGENTS.md rule 5).
+    **A refusal is recorded and does not fail the stage.** An arm whose inputs no producer can
+    resolve is recorded as a rejection and an `unservable` MetricRecord, and its siblings still
+    register. An unreadable tree or a malformed recipe still raises.
 
-    **A slot where NOTHING registers outside a cycle is a state, not a
-    failure** — the one deviation from the raise-by-default rule above, and
-    the reason is measured rather than assumed. `load_strategy_slot` refuses
-    every S recipe outside a cycle by design: an S arm declares no
-    `registered_at`, and `experiment.run --slot s` stamps that field from the
-    first run that registers it. So `experiment.register --slot s` finds
-    nothing registrable *whenever S has not yet cycled*, which today is
-    always, because S's `produce` builds its book on the M champion and there
-    is no M champion (`alpha-engine-config-I10924`).
+    **A slot where NOTHING registers is a state, not a failure.** This is the one deviation
+    from raise-by-default (AGENTS.md rule 5):
 
-    `crucible.weekly.run_arc` stops at the first stage that RAISES, and this
-    stage runs at 11:00 — ahead of `experiment.run`, `experiment.grade`,
-    `promote`, `report`, `console` and `explain`. Raising here would
-    therefore take down the whole Saturday arc, including the producer phase
-    1's `explain_walks_a_verdict` depends on, over a slot behaving exactly as
-    designed. Measured 2026-09-17 against the live store, before it could
-    happen on 2026-09-19.
-
-    Per the fail-loud deviation rule, naming the three things it requires:
-    (a) the failure mode swallowed is `SlotUnservableError` — every arm in one
-    slot refused; (b) the primary deliverable survives because this stage's
-    deliverable is "register what the release declares and report the rest",
-    and a slot with nothing registrable has nothing to register, while every
-    other slot's stage is unaffected; (c) the recording surface is this run's
-    own manifest — each refusal as a rejection, an `unservable` MetricRecord,
-    `rows_out=0` — plus `gate._clause_every_recipe_registered`, which names
-    S's unregistered recipes in its detail. That clause no longer reads RED
-    over the state itself (`alpha-engine-config-I11512`): while the M
-    champion pointer is absent S registers nothing BY RULING
-    (`alpha-engine-config-I11452`), and once it exists an S recipe with no
-    register row reads RED like any other. The condition is not lost; only
-    the arc-killing raise is.
+    (a) It swallows `SlotUnservableError`. S refuses every recipe until it has cycled, which
+    needs an M champion, and raising would stop the whole Saturday arc behind this stage.
+    (b) The stage's deliverable, "register what the release declares and report the rest",
+    survives, and other slots are unaffected.
+    (c) It is recorded on this run's manifest (rejections, the `unservable` record,
+    `rows_out=0`) and by `gate._clause_every_recipe_registered`, which excuses S only while
+    the M champion pointer is absent (`alpha-engine-config-I11512`).
     """
     config = _settings(args)
     store = config.store()
@@ -806,8 +612,7 @@ def handle_experiment_register(args: argparse.Namespace) -> int:
         return _register_nothing_registrable(args, store, unservable)
     register = read_register(store, args.slot)
     before = set(register.all_arms())
-    # See `handle_experiment_new` for why this is the run's trading day and
-    # not the recipe's `registered_at` (`alpha-engine-config-I10948`).
+    # The run's trading day, not the recipe's `registered_at`: see `handle_experiment_new`.
     filed_on = (args.trading_day or resolve_trading_day()).isoformat()
     register, _ = register_arms(register, list(load.specs), filed_on=filed_on)
     added = sorted(set(register.all_arms()) - before)
@@ -823,7 +628,7 @@ def handle_experiment_register(args: argparse.Namespace) -> int:
         "already_present": already_present,
         "refused": refused,
         # Registered, but cannot produce until a declared producer lands
-        # (`alpha-engine-config-I11030`). Named so a quiet arm is never silent.
+        # (`alpha-engine-config-I11030`).
         "waiting": [dependency.describe() for dependency in load.waiting],
         "filed_on": filed_on,
     }
@@ -832,9 +637,7 @@ def handle_experiment_register(args: argparse.Namespace) -> int:
         return 0
 
     def job(ctx: Any) -> None:
-        # Recorded FIRST, before the write that can raise: a refusal that only
-        # reaches the manifest of a run that succeeded is a refusal nobody
-        # sees on the day it mattered.
+        # FIRST, before the write that can raise, so a failed run still carries its refusals.
         for metric in load.refusal_metrics:
             ctx.record_metric(metric)
         for refusal in load.refusals:
@@ -874,9 +677,7 @@ def handle_experiment_register(args: argparse.Namespace) -> int:
         store=store,
         trading_day=args.trading_day,
         run_mode=getattr(args, "run_mode", None),
-        # Four slots share one job name and one trading day; the slot is the
-        # discriminator that keeps `--slot u` and `--slot m` from writing the
-        # same manifest (alpha-engine-config-I9781).
+        # Four slots share one job name and one trading day (`alpha-engine-config-I9781`).
         discriminator=args.slot,
     )
     return 0
@@ -885,12 +686,7 @@ def handle_experiment_register(args: argparse.Namespace) -> int:
 def _refusals_from(unservable: SlotUnservableError) -> list[str]:
     """One rejection string per refused arm, read from the STRUCTURED field.
 
-    `SlotUnservableError` carries `.refusals` — a tuple of
-    `crucible.slots.inputs.InputRefusal`, each with `.arm` and `.reason`.
-    Reading `args[0]` instead would hand back the formatted message, and
-    iterating a str yields CHARACTERS: one rejection per character, which is
-    a reading-shaped artifact containing nothing and which
-    `record_rejected` raises over at 200.
+    `args[0]` is the formatted message, and iterating a str yields one rejection per character.
     """
     return [
         f"{refusal.arm}: {refusal.reason}" for refusal in getattr(unservable, "refusals", ())
@@ -900,18 +696,11 @@ def _refusals_from(unservable: SlotUnservableError) -> list[str]:
 def _register_nothing_registrable(
     args: argparse.Namespace, store: Any, unservable: SlotUnservableError
 ) -> int:
-    """The `SlotUnservableError` branch of :func:`handle_experiment_register`.
-
-    Files a real manifest for a real reading — `status ok`, `rows_out=0`, one
-    rejection per refused arm and one `unservable` MetricRecord — rather than
-    raising and stopping the arc. See that function's docstring for why this
-    is the one sanctioned deviation from raise-by-default.
+    """The `SlotUnservableError` branch of :func:`handle_experiment_register`, whose docstring
+    says why it files an `ok` manifest instead of raising.
     """
-    # `SlotUnservableError` is constructed with a TUPLE of refusal strings,
-    # but it is also raised with a single formatted string by other call
-    # sites. Iterating a str yields characters, so the shape is normalised
-    # here rather than assumed — a refusal list of 60 one-character rows is
-    # not a reading, and `record_rejected` would file every one of them.
+    # `SlotUnservableError` is raised with a tuple of strings or with one string, and iterating a
+    # string yields characters, so the shape is normalised here.
     refusals = _refusals_from(unservable)
     reason = str(unservable)
     report = {
@@ -938,9 +727,8 @@ def _register_nothing_registrable(
                 "value": 0.0,
                 "unit": "arms",
                 "n_floor": 0,
-                # `unservable` and not `OK`: nothing registered, and a slot
-                # that registers nothing must not read like one that had
-                # nothing left to do (plan 5.3, 7).
+                # Not `OK`: a slot that registers nothing must not read like one with nothing left
+                # to do.
                 "status": "unservable",
                 "status_reason": (
                     f"slot {args.slot}: no recipe is registrable outside a cycle, so this "
@@ -966,11 +754,8 @@ def _register_nothing_registrable(
 def _refusal_reason(slot: str, refusal: Any) -> str:
     """The rejection string, fitted at the call site.
 
-    `RunContext.record_rejected` RAISES over 200 characters rather than
-    truncating (`alpha-engine-config-I10484`), and the overflow would cost the
-    manifest its inputs, outputs, metrics and every row count. The job authors
-    this string, so the job is what fits it — the arm and its unresolvable
-    inputs are what make it actionable, and they come first.
+    `RunContext.record_rejected` RAISES over 200 characters (`alpha-engine-config-I10484`), so
+    the arm and its unresolvable inputs come first.
     """
     detail = f"{slot}:{refusal.arm} unresolvable inputs {sorted(refusal.unresolvable)}"
     return detail[:200]
@@ -980,27 +765,17 @@ def handle_experiment_run(args: argparse.Namespace) -> int:
     config = _settings(args)
     store = config.store()
     module = _slot_module(getattr(args, "slot", None) or "r")
-    # NO `--dry-run` branch (alpha-engine-config-I11012). The one this
-    # replaces printed "would call produce and write its feed" — a sentence
-    # restating the handler's own source, which could not be wrong and could
-    # not be right. Under `--dry-run` the store RECORDS writes instead of
-    # performing them (`crucible.store.capturing`), so the body below runs
-    # for real against real inputs, fails exactly where the real run fails,
-    # and `crucible.cli.main` prints the key set it would have written.
+    # NO `--dry-run` branch (`alpha-engine-config-I11012`): the store records the writes, so the
+    # body below runs for real and `crucible.cli.main` prints the keys it would have written.
     ctx = run_job(
         "experiment.run",
         lambda c: module.produce(c, settings=config, arm_name=getattr(args, "arm", None)),
         store=store,
         trading_day=args.trading_day,
         run_mode=getattr(args, "run_mode", None),
-        # Passed so the run says out loud that it wrote nothing. The manifest
-        # is captured either way — the store decides that, not this flag —
-        # but a rehearsal that printed nothing would look like a real run
-        # until the captured key set lands at the end of the invocation.
+        # Passed so that the run says it wrote nothing; the store decides that, not this flag.
         dry_run=bool(getattr(args, "dry_run", False)),
-        # Four slots share one job name and one trading day; the slot is the
-        # discriminator that keeps `--slot u` and `--slot r` from writing the
-        # same manifest (alpha-engine-config-I9781).
+        # Four slots share one job name and one trading day (`alpha-engine-config-I9781`).
         discriminator=args.slot,
     )
     print(json.dumps({"run_id": ctx.run_id, "outputs": [o["key"] for o in ctx.outputs]}, indent=2))
@@ -1008,18 +783,12 @@ def handle_experiment_run(args: argparse.Namespace) -> int:
 
 
 def handle_serve_daily(args: argparse.Namespace) -> int:
-    """`serve.daily --slot {m,u,s}` — one slot's daily output for one session.
+    """`serve.daily --slot {m,u,s}`: one slot's daily output for one session.
 
-    `alpha-engine-config-I12047` (M) and `alpha-engine-config-I12021` (U, S).
-    The body is the slot module's own ``serve_daily``:
-    :func:`crucible.slots.model.serve_daily` scores the M champion from its
-    fit of record and publishes the predictions feed;
-    :func:`crucible.slots.universe.serve_daily` publishes the U champion's
-    cut; :func:`crucible.slots.strategy.serve_daily` records every live S
-    challenger's construction inputs from those two. The slot is the manifest discriminator, as for
-    `experiment.run`, so a second daily-serving slot files its own manifest
-    under the same job. Same dry-run shape as `experiment.run`: the body runs
-    against a store that records its writes instead of performing them.
+    The body is the slot module's own ``serve_daily``. M scores its champion from the fit of
+    record and publishes the predictions feed (`alpha-engine-config-I12047`), U publishes its
+    champion's cut, and S records every live challenger's construction inputs from those two
+    (`alpha-engine-config-I12021`).
     """
     servers = daily_servers()
     if args.slot not in servers:
@@ -1031,10 +800,8 @@ def handle_serve_daily(args: argparse.Namespace) -> int:
     config = _settings(args)
     store = config.store()
     today = _today()
-    # alpha-engine-config-I12020: the same lease `data.daily` holds, so M, U
-    # and S never write at the same time whichever starters fired them (the
-    # 22:15 ET M and U backstops fire together), and `--skip-if-ok` is decided
-    # inside it.
+    # The lease `data.daily` holds, so M, U and S never write at the same time, and
+    # `--skip-if-ok` is decided inside it (`alpha-engine-config-I12020`).
     with _daily_chain_lease(store, "serve.daily", args):
         return _serve_daily_body(args, config, store, today, servers)
 
@@ -1060,12 +827,7 @@ def _serve_daily_body(
         print(json.dumps({"run_id": ctx.run_id, "outputs": [], "detail": detail}, indent=2))
         return 0
     if not skip_if_ok and getattr(args, "date", None) is None and not is_trading_day(today):
-        # `data.daily`'s holiday guard, for the same reason: the weekday
-        # schedule fires on a market holiday, `--date` then resolves to the
-        # prior session, and re-serving it would overwrite that session's real
-        # manifest. The firing still files an `ok` manifest — discriminated by
-        # the calendar day it fired on — so a holiday no-op and a job that has
-        # stopped working are never indistinguishable.
+        # `data.daily`'s holiday guard, for the same reason.
         detail = (
             f"{today.isoformat()} is not an NYSE trading day; the schedule fired on a "
             f"holiday. No feed is owed beyond {args.trading_day.isoformat()}'s."
@@ -1134,16 +896,12 @@ def _serve_daily_body(
 def _page_serve_failure_now(store: Store, trading_day: dt.date, slot: str) -> None:
     """Page a failed `serve.daily` the moment its manifest is written.
 
-    `alpha-engine-config-I16157`: a failed serve is a session without that
-    slot's feed, and the 21:00 ET sweep would page it about 23 hours later.
-    :func:`crucible.alerts.page_failed_run` files the sweep's own failure
-    page, so the sweep re-observes it rather than sending it twice.
+    The 21:00 ET sweep would page it about 23 hours later (`alpha-engine-config-I16157`).
+    :func:`crucible.alerts.page_failed_run` files the sweep's own page, so it is not sent twice.
 
-    One bounded swallow (repo rule 5): (a) a page that could not be sent
-    here -- no topic in this process's environment, a transport error --
-    (b) leaves the run's own failure, which the caller re-raises, and the
-    21:00 ET sweep, which still pages it; (c) the reason is printed on the
-    box console, which ships to the job's log stream.
+    One bounded swallow (repo rule 5): (a) a page that could not be sent here (b) leaves the
+    run's own failure, which the caller re-raises, and the sweep, which still pages it;
+    (c) the reason is printed on the box console.
     """
     try:
         page_failed_run(store, job="serve.daily", trading_day=trading_day, discriminator=slot)
@@ -1156,51 +914,35 @@ def _page_serve_failure_now(store: Store, trading_day: dt.date, slot: str) -> No
 
 
 def handle_experiment_backfill(args: argparse.Namespace) -> int:
-    """`experiment.backfill` — one arm's history over a session range.
+    """`experiment.backfill`: one arm's history over a session range
+    (`alpha-engine-config-I10696`).
 
-    `alpha-engine-config-I10696`. The whole job body is
-    :func:`crucible.backfill.run_backfill`, handed the slot's OWN per-session
-    history producer — the same fitting path `experiment.run` reaches, minus
-    the serving half (`alpha-engine-config-I11005`). This
-    handler resolves what that function cannot see for itself (the settings,
-    the store, the slot module and the slot's registered specs) and nothing
-    else: a second fitting path is the one thing this job must never grow.
+    :func:`crucible.backfill.run_backfill` does the work, handed the slot's own per-session
+    history producer, which is `experiment.run`'s fitting path without the serving half
+    (`alpha-engine-config-I11005`). There must never be a second fitting path.
 
-    The manifest is keyed to ``--to`` and discriminated by `{slot}.{arm}`, so
-    two arms backfilled to the same session are two manifests rather than one
-    overwriting the other.
+    The manifest is keyed to ``--to`` and discriminated by `{slot}.{arm}`.
     """
     config = _settings(args)
     store = config.store()
     module = _slot_module(args.slot)
-    # Resolved for the dry run TOO, and by the same call: `produce_history`
-    # rather than `produce` is what keeps a backfill out of the serving path
-    # (alpha-engine-config-I11005), and a dry run that resolved a different
-    # entry point from the real run would be rehearsing a different job.
+    # The dry run resolves it with the same call. `produce_history`, not `produce`, keeps a
+    # backfill out of the serving path (`alpha-engine-config-I11005`).
     produce = history_producer(module)
     start = dt.date.fromisoformat(args.from_date)
     end = dt.date.fromisoformat(args.to_date)
     specs = _recipes_for_registration(args.slot, config=config, store=store)
     dry_run = bool(getattr(args, "dry_run", False))
     if dry_run:
-        # PR323's PRE-FLIGHT, kept and extended rather than replaced
-        # (alpha-engine-config-I11005 then -I11012). Everything here is
-        # resolved through the SAME functions the job calls, in the job's
-        # order, so a rehearsal refuses what the job refuses — and then the
-        # body below EXECUTES, against a store that records its writes
-        # instead of performing them. The gap PR323 named in its printed line
-        # ("NOT rehearsed: the per-session produce call itself") is what this
-        # closes: that call is exactly where the measured failure lived.
+        # The job's own checks, in the job's order, so a rehearsal refuses what the job refuses. The
+        # body below then runs against a store that records its writes.
         from crucible.backfill import (  # noqa: PLC0415 - one call site
             arm_id_for,
             sessions_in_range,
         )
 
         sessions = sessions_in_range(start, end)
-        # RAISES, exactly as the job does: whether the arm is registered is a
-        # property of the store and the recipes, identical on every host, so
-        # a dry run that accepted an arm the job would refuse is wrong here
-        # and not merely optimistic.
+        # RAISES as the job does: whether the arm is registered is the same on every host.
         arm_id = arm_id_for(specs, slot=args.slot, arm=name_component(args.arm))
         print(
             f"experiment.backfill --slot {args.slot} --arm {args.arm} ({arm_id}) will "
@@ -1233,8 +975,7 @@ def handle_experiment_backfill(args: argparse.Namespace) -> int:
         trading_day=end,
         run_mode=getattr(args, "run_mode", None),
         dry_run=dry_run,
-        # One job name, four slots and many arms, all legitimately keyed to
-        # the same `--to` session (alpha-engine-config-I9781's shape).
+        # Many arms share one job name and one `--to` session (`alpha-engine-config-I9781`).
         discriminator=f"{args.slot}.{name_component(args.arm)}",
     )
     print(
@@ -1257,22 +998,9 @@ def handle_experiment_grade(args: argparse.Namespace) -> int:
     config = _settings(args)
     store = config.store()
     module = _slot_module(args.slot)
-    # NO `--dry-run` branch, for the reason `experiment.run` has none
-    # (`alpha-engine-config-I11012`), applied to the one handler that kept it
-    # (`alpha-engine-config-I10721`). The branch this replaces printed
-    # "would call {module}.grade, score every settled cut and run the slot's
-    # arena cycle" and returned 0 having resolved NOTHING — a sentence
-    # restating this function's own next four lines, which could not be wrong
-    # and could not be right. It was also the blindest possible instance of
-    # it: `experiment.grade` is the only writer of
-    # `arena/{slot}/{day}/arena_cycle.json`, the artifact `arms_all_scored`
-    # grades, so the one question an operator brings to this flag — "would a
-    # replay of this past session rewrite that day's cycle?" — was the one
-    # question the flag could not answer. Under `--dry-run` the store RECORDS
-    # writes instead of performing them (`crucible.store.capturing`), so the
-    # body below runs for real against real inputs, fails exactly where the
-    # real run fails, and `crucible.cli.main` prints the key set it would
-    # have written.
+    # NO `--dry-run` branch, as for `experiment.run`: it must answer whether a replay would
+    # rewrite that day's `arena_cycle.json`, which only this job writes
+    # (`alpha-engine-config-I10721`).
     result: dict[str, Any] = {}
 
     def job(ctx: Any) -> None:
@@ -1284,13 +1012,9 @@ def handle_experiment_grade(args: argparse.Namespace) -> int:
         store=store,
         trading_day=args.trading_day,
         run_mode=getattr(args, "run_mode", None),
-        # Passed so the run says out loud that it wrote nothing. The manifest
-        # is captured either way — the store decides that, not this flag —
-        # but a rehearsal that printed nothing would look like a real run
-        # until the captured key set lands at the end of the invocation.
+        # Passed so that the run says it wrote nothing; the store decides that, not this flag.
         dry_run=bool(getattr(args, "dry_run", False)),
-        # Same shape as `experiment.run` above: one job name, four slots
-        # (alpha-engine-config-I9781).
+        # Four slots share one job name and one trading day (`alpha-engine-config-I9781`).
         discriminator=args.slot,
     )
     print(
@@ -1327,49 +1051,19 @@ def _lineage_keys(node: Any) -> list[str]:
 
 
 def handle_explain(args: argparse.Namespace) -> int:
-    """Lineage walk, through `run_job` like every other job (AGENTS.md rule 1).
+    """The lineage walk (plan §10.8).
 
-    It changes nothing in the store — no outputs — but it records every key
-    it WALKED as an input, and that record is what plan §10.8 is measured
-    by: `crucible.gate._clause_explain_walks_a_verdict` reads
-    `runs/explain/{day}/run.json` for a manifest whose inputs include a
-    `verdict.json`. Until 2026-09-05 this handler deliberately wrote no
-    manifest ("absence-of-explain is not a fact about the system"), which was
-    true and also left the clause with nothing it could ever read: the
-    registry row (`components.yaml`, `lineage: run.json:inputs[runs/**]`) and
-    the gate both expected the manifest the handler refused to write. The
-    console-row concern the old docstring raised is answered by the row's
-    own `deadline: null` — an on-demand job with no deadline never pages for
-    absence, and a run row for a walk an operator asked for is the walk's
-    receipt, not noise.
+    It writes no artifact, but records every key it WALKED as an input:
+    `crucible.gate._clause_explain_walks_a_verdict` looks for a manifest of this job whose
+    inputs include a `verdict.json`.
 
-    `--dry-run` prints the walk and files nothing (`run_job(dry_run=True)`).
+    **`--verify-chain`** (`alpha-engine-config-I10625`) is checked after the walk is printed
+    and recorded. A broken chain is not a failure of the walk, which is what shows the break,
+    so it makes the command exit non-zero and leaves the manifest `ok`.
 
-    **`--verify-chain`** (`alpha-engine-config-I10625`) is checked AFTER the
-    walk is printed and the manifest recorded — a broken chain is not a
-    failure of the walk itself (`explain` "runs" successfully either way;
-    the walk is what lets an operator SEE the break), so it never turns this
-    run's own manifest into a `failed` one. It is the caller's refusal:
-    `crucible.explain.explain` already sets `Lineage.chain` to a
-    `ChainVerification` whenever the walk crosses the money path
-    (`alpha-engine-config-I10414`, plan §9.5) and leaves it `None` otherwise;
-    `--verify-chain` calls `chain.raise_if_broken()` when a chain was
-    computed, which is a no-op on an intact chain and a non-zero exit naming
-    the break otherwise.
-
-    **`--select-newest-verdict`** (`alpha-engine-config-I10858`) is the
-    scheduled arc stage's own affordance: `components.yaml`'s `explain` row
-    joined the Saturday arc (`dispatch: arc`, after `experiment.grade`) so
-    the phase-1 clause `explain_walks_a_verdict` — a ROLLING window — has a
-    producer on a cadence shorter than its window, instead of relying on an
-    operator's memory the way its one qualifying manifest (2026-08-07) did
-    before it aged out. Mutually exclusive with a positional `target`: an
-    arc stage names no target on its own argv (`crucible.weekly.Stage.argv`),
-    and an operator who typed both meant one or the other, not "pick
-    whichever". `crucible.explain.select_newest_settled_verdict` does the
-    selection and raises `NoSettledVerdictError` when the store holds no
-    verdict at all — inside `job()` below, so that failure still files a
-    `failed` manifest (rule 1) rather than dying before `run_job` opens one.
+    **`--select-newest-verdict`** (`alpha-engine-config-I10858`) is the scheduled arc stage's
+    own flag, because a stage names no target. It cannot be combined with a `target`. With no
+    verdict in the store it raises inside `job()`, so a `failed` manifest is still filed.
     """
     config = _settings(args)
     store = config.store()
@@ -1408,14 +1102,10 @@ def handle_explain(args: argparse.Namespace) -> int:
 
 
 def _verify_chain_or_refuse(lineage: Any) -> None:
-    """`--verify-chain`'s check, isolated so its exit shape is one place.
+    """`--verify-chain`'s check.
 
-    `lineage.chain` is `None` for a walk that never crossed the money path
-    (nothing to verify — not an error) or the `ChainVerification` computed
-    by `crucible.explain.explain` over the whole store. `raise_if_broken()`
-    is a no-op when it verified `ok` and an uncaught
-    `crucible.manifest.MoneyPathChainError` — non-zero exit, reason attached
-    — when it did not.
+    `lineage.chain` is `None` when the walk never crossed the money path, which is not an
+    error. Otherwise `raise_if_broken()` raises `MoneyPathChainError` on a broken chain.
     """
     chain = lineage.chain
     if chain is not None:
@@ -1425,11 +1115,8 @@ def _verify_chain_or_refuse(lineage: Any) -> None:
 def handle_experiment_retire(args: argparse.Namespace) -> int:
     """`experiment.retire`: retire one arm on a named operator ruling.
 
-    The whole body is :func:`crucible.retire.retire_arm`. Every refusal (no
-    ruling, the champion, a control, an unknown arm) raises before anything
-    is written, and the manifest carries the cause. The manifest is
-    discriminated by `{slot}.{arm}`, so two retirements on one day are two
-    manifests.
+    :func:`crucible.retire.retire_arm` does the work, and every refusal raises before anything
+    is written. The manifest is discriminated by `{slot}.{arm}`.
     """
     from crucible.retire import retire_arm  # noqa: PLC0415 - one call site
 
@@ -1506,11 +1193,9 @@ def add_track_a_arguments(name: str, sub: argparse.ArgumentParser) -> None:
             help="Why the arm leaves the arena. Several words are joined with spaces.",
         )
     if name in ("data.daily", "serve.daily"):
-        # alpha-engine-config-I12020. Opt-in, and declared in the dispatch's
-        # own argv (nous-ergon-ops `crucible-v2.yaml`), because a day now has
-        # several starters and every one of them but the first must find it
-        # done. Without the flag a run behaves exactly as before, so an
-        # operator's deliberate rerun of an `ok` day is never skipped.
+        # Opt-in, in the dispatch's own argv, because a day has several starters. Without it an
+        # operator's deliberate rerun of an `ok` day is never skipped
+        # (`alpha-engine-config-I12020`).
         sub.add_argument(
             "--skip-if-ok",
             dest="skip_if_ok",
