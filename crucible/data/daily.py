@@ -188,10 +188,13 @@ FIT_JOB = "experiment.run"
 def fits_that_read(store: Store, feature_key: str, trading_day: dt.date) -> list[tuple[str, str]]:
     """``(fit manifest, recorded sha256)`` for each current fit that read ``feature_key``.
 
-    Only the NEWEST fit week on or after ``trading_day`` counts: it is the one
-    serving, and the one `serve.daily` rebuilds. A superseded fit (its
-    discriminator carries a ``.``, as in ``m.superseded-...``) serves nothing.
-    A compile of a day after the newest fit week lists once and reads nothing.
+    Only the NEWEST fit week on or after ``trading_day`` whose fits recorded
+    the day counts: it is the one serving, and the one `serve.daily` rebuilds.
+    A newer week whose fits did not read the day (the U and R fits of a week
+    whose M fit has not run yet, or failed) does not hide the older M fit that
+    did. A superseded fit (its discriminator carries a ``.``, as in
+    ``m.superseded-...``) serves nothing. A compile of a day after the newest
+    fit week lists once and reads nothing.
     """
     day = trading_day.isoformat()
     weeks: dict[str, list[str]] = {}
@@ -203,18 +206,19 @@ def fits_that_read(store: Store, feature_key: str, trading_day: dt.date) -> list
         if job != FIT_JOB or discriminator is None or "." in discriminator or week < day:
             continue
         weeks.setdefault(week, []).append(key)
-    if not weeks:
-        return []
-    found: list[tuple[str, str]] = []
-    for key in sorted(weeks[max(weeks)]):
-        manifest = load_store_document(store, key)
-        inputs = manifest.get("inputs")
-        for item in cast("list[object]", inputs) if isinstance(inputs, list) else []:
-            if isinstance(item, dict):
-                entry = cast("dict[str, object]", item)
-                if entry.get("key") == feature_key:
-                    found.append((key, str(entry.get("sha256"))))
-    return found
+    for week in sorted(weeks, reverse=True):
+        found: list[tuple[str, str]] = []
+        for key in sorted(weeks[week]):
+            manifest = load_store_document(store, key)
+            inputs = manifest.get("inputs")
+            for item in cast("list[object]", inputs) if isinstance(inputs, list) else []:
+                if isinstance(item, dict):
+                    entry = cast("dict[str, object]", item)
+                    if entry.get("key") == feature_key:
+                        found.append((key, str(entry.get("sha256") or "no recorded hash")))
+        if found:
+            return found
+    return []
 
 
 def refuse_rewriting_a_fitted_day(
@@ -249,7 +253,7 @@ def refuse_rewriting_a_fitted_day(
             "value": float(len(changed)),
             "unit": "count",
             "n_floor": 0,
-            "status": "WARN",
+            "status": "WATCH",
             "status_reason": (
                 f"{feature_key} rewritten on purpose under {named}; refit that week "
                 "before the next serve.daily"
@@ -273,9 +277,12 @@ def serialize_panel(panel: pd.DataFrame) -> bytes:
     return buffer.getvalue()
 
 
-def write_panel(ctx: RunContext, panel: pd.DataFrame, key: str) -> bytes:
-    """Serialize ``panel`` to parquet, write it, and record it as an output."""
-    payload = serialize_panel(panel)
+def write_panel(
+    ctx: RunContext, panel: pd.DataFrame, key: str, payload: bytes | None = None
+) -> bytes:
+    """Serialize ``panel`` to parquet (or take ``payload``, its serialization),
+    write it, and record it as an output."""
+    payload = serialize_panel(panel) if payload is None else payload
     ctx.record_output(key, payload, schema_version="panel.v1")
     return payload
 
@@ -556,14 +563,16 @@ def run_daily(
     feature_version = registry["feature_version"]
 
     feature_key = features_key(feature_version, trading_day.isoformat())
+    # One serialization, so the bytes the guard hashed are the bytes written.
+    feature_payload = serialize_panel(features)
     refuse_rewriting_a_fitted_day(
         ctx,
         feature_key,
-        serialize_panel(features),
+        feature_payload,
         trading_day,
         rewrite_fitted_day=rewrite_fitted_day,
     )
-    write_panel(ctx, features, feature_key)
+    write_panel(ctx, features, feature_key, feature_payload)
 
     registry_key = feature_registry_key(feature_version)
     ctx.record_output(

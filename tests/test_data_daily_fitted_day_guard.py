@@ -95,8 +95,14 @@ class TestTheGuard:
         fit = _file_fit(store, cycle_date, first["key"], first["sha256"])
         ctx = _compile(store, _nudged(market, cycle_date), cycle_date, rewrite=True)
         metric = next(m for m in ctx.metrics if m["name"] == "data.daily.fitted_day_rewritten")
-        assert metric["status"] == "WARN" and fit in metric["status_reason"]
+        assert metric["status"] == "WATCH" and fit in metric["status_reason"]
         assert sha256_hex(store.get_bytes(first["key"])) != first["sha256"]
+        # The filed run is ok and keeps the metric and the output: a status outside the manifest's
+        # vocabulary would have filed a failed run with neither.
+        filed = json.loads(store.get_bytes(manifest_key("data.daily", cycle_date.isoformat())))
+        assert filed["status"] == "ok"
+        assert any(m["name"] == "data.daily.fitted_day_rewritten" for m in filed["metrics"])
+        assert any(o["key"] == first["key"] for o in filed["outputs"])
 
 
 class TestWhichFitsCount:
@@ -108,6 +114,15 @@ class TestWhichFitsCount:
         newest = _file_fit(store, dt.date(2026, 12, 4), self.KEY, "new")
         _file_fit(store, dt.date(2026, 11, 20), self.KEY, "before")
         assert fits_that_read(store, self.KEY, self.DAY) == [(newest, "new")]
+
+    def test_a_newer_week_that_did_not_read_the_day_does_not_hide_the_fit_that_did(
+        self, store
+    ) -> None:
+        """The weekly fits U and R before M: until M's new week is filed, the last M fit serves."""
+        serving = _file_fit(store, dt.date(2026, 11, 27), self.KEY, "m-read")
+        _file_fit(store, dt.date(2026, 12, 4), "features/vX/2026-12-04.parquet", "u", "u")
+        _file_fit(store, dt.date(2026, 12, 4), "features/vX/2026-12-04.parquet", "r", "r")
+        assert fits_that_read(store, self.KEY, self.DAY) == [(serving, "m-read")]
 
     def test_a_superseded_fit_serves_nothing(self, store) -> None:
         _file_fit(store, self.DAY, self.KEY, "gone", discriminator="m.superseded-01ABC")
