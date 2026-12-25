@@ -1,22 +1,8 @@
-"""Declared source boundaries — `alpha-engine-config-I10721`.
+"""Declared source boundaries: the first session on which each source could have data.
 
-The measured failure these tests pin, 2026-09-17 against the live layer
-`features/v553618c991dd/` (1,180 sessions, 2022-01-03..2026-09-16):
-
-`check_feature_layer_completeness` read RED and named session **2022-01-03**,
-the first session of history, where no fundamentals snapshot can be admissible
-by construction. It named that session every time, because the worst-session
-tie-break maximises the number of dead columns and a head-of-history boundary
-has every source-derived column dead at once — no downstream defect can
-exceed it. Sitting inside the same RED, invisible, were 92 sessions
-(2025-07-09..2025-11-14) whose fundamentals were dead because an EDGAR re-heal
-chunk died four minutes into its range. The hole survived for three days
-because the row that would have lit was already lit, permanently and
-correctly, for a reason nobody could act on.
-
-`TestTheDefectIsNotHiddenBehindTheBoundary` is the load-bearing case: it
-builds a layer with BOTH bands and asserts the reading names the defect one.
-Deleting the boundary declaration makes it fail.
+Columns are always dead before their source begins. Without the boundary, that permanent band is
+the worst session and hides a real defect. `TestTheDefectIsNotHiddenBehindTheBoundary` builds a
+layer with both bands and asserts the reading names the defect.
 """
 
 from __future__ import annotations
@@ -43,8 +29,7 @@ from crucible.store import LocalStore
 
 LIVE_VERSION = "vtestboundaries"
 
-#: The sixteen fundamental columns and the three institutional ones that the
-#: live layer reads dead across `alpha-engine-config-I10721`'s band.
+#: The sixteen fundamental and three institutional columns seen dead together in a real layer.
 _FUNDAMENTAL_DEAD = (
     "roe_ratio",
     "debt_to_equity_div2_ratio",
@@ -89,10 +74,8 @@ def _put(store: LocalStore, day: str, null_columns: tuple[str, ...] = ()) -> Non
 
 class TestTheDeclarationItself:
     def test_every_vendor_fundamental_field_is_bound_by_the_fundamental_boundary(self) -> None:
-        """A field added to `FUNDAMENTAL_FIELD_COLUMNS` that is NOT declared
-        here would read as a defect on every pre-2022-01-04 session. That is
-        the safe direction, and this test exists so the divergence is loud
-        rather than discovered from a red board.
+        """An undeclared field would read as a defect on every earlier session; this names it
+        first.
         """
         for column in FUNDAMENTAL_FIELD_COLUMNS.values():
             boundary = boundary_for_column(column)
@@ -107,20 +90,15 @@ class TestTheDeclarationItself:
 
     def test_a_pillar_inherits_the_latest_boundary_among_its_components(self) -> None:
         """`stewardship_pillar_pct` reads `payout_ratio` (2022-01-04) and
-        `institutional_accumulation_raw` (2022-11-15). It is measurable only
-        from the later, and a boundary that took the earlier would excuse the
-        pillar over ten months it genuinely could not be computed for — the
-        exact band `alpha-engine-config-I10721` measured as by-design.
+        `institutional_accumulation_raw` (2022-11-15), so it is measurable only from the later
+        date.
         """
         boundary = boundary_for_column("stewardship_pillar_pct")
         assert boundary is not None
         assert boundary.first_measurable_session == dt.date(2022, 11, 15)
 
     def test_a_price_only_pillar_carries_no_boundary_at_all(self) -> None:
-        """`momentum_pillar_pct` and `defensiveness_pillar_pct` are built from
-        the price panel, which has history everywhere the layer does. Dead on
-        any session is a defect on every session.
-        """
+        """Prices exist wherever the layer does, so a dead session is always a defect."""
         price_only = (
             "momentum_pillar_pct",
             "defensiveness_pillar_pct",
@@ -131,10 +109,7 @@ class TestTheDeclarationItself:
             assert boundary_for_column(pillar) is None
 
     def test_no_boundary_is_open_ended(self) -> None:
-        """Every declared boundary names a real date and a reason with its
-        evidence — a boundary without them is a suppression list
-        (`crucible/AGENTS.md` rule 4) wearing a detector's clothes.
-        """
+        """A boundary without a real date and a reason would be a suppression list."""
         assert DECLARED_SOURCE_BOUNDARIES
         for boundary in DECLARED_SOURCE_BOUNDARIES:
             assert isinstance(boundary.first_measurable_session, dt.date)
@@ -150,16 +125,13 @@ class TestExplainDeadColumns:
         assert [b.group for b in applied] == ["fundamental"]
 
     def test_the_same_column_dead_ON_its_boundary_is_a_defect(self) -> None:
-        """The boundary is the FIRST measurable session, so it explains
-        nothing on that session itself. An off-by-one the other way would
-        excuse a real dead session at the head of every band.
-        """
+        """The boundary is the first measurable session, so it excuses nothing on that day."""
         unexplained, explained, _ = explain_dead_columns("2022-01-04", ("roe_ratio",))
         assert unexplained == ("roe_ratio",)
         assert explained == ()
 
     def test_a_column_dead_long_after_its_boundary_is_a_defect(self) -> None:
-        """`alpha-engine-config-I10721`'s band, in one call."""
+        """A boundary excuses nothing after its date."""
         unexplained, explained, _ = explain_dead_columns("2025-09-15", _FUNDAMENTAL_DEAD)
         assert unexplained == tuple(sorted(_FUNDAMENTAL_DEAD))
         assert explained == ()
@@ -174,11 +146,10 @@ class TestExplainDeadColumns:
 
 
 class TestTheDefectIsNotHiddenBehindTheBoundary:
-    """The `alpha-engine-config-I10721` shape, end to end."""
+    """A real defect band and an expected one in the same layer, end to end."""
 
     def test_the_reading_names_the_defect_band_not_the_boundary_band(self, store) -> None:
-        # The by-design band: every source-derived column dead, before both
-        # boundaries. This is the session the old tie-break always picked.
+        # The expected band, before both boundaries: every source-derived column is dead.
         _put(store, "2022-01-03", _FUNDAMENTAL_DEAD + ("institutional_accumulation_raw",))
         # The defect band: the same fundamentals dead, 3.5 years later.
         _put(store, "2025-09-15", _FUNDAMENTAL_DEAD)
@@ -194,9 +165,7 @@ class TestTheDefectIsNotHiddenBehindTheBoundary:
         assert "boundaries, not defects" in reading.detail
 
     def test_a_layer_whose_only_dead_band_is_declared_reads_green_and_says_so(self, store) -> None:
-        """GREEN, never silent: the boundary band is named in the detail, so
-        "no data" is stated rather than rendered as health (principle 7).
-        """
+        """The detail names the band, so missing data is not shown as plain health."""
         _put(store, "2022-01-03", _FUNDAMENTAL_DEAD + ("institutional_accumulation_raw",))
         _put(store, "2022-06-01", ("institutional_accumulation_raw", "stewardship_pillar_pct"))
         _put(store, "2026-09-16")
@@ -212,11 +181,8 @@ class TestTheDefectIsNotHiddenBehindTheBoundary:
     def test_mutation_without_the_boundary_the_reading_names_the_unfixable_band(
         self, store
     ) -> None:
-        """The load-bearing mutation: with boundaries removed from the
-        classification, the same two-band layer reports 2022-01-03 — a true,
-        permanent, unactionable RED — and the 2025 defect appears only as one
-        date in a list. That is the state the live board was in on
-        2026-09-17, and it is what this module changes.
+        """With no boundaries, the same layer reports 2022-01-03, which nobody can fix, and the 2025
+        defect is only one date in a list.
         """
         _put(store, "2022-01-03", _FUNDAMENTAL_DEAD + ("institutional_accumulation_raw",))
         _put(store, "2025-09-15", _FUNDAMENTAL_DEAD)

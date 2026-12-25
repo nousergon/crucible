@@ -1,7 +1,4 @@
-"""One artifact, one pointer, one verified flip — asserted, not described.
-
-Normative source: plan §4.11.
-"""
+"""One artifact, one pointer, one verified flip."""
 
 from __future__ import annotations
 
@@ -44,17 +41,10 @@ SHA_B = "b" * 40
 
 
 class _FakeS3Client:
-    """Just enough of the boto3 S3 surface for the Object Lock test below.
+    """Just enough of boto3's S3 client to show that the Object Lock is requested on the PUT itself.
 
-    Deliberately NOT `tests/conftest.py`'s `FakeS3` fixture: this module owns
-    only `crucible/release.py`'s tests, and Object Lock kwargs on `put_object`
-    are not part of that shared fake's boto3 surface — adding them there
-    would edit a fixture other tests in this suite depend on. This fake
-    exists to prove one thing: that `ObjectLockMode` / `ObjectLockRetainUntilDate`
-    are requested ON THE SAME `put_object` call that writes the bytes
-    (alpha-engine-config-I9787), not via a separate follow-up call — there is
-    no `put_object_retention` method here at all, so a source path that still
-    called it would fail with an `AttributeError`, not silently no-op.
+    Separate from the shared `FakeS3`, which has no lock arguments. There is no
+    `put_object_retention`, so a separate lock call would fail.
     """
 
     def __init__(self) -> None:
@@ -63,10 +53,7 @@ class _FakeS3Client:
 
     def put_object(self, **kw) -> dict:
         self.objects[kw["Key"]] = kw["Body"]
-        # The I9787 fix: the lock rides ON the PUT itself. There is no
-        # `put_object_retention` method on this fake any more — a call to it
-        # would be an AttributeError, which is a stronger proof that nothing
-        # in the source calls it than merely asserting it was not invoked.
+        # The lock goes on the PUT; see the class docstring.
         if "ObjectLockMode" in kw or "ObjectLockRetainUntilDate" in kw:
             self.retentions[kw["Key"]] = {
                 "Mode": kw.get("ObjectLockMode"),
@@ -167,19 +154,10 @@ class TestLayout:
 
 
 class TestPipInstallableWheelName:
-    """alpha-engine-config-I9908: no wheel this pipeline ever published was
-    pip-installable — `crucible-{sha}-py3-none-any.whl` under either name
-    the workflow ever gave it, because a 40-hex git sha is not a PEP 440
-    version. These assert the replacement filename actually installs under
-    pip's own naming rules, not merely that it "looks different".
-    """
+    """pip refuses a wheel whose version is not PEP 440, and a bare git sha is not one."""
 
     def test_wheel_filename_is_a_pep440_legal_wheel_name(self) -> None:
-        """The single fact `deploy.yml`'s console evidence proves is FALSE
-        for the old name: `pip` refuses a wheel filename whose version
-        segment is not PEP 440. `packaging` is the same library pip uses to
-        parse one, so this is pip's own acceptance test, not a guess at its
-        rules."""
+        """Parsed with `packaging`, the library pip itself uses."""
         from packaging.utils import parse_wheel_filename
 
         name, version, build, tags = parse_wheel_filename(wheel_filename_for(SHA_A))
@@ -191,8 +169,7 @@ class TestPipInstallableWheelName:
         assert wheel_filename_for(SHA_A) != wheel_filename_for(SHA_B)
 
     def test_wheel_filename_embeds_a_recoverable_sha_prefix(self) -> None:
-        """Round-trippable by eye — an operator reading the S3 console sees
-        which commit a wheel came from without opening release.json."""
+        """An operator looking at the S3 console can see which commit a wheel came from."""
         assert SHA_A[:12] in wheel_filename_for(SHA_A)
 
     def test_wheel_key_uses_the_pep440_filename(self) -> None:
@@ -205,14 +182,9 @@ class TestPipInstallableWheelName:
             wheel_filename_for("not-a-sha")
 
     def test_base_version_matches_pyproject(self) -> None:
-        """`deploy.yml` writes `{pyproject base version}+g<sha12>` into
-        `pyproject.toml` at build time and never commits the edit (plan
-        §4.11 / I9908: "no committed pyproject change per release") — this
-        module's own `_BASE_VERSION` has to independently agree with the
-        CHECKED-IN version for the two derivations to ever produce the same
-        filename. A drift here is silent until the next deploy's install
-        proof fails against a filename the S3 upload used a different base
-        for."""
+        """`deploy.yml` builds the version from `pyproject.toml` and this module from
+        `_BASE_VERSION`. If they differ, the next deploy's install proof fails.
+        """
         import tomllib
         from pathlib import Path
 
@@ -224,28 +196,18 @@ class TestPipInstallableWheelName:
         assert release_module._BASE_VERSION == pyproject["project"]["version"]
 
     def test_the_release_lock_sweep_pattern_matches_the_new_wheel_name(self) -> None:
-        """PR56's `release_lock_sweep._RELEASE_OBJECT_RE` filters
-        `list_keys("releases/")` down to identity objects — a wheel keyed by
-        a name it does not recognize is silently EXCLUDED from every
-        finding, not flagged UNMET, which is a worse failure than a crash:
-        the sweep reports fewer findings and looks healthier. This is the
-        regression test the issue's "it needs no change — assert that with
-        a test" line asks for; the fix here widened the pattern to any
-        `crucible-*.whl`, since the literal sha-in-filename backreference
-        cannot match a version-named wheel."""
+        """The lock sweep silently skips names it does not recognize, so an unmatched wheel would
+        make it look healthier.
+        """
         from crucible.release_lock_sweep import _RELEASE_OBJECT_RE
 
         assert _RELEASE_OBJECT_RE.match(wheel_key(SHA_A))
-        # And the OLD (pre-I9908) naming, still published under some
-        # existing prefixes, keeps matching too — the sweep must not stop
-        # covering history the moment it starts covering the future.
+        # Older releases still use this name, and the sweep must keep covering them.
         assert _RELEASE_OBJECT_RE.match(f"releases/{SHA_A}/crucible-{SHA_A}-py3-none-any.whl")
 
 
 class TestReleaseRecordVersioning:
-    """alpha-engine-config-I9908: the reader accepts release.v2 (this
-    schema's predecessor) and release.v3 (current), and refuses release.v1
-    by name."""
+    """The reader accepts the older release schemas from v2 on and refuses release.v1 by name."""
 
     def _v2_payload(self, sha: str = SHA_A) -> dict:
         return {
@@ -258,9 +220,9 @@ class TestReleaseRecordVersioning:
         }
 
     def test_v3_round_trips(self) -> None:
-        """A pre-wheelhouse record still reads back byte-for-byte: rollback
-        addressing and the smoke's pointed-release branch read v3 releases
-        (alpha-engine-config-I10812 kept v3 readable, refused to install)."""
+        """A record from before wheelhouses still reads back unchanged, because rollback needs
+        it.
+        """
         record = ReleaseRecord(
             schema_version="release.v3",
             sha=SHA_A,
@@ -301,15 +263,12 @@ class TestReleaseRecordVersioning:
             )
 
     def test_v2_is_accepted_and_gets_the_legacy_wheel_filename_synthesized(self) -> None:
-        """A v2 record's wheel was published under
-        `crucible-{sha}-py3-none-any.whl` — the unpip-installable name this
-        whole issue exists to retire. The synthesized `wheel_filename` must
-        be THAT name, not a v3-shaped guess: nothing was ever written at
-        the v3 path for a v2 release."""
+        """A v2 wheel was published only under `crucible-{sha}-py3-none-any.whl`, so that name is
+        filled in.
+        """
         record = parse_release_record(self._v2_payload())
         assert record.wheel_filename == f"crucible-{SHA_A}-py3-none-any.whl"
-        # Normalised to v3, the last pre-wheelhouse schema — never to v4, which
-        # would claim a wheelhouse no v2 release ever published.
+        # Read as v3, never v4, which would claim a wheelhouse no v2 release had.
         assert record.schema_version == "release.v3"
         assert record.wheelhouse is None
 
@@ -327,11 +286,8 @@ class TestReleaseRecordVersioning:
 
 
 class TestObjectLock:
-    """§4.11's immutability claim, defended past the writer (I9782).
-
-    `assert_immutable_write` (`TestImmutability` below) refuses a differing
-    overwrite from THIS code path; these tests are for the layer that
-    defends against a writer that skips this module entirely.
+    """Object Lock protects a release from writers that bypass this module; `TestImmutability`
+    covers this module's own check.
     """
 
     def test_publish_locks_the_wheel_and_release_json_in_governance_mode(self) -> None:
@@ -346,34 +302,26 @@ class TestObjectLock:
             assert retention["RetainUntilDate"] > dt.datetime(2026, 8, 28, 21, 0, tzinfo=dt.UTC)
 
     def test_the_pointer_is_never_locked(self) -> None:
-        """`releases/current` is a pointer, mutable by design, moved by
-        conditional PUT — the exact opposite of what Object Lock defends."""
+        """`releases/current` must be able to move, so it is never locked."""
         client = _FakeS3Client()
         store = S3Store("bucket", "crucible", client=client)
         _published(store)
         pin(store, SHA_A, target=None, expect=ETAG_ABSENT)
         assert f"crucible/{POINTER_KEY}" not in client.retentions
-        # And no PUT to the pointer's key was ever asked to lock the wheel's key
-        # or vice versa — the two writes go through entirely separate calls.
+        # The pointer must stay unlocked, or it could not move.
         assert all(key != f"crucible/{POINTER_KEY}" for key in client.retentions)
 
     def test_object_lock_is_never_requested_off_s3(self, tmp_path) -> None:
-        """`LocalStore` has no Object Lock concept; the helper is a no-op
-        there rather than an error, so the laptop/test backend needs no
-        special-casing."""
+        """`LocalStore` has no Object Lock, so the helper does nothing there."""
         store = LocalStore(tmp_path)
         _published(store)  # would raise on any attempt to reach a client
 
 
 class TestPointer:
     def test_pinning_to_an_unpublished_sha_is_refused(self, tmp_path) -> None:
-        """A pointer to an artifact that is not there is stale the moment it
-        is written.
-
-        The message names the ABSENT `release.json`, not a derived wheel path:
-        a sha with no release record was never published at all, and quoting a
-        v3-shaped wheel key for it would send an operator hunting for an object
-        that never existed (alpha-engine-config-I9917 item 1)."""
+        """The message names the missing `release.json`. A guessed wheel path would send an operator
+        after an object that never existed.
+        """
         with pytest.raises(StaleReleasePointerError, match="was never published"):
             pin(LocalStore(tmp_path), SHA_A)
 
@@ -384,11 +332,7 @@ class TestPointer:
         assert current_release(store) == SHA_A
 
     def test_a_pointer_missing_sha_raises_named_at_the_boundary(self, tmp_path) -> None:
-        """`alpha-engine-config-I9847` (wave 2): `read_pointer` used to hand
-        back `payload["sha"]` off the raw dict — a pointer written without
-        `sha` reached `current_release`/`resolve_release` as a bare
-        `KeyError`. Now validated through `ReleasePointerDocument`, and the
-        refusal names the field and the document."""
+        """The refusal names the field and the document, not a bare `KeyError`."""
         store = LocalStore(tmp_path)
         store.put_bytes(
             POINTER_KEY,
@@ -448,9 +392,7 @@ class TestStalePointer:
             resolve_release(LocalStore(tmp_path))
 
     def test_a_pointer_to_a_deleted_release_is_a_named_failure(self, tmp_path) -> None:
-        """§10.7 fault 4. A job that installed nothing and carried on would
-        run whatever was already on the box — the silent version of every
-        deploy bug."""
+        """A job that installed nothing and carried on would run whatever was already on the box."""
         store = LocalStore(tmp_path)
         _published(store)
         pin(store, SHA_A, target=None)
@@ -460,29 +402,16 @@ class TestStalePointer:
 
 
 class TestAPriorReleaseIsStillAddressable:
-    """alpha-engine-config-I9917 item 1. `resolve_release` and `pin` derived
-    the wheel name from the sha (`wheel_key`), which is the v3 name only.
+    """A release published under the legacy wheel name must still resolve and pin.
 
-    Every release published before alpha-engine-config-I9908's fix is stored
-    under the legacy `crucible-{sha40}-py3-none-any.whl` name, so a rollback
-    to one was refused with "no wheel at
-    releases/{sha}/crucible-0.1.0+g{sha12}-py3-none-any.whl" — which reads to
-    an operator mid-rollback as "somebody deleted the object", not "this
-    release predates the naming fix". The rollback target is exactly the
-    releases that predate the fix, so this was wrong in the only case it was
-    reached for.
-
-    The real filename is recorded in that release's own `release.json`
-    (`ReleaseRecord.wheel_filename`, synthesized for a v2 document by
-    `parse_release_record`), which is what `track_c._verify_release_artifacts`
-    already reads. Both call sites now resolve through it.
+    The name comes from the release's own `release.json`. Deriving it from the sha would refuse a
+    rollback to any older release.
     """
 
     def _publish_a_v2_release(self, store, tmp_path, sha: str = SHA_B) -> str:
-        """Lay down a pre-I9908 release by hand: a `release.v2` document and a
-        wheel at the LEGACY key. `publish_release` cannot write one — it emits
-        the current schema — and a fixture that wrote the v3 shape would not
-        reproduce the bug at all."""
+        """Write a `release.v2` record and its wheel at the legacy key by hand, since
+        `publish_release` only writes newer schemas.
+        """
         legacy_name = f"crucible-{sha}-py3-none-any.whl"
         legacy_key = f"releases/{sha}/{legacy_name}"
         wheel = b"PK\x03\x04 legacy wheel bytes"
@@ -525,9 +454,9 @@ class TestAPriorReleaseIsStillAddressable:
             published_wheel_key(store, SHA_A)
 
     def test_a_published_release_whose_wheel_was_deleted_names_the_real_key(self, tmp_path) -> None:
-        """`release.json` survives, the wheel does not: the refusal quotes the
-        LEGACY key the object actually occupied, so the operator looks in the
-        right place."""
+        """The refusal quotes the legacy key the wheel had, so the operator looks in the right
+        place.
+        """
         store = LocalStore(tmp_path)
         legacy_key = self._publish_a_v2_release(store, tmp_path)
         (tmp_path / legacy_key).unlink()
@@ -537,9 +466,7 @@ class TestAPriorReleaseIsStillAddressable:
         assert wheel_key(SHA_B) not in str(excinfo.value)
 
     def test_a_current_release_still_resolves_through_its_own_record(self, tmp_path) -> None:
-        """The v3 path is not special-cased — it goes through the same lookup,
-        so there is one resolution rule rather than a fast path and a fallback
-        that can disagree."""
+        """New releases use the same lookup, so there is only one rule."""
         store = LocalStore(tmp_path)
         record = _published(store)
         assert published_wheel_key(store, SHA_A) == wheel_key_for(SHA_A, record.wheel_filename)
@@ -548,15 +475,8 @@ class TestAPriorReleaseIsStillAddressable:
 
 
 class TestARecordUnderTheWrongPrefixIsRefusedByName:
-    """alpha-engine-config-I9932 finding 1. `published_wheel_key` read
-    `release.json` and built a wheel key from it WITHOUT checking the record
-    described the sha it was read for — the guard `track_c`'s smoke and
-    `deploy`'s publish both carried. A `release.json` copied under another
-    sha's prefix therefore resolved to a wheel key for a build that was never
-    published there, and `pin` / `resolve_release` refused with "no wheel at
-    <wrong key>" — a message about an object that was never supposed to exist.
-    Now one resolver (`resolve_published_wheel`) carries the guard for every
-    caller, and refuses by name.
+    """A `release.json` copied under another sha's prefix must be refused by name, not reported as a
+    missing wheel.
     """
 
     def _cross_wire(self, store) -> None:
@@ -599,9 +519,9 @@ class TestARecordUnderTheWrongPrefixIsRefusedByName:
         assert issubclass(ReleaseRecordMismatchError, ValueError)
 
     def test_the_resolver_hands_back_the_record_and_the_bytes_it_read(self, tmp_path) -> None:
-        """`track_c`'s smoke records the release.json bytes as lineage; the
-        resolver returns them so the smoke does not read the object twice and
-        risk recording bytes other than the ones it parsed."""
+        """The smoke records these bytes as lineage. A second read could record bytes it never
+        parsed.
+        """
         store = LocalStore(tmp_path)
         record = _published(store)
         published = resolve_published_wheel(store, SHA_A)
@@ -663,20 +583,12 @@ class TestSmokeGate:
 
 
 class TestImmutability:
-    """§4.11 claims "immutable versioned artifacts", and the whole rollback
-    story rests on it: `crucible release.pin <prior-sha>` is a rollback only
-    if the wheel under that prefix is still the wheel that was tested.
-
-    The IAM grant is `s3:PutObject` on `crucible/releases/*` with no Object
-    Lock, so nothing below the application layer prevents an overwrite. These
-    are the application half; the CloudFormation half lives in
-    `nous-ergon-ops`.
-    """
+    """Rolling back to a sha is safe only if its wheel is still the one that was tested."""
 
     def test_republishing_a_sha_with_different_bytes_is_refused(self, tmp_path) -> None:
-        """A `workflow_dispatch` re-run for the same sha rebuilds the wheel.
-        Overwriting it changes the artifact a prior consumer installed, and
-        `release.json.wheel_sha256` changes under it."""
+        """A re-run for the same sha rebuilds the wheel, and overwriting would change what is
+        installed.
+        """
         store = LocalStore(tmp_path)
         _published(store)
         original = store.get_bytes(wheel_key(SHA_A))
@@ -693,9 +605,9 @@ class TestImmutability:
         assert store.get_bytes(wheel_key(SHA_A)) == original
 
     def test_the_refusal_names_the_operation_that_is_correct_instead(self, tmp_path) -> None:
-        """Re-promoting an existing build is `release.pin` and needs no
-        rebuild; publishing different bytes needs a new commit. Neither is
-        "retry the deploy", so the message has to say which."""
+        """Promoting an existing build needs `release.pin`, and different bytes need a new commit.
+        Retrying the deploy fixes neither, so the message says which.
+        """
         store = LocalStore(tmp_path)
         _published(store)
         with pytest.raises(ReleaseImmutabilityError, match="release.pin"):
@@ -734,15 +646,9 @@ class TestImmutability:
         assert store.exists(wheel_key(SHA_A))
 
     def test_a_republish_with_different_provenance_is_still_a_no_op(self, tmp_path) -> None:
-        """alpha-engine-config-I9786, reproduced exactly. Live evidence: run
-        33572214728 published, smoked and flipped; the immediate re-run of
-        the SAME commit failed with a `ReleaseImmutabilityError` even though
-        the wheel was byte-identical, because `release.json` carried
-        `built_at`, `workflow_run_url` and `test_summary` — three fields
-        that move on every run. A `workflow_dispatch` re-run never repeats
-        `now`, the run id or the test line; this asserts a re-run that
-        varies exactly those three (and nothing else) is a clean no-op, not
-        the guaranteed failure that was measured live."""
+        """A re-run of the same commit changes only the time, run URL and test summary, and must not
+        fail as an immutability error.
+        """
         store = LocalStore(tmp_path)
         publish_release(
             store,
@@ -757,9 +663,7 @@ class TestImmutability:
         )
         original_release_json = store.get_bytes(release_json_key(SHA_A))
         original_wheel = store.get_bytes(wheel_key(SHA_A))
-        # A second, immediate `workflow_dispatch`: same commit, same wheel
-        # bytes, but a different run id, a different instant and a different
-        # (still-passing) test line — must NOT raise.
+        # Same commit and wheel, with a different run id, time and test line.
         publish_release(
             store,
             sha=SHA_A,
@@ -773,8 +677,7 @@ class TestImmutability:
         )
         assert store.get_bytes(release_json_key(SHA_A)) == original_release_json
         assert store.get_bytes(wheel_key(SHA_A)) == original_wheel
-        # Both attempts are reconstructible: two provenance records, not one
-        # overwriting the other.
+        # Each attempt keeps its own provenance record.
         first = json.loads(store.get_bytes(provenance_key(SHA_A, "33572214728", "1")))
         second = json.loads(store.get_bytes(provenance_key(SHA_A, "33572299999", "1")))
         assert first["workflow_run_url"].endswith("33572214728")
@@ -782,10 +685,7 @@ class TestImmutability:
         assert first["test_summary"] != second["test_summary"]
 
     def test_a_republish_with_genuinely_different_bytes_still_raises(self, tmp_path) -> None:
-        """The other half of I9786: the guard is correct and must not be
-        weakened. Two different run ids AND a rebuilt wheel — this is the
-        "differing wheel for a published sha" case the issue says stays the
-        hard error it is today."""
+        """A new run id must not excuse a rebuilt wheel."""
         store = LocalStore(tmp_path)
         publish_release(
             store,
@@ -810,14 +710,9 @@ class TestImmutability:
     def test_two_provenance_writes_naming_the_same_attempt_with_differing_bytes_raise(
         self, tmp_path
     ) -> None:
-        """alpha-engine-config-I9817: before this fix, the provenance write
-        at the end of `publish_release` was a bare, unchecked
-        `store.put_bytes` — `provenance_key` already refuses an empty
-        `run_id`/`run_attempt`, so two DIFFERENT attempts never collide, but
-        two invocations naming the SAME `run_id`/`run_attempt` and
-        describing the attempt differently silently overwrote each other.
-        The provenance record is the only durable trace that a given attempt
-        happened, so that silent overwrite must become a refusal."""
+        """The provenance record is the only lasting trace of an attempt, so a different one for the
+        same attempt must raise and not overwrite it.
+        """
         store = LocalStore(tmp_path)
         publish_release(
             store,
@@ -837,9 +732,7 @@ class TestImmutability:
                 sha=SHA_A,
                 wheel=b"PK\x03\x04 wheel bytes",
                 lockfile=b"# uv.lock",
-                # Same run_id/run_attempt as above; a DIFFERENT test_summary
-                # is enough to make the record of "what happened during this
-                # attempt" disagree with itself.
+                # The same attempt with a different test_summary contradicts the first record.
                 test_summary="a different test run entirely",
                 workflow_run_url="https://github.com/nousergon/crucible/actions/runs/1",
                 run_id="1",
@@ -849,9 +742,9 @@ class TestImmutability:
         assert store.get_bytes(provenance_key(SHA_A, "1", "1")) == original
 
     def test_the_comparison_is_on_the_bytes_not_on_a_recorded_digest(self, tmp_path) -> None:
-        """The thing being protected is precisely the case where a recorded
-        claim and the object have diverged, so a digest the writer supplies
-        about its own payload cannot be the comparison."""
+        """A digest the writer supplies may not match the object, so it cannot be what is
+        compared.
+        """
         store = LocalStore(tmp_path)
         store.put_bytes("releases/x", b"one")
         assert assert_immutable_write(store, "releases/x", b"one") is False
@@ -861,29 +754,23 @@ class TestImmutability:
 
 
 class TestIdentityProvenanceSplit:
-    """alpha-engine-config-I9786's shape, asserted directly: `release.json`
-    carries only what is a deterministic function of the commit; the fields
-    that move on every run live in a separate, per-attempt provenance
-    record that is never immutable-checked ACROSS distinct attempts (see
-    `TestImmutability.test_a_republish_with_different_provenance_is_still_a_no_op`
-    above) but IS checked within one attempt's own key
-    (`TestImmutability.test_two_provenance_writes_naming_the_same_attempt_with_differing_bytes_raise`,
-    alpha-engine-config-I9817)."""
+    """`release.json` holds only what the commit determines. Fields that change on every run live in
+    a provenance record per attempt.
+    """
 
     def test_release_json_carries_no_provenance_field(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
         _published(store)
         payload = json.loads(store.get_bytes(release_json_key(SHA_A)))
-        # Moved to release_provenance.v1 by alpha-engine-config-I9786 (historical
-        # citation, not a phase pointer — alpha-engine-config-I9839).
+        # These live in the provenance record.
         for field_name in ("built_at", "workflow_run_url", "test_summary"):
             assert field_name not in payload, (
                 f"{field_name!r} must not reappear in the immutable identity record "
                 "— its presence is exactly what made two builds of the same commit "
                 "byte-unequal."
             )
-        # `publish_release` is the pre-wheelhouse helper (alpha-engine-config-
-        # I10812); the production publisher writes RELEASE_SCHEMA_VERSION.
+        # `publish_release` writes the schema without a wheelhouse; the production publisher writes
+        # RELEASE_SCHEMA_VERSION.
         assert payload["schema_version"] == "release.v3"
         assert RELEASE_SCHEMA_VERSION == "release.v4"
 
@@ -911,10 +798,7 @@ class TestIdentityProvenanceSplit:
             provenance_key(SHA_A, "9", "")
 
     def test_publish_validates_the_identity_record_against_its_own_schema(self, tmp_path) -> None:
-        """M0 discipline: a writer that could emit a non-conformant document
-        would defeat the schema this module ships alongside it — the same
-        contract test crucible.champion and crucible.manifest carry for
-        their own artifact shapes."""
+        """A writer that could emit an invalid document would defeat the schema."""
         from crucible.release import _validate_release_artifact
 
         store = LocalStore(tmp_path)
@@ -948,22 +832,10 @@ class TestIdentityProvenanceSplit:
 
 
 class TestValidationIsStructuralNotPerCaller:
-    """alpha-engine-config-I9814's blocking finding: the two schemas were
-    enforced only inside `publish_release`, a function with zero non-test
-    callers — `crucible.deploy._publish`, the writer `deploy.yml` actually
-    invokes, built both records by dataclass kwargs and never validated.
+    """Building either record validates it, whoever the caller is.
 
-    The fix moves validation onto the dataclasses themselves
-    (`ReleaseRecord.__post_init__` / `ReleaseProvenance.__post_init__`), so
-    the property to assert is not "the writers I know about validate" —
-    that was already true of `publish_release` and the finding still landed
-    — it is "constructing either dataclass validates, independent of the
-    call site". These tests construct the dataclasses DIRECTLY, the way a
-    future third writer nobody has reviewed yet would, without going
-    through `publish_release` or `crucible.deploy` at all. If a future
-    change moves validation back onto a specific function instead of the
-    type, these fail — which is the point: the type is the only call site
-    that cannot be skipped by writing a new one.
+    The tests construct the dataclasses directly, so they fail if validation moves into one
+    writer that another could skip.
     """
 
     def test_constructing_a_release_record_directly_validates(self) -> None:
@@ -990,8 +862,7 @@ class TestValidationIsStructuralNotPerCaller:
             )
 
     def test_a_conformant_construction_of_both_still_succeeds(self) -> None:
-        """The structural guard must not become a suppression collection of
-        its own — a correct document still constructs cleanly."""
+        """Validation must not refuse a correct document."""
         record = ReleaseRecord(
             schema_version="release.v3",
             sha=SHA_A,

@@ -1,37 +1,19 @@
-"""The daily chain: `data.daily`, then `serve.daily` m, u, s, one writer at a time.
+"""The daily chain: `data.daily`, then `serve.daily` m, u, s, one writer at a time
+(`alpha-engine-config-I12020`).
 
-`alpha-engine-config-I12020`. Measured 2026-10-07 and 2026-10-08:
-nousergon-data's EOD collection failed and its heals did not converge until a
-manual fix, so the ArcticDB append (D32) landed at 04:07Z and 03:18Z. The
-`data-daily` schedule had already fired at 01:15Z with no retry and failed
-(`MissingSourceError`, no rows for the day), the `serve-daily-*` schedules then
-failed for missing features, and two paper sessions were lost with the day's
-data sitting in the store.
+These jobs run when their input LANDS: the collection's success event dispatches `data.daily
+--skip-if-ok --then-serve`, and the fixed-time schedules are backstops. One session therefore has
+several starters, which is safe only with two rules:
 
-The fix is that these jobs run when their input LANDS, not only at a clock
-time. nous-ergon-ops `crucible-v2.yaml` now also dispatches
-`data.daily --skip-if-ok --then-serve` on the collection state machine's own
-SUCCEEDED event, and keeps the fixed-time schedules as backstops. That gives
-one session several starters, which is safe only with the two rules this
-module holds:
+* **Never redo a day that is done** (:func:`already_ok`). With `--skip-if-ok`, a run whose day
+  already has an `ok` manifest at its canonical key writes only a no-op manifest of its own,
+  discriminated by the calendar day so it cannot overwrite the real one. A `failed` or absent
+  manifest is NOT done.
+* **One writer at a time** (:func:`daily_chain_lock`). Every `data.daily` and `serve.daily` run
+  decides and writes inside one fleet-wide lease, so two runs cannot both read "not done yet".
 
-* **Never redo a day that is done** (:func:`already_ok`). With
-  `--skip-if-ok`, a run whose day already carries an `ok` manifest at its
-  canonical key writes one `ok` no-op manifest of its own — discriminated by
-  the calendar day it ran on, so it can never overwrite the real one — and
-  nothing else (rule 2: nothing to do is a complete, correct result). A
-  `failed` or absent manifest is NOT done, so a late event repairs a day the
-  backstop failed.
-* **One writer at a time** (:func:`daily_chain_lock`). Every `data.daily` and
-  `serve.daily` run holds one fleet-wide lease while it decides and writes.
-  The decision is taken INSIDE the lease, so "not done yet" can never be read
-  by two runs at once. `serve.daily --slot m` writes the money-path feed, and
-  crucible#396's chain claim makes a race fail safe; this makes it not happen.
-
-The chain itself (:func:`run_serve_chain`) re-enters `crucible.cli.main` once
-per slot, in the order the slots read each other: M and U from `data.daily`'s
-features, S from M's predictions and U's cut. Same in-process shape as the
-weekly arc (`crucible.weekly.run_arc`).
+:func:`run_serve_chain` re-enters `crucible.cli.main` once per slot, in the order the slots read
+each other.
 """
 
 from __future__ import annotations
@@ -63,21 +45,15 @@ __all__ = [
     "run_serve_chain",
 ]
 
-#: The lease document's declared shape, same convention as
-#: `crucible.manifest.MONEY_PATH_CLAIM_SCHEMA_VERSION`.
+#: The lease document's declared shape.
 DAILY_CHAIN_LOCK_SCHEMA_VERSION = "daily_chain_lock.v1"
 
-#: How long a lease lives without a heartbeat. The holder renews it every
-#: third of this (:data:`_RENEW_FRACTION`), so a live run never loses it, and a
-#: box that dies holding it (a spot reclaim, a kernel panic) frees it within
-#: this bound rather than blocking the next starter. Measured runs: `data.daily`
-#: 2-3 min end to end, `serve.daily --slot m` 1m38s on its box, U and S seconds
-#: (2026-10-05).
+#: How long a lease lives without a heartbeat. The holder renews it every third of this, so a live
+#: run never loses it and a dead box frees it within this bound. Measured runs take under 3 minutes.
 LOCK_LEASE = dt.timedelta(minutes=15)
 
-#: How long a run waits for the lease before it fails loud. Longer than
-#: :data:`LOCK_LEASE` so a dead holder's lease always expires inside one wait,
-#: and long enough for a whole chain (one compile, three serves) ahead of it.
+#: How long a run waits for the lease before it fails loud. Longer than :data:`LOCK_LEASE`, so a
+#: dead holder's lease expires inside one wait, and long enough for a whole chain ahead of it.
 LOCK_WAIT = dt.timedelta(minutes=40)
 
 #: Seconds between attempts while the lease is held by someone else.
@@ -85,11 +61,9 @@ LOCK_POLL_S = 20.0
 
 _RENEW_FRACTION = 3
 
-#: The order `--then-serve` runs the slots in. Not derived from
-#: `crucible.slots.daily_servers()`'s dict order, because the order is a fact
-#: about what each slot READS (S reads M's predictions and U's cut), not about
-#: registration; :func:`run_serve_chain` asserts the two name the same slots,
-#: so a fourth daily server cannot be silently left out of the chain.
+#: The order `--then-serve` runs the slots in: S reads M's predictions and U's cut. Not taken from
+#: `crucible.slots.daily_servers()`, whose order means nothing; :func:`run_serve_chain` asserts that
+#: the two name the same slots.
 DAILY_CHAIN_SERVE_ORDER: tuple[str, ...] = ("m", "u", "s")
 
 _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -98,19 +72,16 @@ _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 class DailyChainLockTimeout(RuntimeError):
     """The lease stayed held by another run for the whole wait.
 
-    Raised before `run_job`, so the run writes no manifest: the box exits
-    non-zero and pages, and a dispatch with no manifest is graded by
-    `crucible.alerts.evaluate_dispatch_absence`. Never a skip — a run that
-    gave up waiting and exited 0 would read as a day that was served.
+    Raised before `run_job`, so there is no manifest: the box exits non-zero, and
+    `crucible.alerts.evaluate_dispatch_absence` grades the missing one. Never a skip, which would
+    read as a day that was served.
     """
 
 
 class DailyChainLockLost(RuntimeError):
-    """The lease was taken over while this run held it.
-
-    Only possible if renewals stopped landing for a whole :data:`LOCK_LEASE`,
-    which means another writer may have overlapped this one. Raised after the
-    job body so its manifest stands, and the run still exits non-zero.
+    """The lease was taken over while this run held it, so another writer may have overlapped. Only
+    possible if renewals stopped for a whole :data:`LOCK_LEASE`. Raised after the job body, so
+    its manifest stands.
     """
 
 
@@ -130,11 +101,9 @@ def default_holder(job: str) -> str:
 def _read_lease(
     store: Store, key: str = DAILY_CHAIN_LOCK_KEY
 ) -> tuple[str, dict[str, object] | None]:
-    """``(token, document)`` at the lease key; ``(ETAG_ABSENT, None)`` if absent.
-
-    A document that does not parse is returned as ``{}``: it has no expiry, so
-    it is treated as EXPIRED and replaced by compare-and-swap on its own token.
-    A corrupt lease must not wedge every daily run forever.
+    """``(token, document)`` at the lease key; ``(ETAG_ABSENT, None)`` if absent. A document that
+    does not parse is ``{}``, which has no expiry and so counts as EXPIRED: a corrupt lease must
+    not block every run forever.
     """
     token = store.etag(key)
     if token == ETAG_ABSENT:
@@ -193,24 +162,16 @@ def daily_chain_lock(
     sleep: Callable[[float], None] = time.sleep,
     key: str = DAILY_CHAIN_LOCK_KEY,
 ) -> Generator[str]:
-    """Hold the fleet-wide daily-chain lease for the body of the ``with``.
+    """Hold the fleet-wide daily-chain lease for the body of the ``with``. Yields the holder name.
 
-    ``key`` names the lease. It defaults to the daily chain's; the weekly arc
-    holds the same mechanism under its own key (`crucible.keys.WEEKLY_ARC_LOCK_KEY`,
-    `alpha-engine-config-I13712`), so an arc that runs for hours never holds
-    up a session's serve chain.
+    ``key`` names the lease. The weekly arc uses the same mechanism under its own key
+    (`crucible.keys.WEEKLY_ARC_LOCK_KEY`), so a long arc never holds up a serve chain.
 
-    Acquire is a compare-and-swap on the lease key's version: create it when
-    absent, replace it when it is released or expired. Two runs racing for a
-    free lease both read the same version and exactly one write lands (S3's
-    `IfNoneMatch`/`IfMatch`); the loser re-reads and waits.
+    Acquire is a compare-and-swap on the key's version: create it when absent, replace it when
+    released or expired. One of two racing runs lands; the loser re-reads and waits.
 
-    A daemon thread renews the lease every ``lease / 3`` for as long as the
-    body runs. Release writes `released_utc` by compare-and-swap on the
-    holder's own last version, so a run can never release a lease somebody
-    else now holds.
-
-    Yields the holder name.
+    A daemon thread renews the lease every ``lease / 3``. Release is a compare-and-swap on the
+    holder's own last version, so a run cannot release a lease somebody else now holds.
     """
     holder = holder or default_holder(job)
     deadline = clock() + wait
@@ -320,12 +281,9 @@ def daily_chain_lock(
 def already_ok(
     store: Store, job: str, trading_day: str, *, discriminator: str | None = None
 ) -> bool:
-    """Whether ``job``'s canonical manifest for ``trading_day`` is a valid `ok`.
-
-    Absent, `failed`, unreadable or non-conforming all read as NOT done, so
-    the caller runs the job. That is the safe direction: a rerun overwrites
-    with a fresh verdict, while a skip over a manifest nobody could validate
-    would let a broken day stand as served.
+    """Whether ``job``'s canonical manifest for ``trading_day`` is a valid `ok`. Absent, `failed`,
+    unreadable or non-conforming all read as NOT done, so the job runs: a rerun is safe, a wrong
+    skip is not.
     """
     from crucible.manifest import read_manifest  # noqa: PLC0415 - manifest imports keys only
 
@@ -347,15 +305,12 @@ def run_serve_chain(
 ) -> dict[str, int]:
     """Run `serve.daily --skip-if-ok` for every slot, in :data:`DAILY_CHAIN_SERVE_ORDER`.
 
-    Every slot runs even if an earlier one failed: U does not read M, and each
-    stage files its own manifest either way (a failed S is graded on its own
-    manifest, and the 22:30 ET backstop re-runs it with `--skip-if-ok`).
-    Returns ``{slot: exit code}``; a stage that RAISED is recorded as 1 after
-    its traceback is printed, never swallowed — the caller turns any non-zero
-    into its own non-zero exit.
+    Every slot runs even if an earlier one failed, and files its own manifest. Returns ``{slot:
+    exit code}``; a stage that RAISED is recorded as 1 after its traceback is printed, and the
+    caller turns any non-zero into its own.
 
-    ``--date`` is passed explicitly so a chain that straddles a session close
-    cannot serve one day and compile another.
+    ``--date`` is passed explicitly, so a chain that straddles a session close cannot serve one
+    day and compile another.
     """
     if main is None:
         from crucible.cli import main as cli_main  # noqa: PLC0415 - cli imports this module

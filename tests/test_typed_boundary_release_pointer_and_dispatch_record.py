@@ -77,13 +77,13 @@ class TestDispatchRecordDocument:
                 "schema_version": "dispatch_record.v1",
                 "job": "data.heal",
                 "args": "--from 2025-01-21 --to 2025-01-21",
-                "instance_id": "i-0cb52a780eb7eb90c",
+                "instance_id": "i-00000000000000001",
                 "requested_by": "test-dispatcher",
                 "dispatched_at_utc": "2026-08-28T04:03:00Z",
             }
         )
         assert record.job == "data.heal"
-        assert record.instance_id == "i-0cb52a780eb7eb90c"
+        assert record.instance_id == "i-00000000000000001"
 
     def test_every_field_is_optional_or_defaulted(self) -> None:
         """A partially-written dispatch record must never be the reason the

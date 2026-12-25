@@ -1,18 +1,7 @@
 """The four faults, each end to end through the real runner and alerter.
 
-Nothing here is mocked except the two things that would otherwise reach the
-outside world: the alert transport (captured, so "exactly one page" is
-observable), the data source (`FramePriceSource` withholding every requested
-ticker, which is the fault fault 2 induces) and the LLM transport
-(`krepis.llm.LLMClient` itself, replaced with a stub whose `complete()`
-raises the fault fault 3 induces — the same seam `tests/test_llm_cap.py`
-patches to exercise the cap without a provider).
-
-Faults 2 and 3 used to `raise RuntimeError(...)` directly in the job body
-and then assert the manifest carried the string the test itself wrote —
-alpha-engine-config-I9780. Neither could fail from a defect in the data
-layer or the LLM path; both now run the real production seam
-(`crucible.data.daily.run_daily` / `crucible.llm.call`) and let IT raise.
+Only three things are faked: the alert transport, the price source and the LLM client. Faults 2
+and 3 raise from the real data and LLM paths, so a defect there fails these tests.
 """
 
 from __future__ import annotations
@@ -49,11 +38,7 @@ def _run_and_capture(store, job, body, *, retry=True):
 
 
 def _assert_full_telemetry(manifest: dict) -> None:
-    """All five §9.2 signal classes, under one correlation id, and valid.
-
-    Asserted through the schema rather than field by field: a hand-written
-    list of fields to check is written from the fields someone remembered.
-    """
+    """All five telemetry signal classes, under one correlation id, checked through the schema."""
     validate(manifest)
     assert manifest["run_id"]
     assert manifest["resource"]["instance_type"]  # class 3
@@ -63,21 +48,16 @@ def _assert_full_telemetry(manifest: dict) -> None:
 
 
 def _failure_pages(store, transport) -> int:
-    """How many FAILURE pages the alerter emits for the state a fault left.
+    """How many failure pages the alerter emits for the state a fault left.
 
-    Failure pages only. Every one of these tests runs one job in an otherwise
-    empty store, so the absence condition legitimately fires for the fifteen
-    jobs the test never ran — counting those would make "exactly one page"
-    unassertable, and loosening the absence condition to make the assertion
-    convenient would be the gate bending to fit the test.
+    Absence pages are not counted: these stores hold one job, so every other job is absent.
     """
     sweep(store, now=AFTER_EVERY_DEADLINE, transport=transport, sweep_run_id="0" * 26)
     return sum(1 for call in transport.calls if call.kwargs.get("source") == "crucible-v2/failure")
 
 
 class TestFaultOneSpotTerminatedMidJob:
-    """The most common real failure in the fleet, and the one that used to
-    leave no manifest at all — an ABSENCE page with the cause discarded."""
+    """A reclaimed box must still leave a manifest, or the cause is lost."""
 
     def test_it_fails_with_the_right_reason_full_telemetry_and_one_page(
         self, tmp_path, transport
@@ -97,9 +77,7 @@ class TestFaultOneSpotTerminatedMidJob:
         assert _failure_pages(store, transport) == 1
 
     def test_the_declared_class_retries_it_once_before_paging(self, tmp_path, transport) -> None:
-        """The whole point of the class: a 3am page for a reclamation that
-        would have succeeded on a fresh instance is minimal-touch, not
-        zero-touch."""
+        """A reclaimed spot box should not page when a fresh instance would succeed."""
         store = LocalStore(tmp_path)
         calls = []
 
@@ -119,15 +97,11 @@ class TestFaultTwoDataSourceWithheld:
     def test_it_fails_with_the_right_reason_full_telemetry_and_one_page(
         self, tmp_path, transport
     ) -> None:
-        """Induced at the seam: `FramePriceSource` withholds every ticker
-        `run_daily` asks for — the same shape a live ArcticDB outage takes,
-        since `ArcticPriceSource.load_panel` raises `MissingSourceError` the
-        identical way when a requested symbol is absent from what it read.
-        `run_daily` never gets to compute a coverage ratio; the source
-        refuses before the panel exists. A change that made either source
-        zero-fill an absent ticker instead of raising turns this test red —
-        the 901-of-903 bug class the coverage floor exists to catch, moved
-        one layer up to where it would never reach the floor at all."""
+        """The price source withholds every ticker, as in a live outage, and the source itself
+        refuses.
+
+        A source that zero-filled an absent ticker instead would turn this red.
+        """
         store = LocalStore(tmp_path)
 
         def withheld(ctx: RunContext) -> None:
@@ -148,28 +122,17 @@ class TestFaultTwoDataSourceWithheld:
         assert _failure_pages(store, transport) == 1
 
     def test_a_withheld_source_is_not_in_the_transient_class(self, tmp_path) -> None:
-        """It pages immediately. A vendor that returned nothing is not a
-        thing a fresh instance fixes, and retrying it would delay the page by
-        the length of a second run."""
+        """A fresh instance does not fix a silent vendor, so a retry would only delay the page."""
         from crucible.data.sources import MissingSourceError
         from crucible.runner import classify_transient
 
         assert classify_transient(MissingSourceError("source frame(s) are empty")) is None
 
     def test_five_jobs_hitting_one_outage_produce_one_page(self, tmp_path, transport) -> None:
-        """§9.3's requirement, induced rather than asserted about — the same
-        outage hit by five different jobs collapses to one page.
+        """Five jobs hit by one outage collapse to one page.
 
-        This asserts `crucible.alerts.group_pages`, not the fault: what
-        makes five reasons "the same outage" is `CAUSE_MATCHERS` in
-        `crucible/alerts.py` keying on a substring in `reason` (`"data
-        source"` / `"yfinance"` / `"fred"`), and no production exception in
-        `crucible.data.sources` carries that literal phrase — the file this
-        test does not own. The fault itself (`FramePriceSource` withholding
-        a ticker through `run_daily`) is induced in full, once, above; this
-        test is entitled to script the reason text because the grouping
-        behaviour it exercises lives in a different module than the one the
-        fault touches.
+        This tests `crucible.alerts.group_pages`, so the reason text is scripted: no production
+        exception carries the phrase its cause matchers look for.
         """
         store = LocalStore(tmp_path)
         for job in ("data.daily", "experiment.run", "experiment.grade", "report", "drift"):
@@ -191,10 +154,7 @@ _ROUTER_500_SITE = CallSite(
 
 
 class _Provider5xxClient:
-    """The transport `crucible.llm.call` reaches. `.complete()` is the one
-    call surface `LLMClient.complete` invokes on it (`messages.create` /
-    `chat.completions.create` on a real transport); raising here is a
-    provider 5xx arriving on the wire, upstream of `LLMClient` itself."""
+    """A transport whose `.complete()` raises a provider 5xx."""
 
     def complete(self, **_kwargs: object) -> None:
         raise RuntimeError("provider_5xx: router returned 503 service unavailable")
@@ -204,19 +164,13 @@ class TestFaultThreeRouterReturns500:
     def test_it_fails_with_the_right_reason_full_telemetry_and_one_page(
         self, tmp_path, transport, monkeypatch
     ) -> None:
-        """Induced at the seam: `krepis.llm.LLMClient` — what `crucible.llm.call`
-        constructs and calls `.complete()` on — is replaced with a stub that
-        raises a 503. The cap reservation, the registry lookup and the
-        ceiling check in `crucible.llm.call` all run unmocked; only the
-        provider transport is faked. A change that swallowed the provider
-        error (a bare `except` around `client.complete(...)`) turns this test
-        red — no manifest would carry `status: failed` at all."""
+        """Only the provider transport is faked: the cap, registry lookup and ceiling check run for
+        real.
+
+        Swallowing the provider error would turn this red.
+        """
         store = LocalStore(tmp_path)
-        # `resolve_group_spec` would otherwise read the private model
-        # registry for a real routing decision — irrelevant here. Same seam
-        # `test_llm_cap.py`'s overrun test patches, so `crucible.llm.call`'s
-        # cap admission runs for real and only the provider transport is
-        # faked.
+        # Skip the private model registry; only routing is stubbed, so cap admission runs for real.
         monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
         monkeypatch.setattr("krepis.router.resolve_group_spec", lambda *a, **k: (object(), {}))
         monkeypatch.setattr("krepis.router.route_is_degraded", lambda _route: False)
@@ -234,8 +188,7 @@ class TestFaultThreeRouterReturns500:
                 registry={_ROUTER_500_SITE.callsite_id: _ROUTER_500_SITE},
             )
 
-        # Retry disabled so the FIRST failure is what is asserted; the retry
-        # path has its own test above.
+        # Retry off, so the first failure is the one asserted. The retry has its own test above.
         manifest = _run_and_capture(store, "experiment.run", router_500, retry=False)
         assert manifest["status"] == "failed"
         assert "provider_5xx" in manifest["reason"]
@@ -250,11 +203,7 @@ class TestFaultThreeRouterReturns500:
         self, tmp_path, transport, monkeypatch
     ) -> None:
         store = LocalStore(tmp_path)
-        # `resolve_group_spec` would otherwise read the private model
-        # registry for a real routing decision — irrelevant here. Same seam
-        # `test_llm_cap.py`'s overrun test patches, so `crucible.llm.call`'s
-        # cap admission runs for real and only the provider transport is
-        # faked.
+        # Skip the private model registry; only routing is stubbed, so cap admission runs for real.
         monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
         monkeypatch.setattr("krepis.router.resolve_group_spec", lambda *a, **k: (object(), {}))
         monkeypatch.setattr("krepis.router.route_is_degraded", lambda _route: False)
@@ -281,8 +230,7 @@ class TestFaultFourStaleReleasePointer:
     def test_a_pointer_to_a_deleted_release_fails_the_job_rather_than_running_stale_code(
         self, tmp_path, transport
     ) -> None:
-        """A job that installed nothing and carried on would run whatever was
-        already on the box — the silent version of every deploy bug."""
+        """A job that installed nothing must not run whatever is already on the box."""
         store = LocalStore(tmp_path)
         publish_release(
             store,
@@ -320,8 +268,7 @@ class TestFaultFourStaleReleasePointer:
 
 class TestEveryFaultLeavesADurableRecord:
     def test_the_alerts_bus_carries_a_row_for_each_page(self, tmp_path, transport) -> None:
-        """Principle 1: someone reconstructs why from durable artifacts
-        alone, without asking Brian."""
+        """Each page's cause can be rebuilt from stored records alone."""
         store = LocalStore(tmp_path)
 
         def withheld(ctx: RunContext) -> None:

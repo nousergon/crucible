@@ -1,29 +1,13 @@
 """Track F's handlers: `crucible weekly`, `crucible gate` and `crucible gate.close`.
 
-Its own module rather than a branch inside another track's, so tracks land
-code in the same release without editing one another's lines. `cli.py` carries
-one line naming each.
+`weekly` RUNS the declared arc. `gate` READS what the arc produced and reports, clause by
+clause, whether a phase may exit. Neither does the other's work: a gate that ran what it
+grades could not tell a run made for the gate from a run made in production.
 
-Two of them are the two halves of one claim. `weekly` RUNS the declared arc —
-the six components `components.yaml` marks `dispatch: arc`, in the order their
-own deadlines imply. `gate` READS what the arc produced and reports, clause by
-clause, whether a phase may exit. Neither does the other's work: a gate that
-ran the thing it grades could not distinguish a run made under gate conditions
-from a run made in production, and a driver that graded itself is the shape
-that closed phase 1 on 2026-09-01 with zero replays performed.
-
-`gate.close` is the third, and it exists because the FILING half of that loop
-had no cadence (`alpha-engine-config-I10095`). `crucible-PR121` made a phase's
-exit a durable record — the first live gate reading that reads MET files
-`gates/{phase}/closing.json`, once, by compare-and-swap — but nothing ran
-`crucible gate` on a schedule, so the record was written only when a human or
-an agent happened to run it. The daily board DETECTS the gap (a phase issue
-closed with no record renders red) and deliberately cannot close it: the board
-identity is read-only over everything it grades, because a grading surface
-that could satisfy the clauses it grades is not a measurement. So the filing
-runs as its own daily job under its own writer identity, the gate-close role,
-which may write exactly the closing records and its own manifest and may write
-no gate reading at all.
+`gate.close` FILES the record of a phase's exit, `gates/{phase}/closing.json`, once, daily
+and under its own identity (`alpha-engine-config-I10095`). The board detects a missing
+record and cannot write one, because a surface that could satisfy the clauses it grades is
+not a measurement. The gate-close identity in turn may write no gate reading.
 """
 
 from __future__ import annotations
@@ -110,21 +94,11 @@ __all__ = [
 def reading_commit() -> str:
     """The commit of the crucible tree taking a gate reading.
 
-    Three sources, most authoritative first, and a raise if none answers:
+    ``$GITHUB_SHA``, then ``$CRUCIBLE_COMMIT`` (a box running an installed wheel), then
+    ``git rev-parse HEAD`` where the package is imported from.
 
-    1. ``$GITHUB_SHA`` — what Actions sets, so a reading taken by the board or
-       by any workflow carries the sha of the checkout that took it without
-       anybody wiring it.
-    2. ``$CRUCIBLE_COMMIT`` — the explicit override, for a context that knows
-       its commit and is not a checkout (a spot box running an installed
-       wheel, whose commit is the one its release was built from).
-    3. ``git rev-parse HEAD`` in the working tree the package is imported
-       from — the laptop case.
-
-    It RAISES rather than returning a placeholder. A closing reading exists so
-    a later reader can re-run the same clause definitions; ``"unknown"`` in
-    that field would be a block that looks complete and cannot be checked,
-    which is the shape of overclaim this whole mechanism removes.
+    RAISES when none answers. A later reader must be able to run the same clause definitions
+    again, and a block that says ``"unknown"`` looks complete and cannot be checked.
     """
     for name in ("GITHUB_SHA", "CRUCIBLE_COMMIT"):
         value = (os.environ.get(name) or "").strip().lower()
@@ -157,30 +131,19 @@ def file_closing_record(
     *,
     store_uri: str,
 ) -> str | None:
-    """File the ONE durable record of a phase's exit, or ``None`` if not due.
+    """File the ONE durable record of a phase's exit, or ``None`` if not due
+    (`alpha-engine-config-I9967`).
 
-    `alpha-engine-config-I9967` deliverable 2, and the whole design constraint
-    in one function: **the phase's recorded state is DERIVED from the gate
-    reading**, written where a later reader can fetch it, and it is not a
-    convention anybody has to remember.
+    Three conditions, all facts:
 
-    Three conditions, all of them facts rather than judgements:
+    1. the gate reads `MET` (`gate_state_for`, as the ladder and the closing block use);
+    2. the run is LIVE: a replay may read MET and does not exit a phase;
+    3. nothing is filed yet: compare-and-swap against :data:`~crucible.store.ETAG_ABSENT`, so
+       the first write wins. A phase exits once.
 
-    1. the gate reads `MET` — `gate_state_for`, the same derivation the ladder
-       row and the closing block use, so the three cannot disagree;
-    2. the run is LIVE — a replay of a historical day may legitimately read
-       MET and does not exit a phase (`crucible.runmode`, plan §6 row 2);
-    3. nothing is filed at the key yet — compare-and-swap against
-       :data:`~crucible.store.ETAG_ABSENT`, so the first write wins and every
-       later reading leaves it exactly as it was. A phase exits once.
-
-    A record that is PRESENT and unreadable raises rather than being
-    overwritten: "the record is corrupt" and "there is no record" call for
-    opposite actions, and quietly replacing the first with a fresh reading
-    would destroy the only evidence of what was actually filed.
-
-    The record is the whole proof and nothing is posted to the tracker: a
-    tracker that is read-only or gone must not stop a phase from exiting.
+    A record that is present and unreadable raises and is never overwritten, because it is the
+    only evidence of what was filed. Nothing is posted to the tracker: a tracker that is gone
+    must not stop a phase from exiting.
     """
     if gate_state_for(reading) != "MET":
         return None
@@ -210,11 +173,7 @@ def file_closing_record(
 def closing_record_line(store: Store, reading: Any) -> str:
     """The one line a `crucible gate` reader gets about the closing record.
 
-    Always a line, never silence. `alpha-engine-config-I9967` deliverable 2
-    asks the gate to render "closing record filed at <key>" once the record
-    exists; the other three answers are printed with equal prominence, because
-    a surface that prints something only in the good case teaches its reader
-    that no line means nothing to see.
+    Always a line: printing only in the good case would teach readers that silence is normal.
     """
     phase = phase_for_gate(reading.gate)
     key = closing_record_key(phase.id)
@@ -228,12 +187,7 @@ def closing_record_line(store: Store, reading: Any) -> str:
     if filed.problem is not None:
         return f"closing record at {key} could not be read: {filed.problem}"
     if gate_state_for(reading) == "MET":
-        # `crucible gate.close`, not "re-run this command": since
-        # `alpha-engine-config-I10508` this command does not file the record
-        # under any flag, and `gate.close` is its one writer (it also runs
-        # daily, so most readers need do nothing at all). A hint naming a
-        # command that no longer has the authority would send a reader to an
-        # AccessDenied and read as a broken job.
+        # Names `gate.close`, the record's one writer. This command cannot file it.
         return (
             f"no closing record at {key}, and this gate reads MET. `crucible "
             f"{GATE_CLOSE_JOB} --run-mode {RUN_MODE_LIVE}` files it; gate-close.yml runs it daily."
@@ -242,25 +196,18 @@ def closing_record_line(store: Store, reading: Any) -> str:
 
 
 def weekly_handler(args: argparse.Namespace) -> int:
-    """`crucible weekly [--date YYYY-MM-DD]` — run the arc for one trading day.
+    """`crucible weekly [--date YYYY-MM-DD]`: run the arc for one trading day.
 
-    The arc's own manifest is written like every other job's, and it records
-    each stage's manifest as an INPUT. That is real lineage rather than a log
-    line: `crucible explain` walks from the arc to the stage that failed, and
-    the arc's `rows_out` is the number of stages that completed — so a run
-    that stopped at stage two is legible as such without opening anything.
+    The arc's manifest records each stage's manifest as an INPUT, so `crucible explain` walks
+    from the arc to the stage that failed, and `rows_out` is the number of stages completed.
 
-    A stage failure propagates. `run_job` writes the arc's `failed` manifest in
-    its `finally`, naming the stage in `reason`, and the process exits
-    non-zero. Before it does, the body files `weekly/{day}/summary.json` marked
-    `failed`, naming the failed stage and the declared stages not run
-    (`alpha-engine-config-I13055`).
+    A stage failure propagates: the arc's `failed` manifest names the stage and the process
+    exits non-zero. Before that the body files `weekly/{day}/summary.json`, marked `failed`,
+    with the stages not run (`alpha-engine-config-I13055`).
 
-    `--preflight` runs none of that (`alpha-engine-config-I12863`): it asks
-    only whether the arc would refuse before stage 1, prints the verdict as one
-    JSON object, writes no manifest, and exits 0 (would run) or
-    :data:`~crucible.weekly.PREFLIGHT_REFUSED_EXIT_CODE` (would refuse). A
-    store it cannot read raises, so it exits non-zero with the traceback.
+    `--preflight` only asks whether the arc would refuse before stage 1. It prints the verdict
+    as JSON, writes no manifest, and exits 0 or
+    :data:`~crucible.weekly.PREFLIGHT_REFUSED_EXIT_CODE` (`alpha-engine-config-I12863`).
     """
     store_uri = getattr(args, "store", None)
     if getattr(args, "preflight", False):
@@ -272,12 +219,9 @@ def weekly_handler(args: argparse.Namespace) -> int:
     if not getattr(args, "skip_if_ok", False):
         return _run_weekly_arc(args, store, store_uri, dry_run=dry_run, resume=False)
 
-    # `--skip-if-ok` (alpha-engine-config-I13712): the arc has several
-    # starters now — the Saturday firing, the same schedule's Sunday-to-Friday
-    # morning retries, and a re-dispatch after a fix lands — so every one of
-    # them but the first must find the week done, and a rerun must RESUME.
-    # Without `--date`, a retry binds to the week it is retrying
-    # (`arc_trading_day`), never to the session that closed last night.
+    # The arc has several starters (Saturday, the weekday retries, a re-dispatch), so all but the
+    # first must find the week done, and a rerun must RESUME. Without `--date` a retry binds to
+    # the week it is retrying, never to last night's session (`alpha-engine-config-I13712`).
     if getattr(args, "date", None) is None:
         args.trading_day = arc_trading_day()
     day = args.trading_day.isoformat()
@@ -294,9 +238,8 @@ def weekly_handler(args: argparse.Namespace) -> int:
             )
         except DailyChainLockTimeout as exc:
             return _weekly_noop(args, store, dry_run=dry_run, suffix="arc-running", detail=str(exc))
-        # Decided INSIDE the lease, so the answer cannot change between
-        # reading it and acting on it. Only the canonical key counts: a no-op
-        # manifest is filed under a discriminator and proves nothing ran.
+        # Decided INSIDE the lease, so the answer cannot change before it is acted on. Only the
+        # canonical key counts: a no-op's manifest proves nothing ran.
         if already_ok(store, ARC_JOB, day):
             return _weekly_noop(
                 args,
@@ -316,12 +259,9 @@ def _weekly_noop(
 ) -> int:
     """`weekly --skip-if-ok` found nothing to do: file one `ok` no-op manifest.
 
-    Filed under a discriminator led by the calendar day it ran on, so it can
-    never overwrite the arc's canonical manifest, and a dispatch that ended
-    here is still cleared by a manifest of its own
-    (`evaluate_dispatch_absence`). Same shape as `data.daily --skip-if-ok`.
-    ``suffix`` says which: the week is `already-ok`, or another starter's arc
-    holds the lease (`arc-running`) and will file the week's verdict itself.
+    Filed under a discriminator led by the calendar day, so it cannot overwrite the arc's own
+    manifest and still clears its own dispatch. ``suffix`` says why: the week is `already-ok`,
+    or another starter holds the lease (`arc-running`) and will file the verdict.
     """
 
     def _noop(ctx: RunContext) -> None:
@@ -367,10 +307,10 @@ def _run_weekly_arc(
     dry_run: bool,
     resume: bool,
 ) -> int:
-    """Run the arc under `run_job`. With ``resume``, the leading stages whose own
-    manifests already read `ok` for the day are not run again
-    (:func:`crucible.weekly.resumable_stages`), and the arc manifest records
-    which stages were resumed and which this run ran."""
+    """Run the arc under `run_job`. With ``resume``, leading stages whose own manifests already
+    read `ok` for the day are not run again (:func:`crucible.weekly.resumable_stages`), and the
+    arc manifest records which were resumed.
+    """
     resolved: list[dt.date] = []
 
     def body(ctx: RunContext) -> None:
@@ -381,16 +321,9 @@ def _run_weekly_arc(
             if resume
             else []
         )
-        # `dry_run` is passed to `run_arc` so every stage's own argv carries
-        # `--dry-run` too (alpha-engine-config-I9922 N1) — each stage is a
-        # fresh `crucible.cli.main` invocation with no shared `args`, so
-        # `weekly --dry-run` previously ran every stage for real.
-        #
-        # `run_mode=ctx.run_mode`, not `args` and not the environment: the
-        # arc's mode is whatever `run_job` resolved for THIS invocation, and
-        # every stage is run under that one answer. A stage left to
-        # re-resolve would let the arc manifest and its stage manifests
-        # disagree about the same week.
+        # Each stage is a fresh `crucible.cli.main` call with no shared `args`, so `dry_run` and the
+        # arc's resolved `run_mode` are passed on. A stage that resolved its own mode could disagree
+        # with the arc about the same week.
         try:
             ran = run_arc(
                 ctx.trading_day,
@@ -400,9 +333,8 @@ def _run_weekly_arc(
                 resumed=resumed,
             )
         except Exception as exc:
-            # A failed arc files its summary too (`alpha-engine-config-I13055`),
-            # marked failed, then re-raises unchanged: the failure is still the
-            # arc's manifest and exit code.
+            # A failed arc files its summary too, then re-raises unchanged
+            # (`alpha-engine-config-I13055`).
             _record_failed_weekly_summary(ctx, store, planned, exc)
             raise
         stage_docs: list[tuple[str, dict[str, object]]] = []
@@ -430,12 +362,8 @@ def _run_weekly_arc(
         if resume:
             ctx.record_metric(_resume_metric(ctx, resumed, ran))
 
-    # `transient_retry=False`, deliberately. Every stage already runs through
-    # its own `run_job` and owns the declared one-retry ladder (§11 risk 2), so
-    # an arc-level retry would re-run `data.weekly` through `report` because
-    # `console` met a 5xx — twelve jobs repeated for one, each rewriting its
-    # own manifest, and the store's answer to "did this week work" decided by
-    # write ordering.
+    # `transient_retry=False`: every stage has its own one-retry ladder (§11 risk 2), and an
+    # arc-level retry would run every stage again because the last one met a 5xx.
     try:
         run_job(
             "weekly",
@@ -480,16 +408,12 @@ def _record_failed_weekly_summary(
 ) -> None:
     """File the summary of an arc that failed part-way (`alpha-engine-config-I13055`).
 
-    The stages that completed come from :class:`ArcStageFailed`, never from
-    whatever manifests the store holds for this day: an earlier run's `ok`
-    manifest at a key this run never reached would read as a stage that ran.
-    The failed stage is a `failed` row and every declared stage after it a
-    `not-run` row. Any other exception (the pre-stage-1 refusal, a store
-    error) leaves no stage run, so every declared stage is `not-run`.
+    The completed stages come from :class:`ArcStageFailed`, never from the store, where an
+    earlier run's `ok` manifest would read as a stage that ran. The failed stage is `failed`
+    and every stage after it `not-run`. Any other exception means no stage ran.
 
-    A failure to file is printed and swallowed HERE, deliberately: this runs
-    inside the arc's failure path, and raising would replace the stage error
-    the arc's manifest must name with a summary error.
+    A failure to file is printed and swallowed HERE, deliberately: raising would replace the
+    stage error that the arc's manifest must name.
     """
     day = ctx.trading_day.isoformat()
     try:
@@ -583,14 +507,10 @@ def _record_weekly_summary(
 
 
 def _send_weekly_notice(store: Store, trading_day: dt.date) -> None:
-    """The arc's completion message (`crucible.weekly_notice`), sent whether
-    the arc passed or failed.
+    """The arc's completion message (`crucible.weekly_notice`), sent on pass and on failure.
 
-    A delivery failure is printed and swallowed HERE, deliberately: the arc's
-    outcome is its manifest and its exit code, and a Telegram outage must not
-    turn a week that ran into a failed process (or mask the stage error a
-    failed arc is already propagating). The undelivered notice is visible in
-    the arc's log.
+    A delivery failure is printed and swallowed HERE, deliberately: the outcome is the
+    manifest and the exit code, and a Telegram outage must not change or mask it.
     """
     try:
         send_notice(store, trading_day.isoformat(), len(arc_stages(trading_day)))
@@ -601,92 +521,42 @@ def _send_weekly_notice(store: Store, trading_day: dt.date) -> None:
 def gate_handler(args: argparse.Namespace) -> int:
     """`crucible gate --gate phase1 [--weeks N] [--date YYYY-MM-DD] [--publish]`.
 
-    **The job succeeds when the MEASUREMENT succeeds; the PROCESS exits
-    non-zero when the gate is not met.** The two are different facts and
-    collapsing them would make a store outage look like an unmet phase — or,
-    worse, make an unmet phase look like a broken run that someone reruns
-    until it passes. The manifest records `ok` and the reading; the exit code
-    is what a caller branches on.
+    **The job succeeds when the MEASUREMENT succeeds; the PROCESS exits non-zero when the gate
+    is not met.** Collapsing the two would make a store outage look like an unmet phase, or an
+    unmet phase look like a broken run to be repeated until it passes.
 
-    **This command never files the closing record.** `alpha-engine-config-
-    I10508`: `crucible gate.close` is the ONE writer of
-    `gates/{phase}/closing.json`, and this command -- now run on a schedule
-    under an identity that may write the dated readings and the ladder and
-    nothing else -- publishes a reading and can never file the record of one.
-    See the body for the full argument.
+    **It never files the closing record.** `crucible gate.close` is the one writer of
+    `gates/{phase}/closing.json` (`alpha-engine-config-I10508`).
 
-    **`--publish` gates the shared-artifact writes; it does not exist without
-    also reading.** `alpha-engine-config-I10492`: this command is the one
-    every session and every runbook uses to READ where a phase stands, and it
-    used to write `gates/{gate}/{day}/gate.json` and `gates/ladder.json` on
-    every non-`--dry-run` invocation regardless of who ran it or why — so a
-    laptop read missing a required var (`crucible.gate.missing_required_env`
-    refuses that case separately, before this function is even called) could
-    clobber a correct CI reading with a false one. `publish` below is `False`
-    unless `--publish` was passed, and `--dry-run` always overrides it: a run
-    is never both.
+    **Without `--publish` it writes NOTHING**: no reading, no ladder and no manifest, and the
+    store is resolved read-only. Everyone uses this command to READ where a phase stands. A
+    laptop read could overwrite a correct CI reading (`alpha-engine-config-I10492`), and even
+    its manifest counts as a human write against phase 2's `zero_human_mutating_calls`
+    (`alpha-engine-config-I10576`). `--dry-run` overrides `--publish`.
 
-    **Without `--publish` this command writes NOTHING AT ALL** — not the dated
-    reading, not the ladder, and not its own manifest at
-    `runs/gate/{day}/run.json` (`alpha-engine-config-I10576`). The manifest
-    was the one write left behind by I10492's fix, on the stated ground that
-    rule 1 is unconditional, and that ground turned out not to hold for a
-    read: measured 2026-09-12T20:12Z, a laptop `crucible gate` read as
-    `ne-admin` wrote `runs/gate/2026-09-11/run.json`, and
-    `crucible.autonomy` counts that PutObject as a human-originated mutating
-    call inside phase 2's own `zero_human_mutating_calls` window — the
-    documented read recipe in `crucible/AGENTS.md` was an exit hazard for the
-    very gate it reads, every time anyone followed it. A read publishes no
-    shared artifact and so has no lineage to record; a manifest over nothing
-    is a write, and every write by a human principal is a counted touch. So
-    the store is resolved READ-ONLY when `publish` is false (the same
-    `crucible.store.read_only` wrapper `--dry-run` uses, carrying its own
-    reason so the refusal names this command rather than a flag nobody
-    passed), and `run_job(write_manifest=False)` suppresses the manifest.
-    With `--publish` every one of the three writes happens exactly as before.
-
-    **`--every-gate` reads every registered gate in ONE process**
-    (`alpha-engine-config-I12793`). See :func:`_every_gate`.
+    **`--every-gate`** reads every registered gate in one process, see :func:`_every_gate`.
     """
     if getattr(args, "every_gate", False):
         return _every_gate(args)
     return _read_gate(args, readings=None)
 
 
-#: `crucible gate --every-gate`'s exit code when at least one gate could not be
-#: MEASURED (its job raised). Distinct from 1, which is the ordinary "a gate
-#: read UNMET", and from the CLI's usage-error 2, so the scheduled publisher can
-#: tell a working producer reporting an unmet phase from a reading that never
-#: happened.
+#: `--every-gate`'s exit code when a gate could not be MEASURED. Distinct from 1, "a gate read
+#: UNMET", and from the usage-error 2.
 EVERY_GATE_MEASUREMENT_FAILED_EXIT = 3
 
 
 def _every_gate(args: argparse.Namespace) -> int:
-    """`crucible gate --every-gate`: read and report every registered gate once.
+    """`crucible gate --every-gate`: read and report every registered gate once
+    (`alpha-engine-config-I12793`).
 
-    `alpha-engine-config-I12793`. `gate-close.yml`'s publish job used to spawn
-    one `crucible gate --gate <phase>` PROCESS per registered gate, and each of
-    those re-evaluated every OTHER gate to build the ladder it republishes -- so
-    six gates cost thirty-six full gate evaluations. One ladder (six
-    evaluations) measured 4,202 sequential S3 API calls on 2026-11-06, 88% of
-    its wall time, from a runner outside AWS. The S3 read cache
-    (`alpha-engine-config-I11792`) removed the repeated BODIES but not the
-    requests, so the job's wall time tracked the runner's round-trip time to
-    the store times 36: 9-12 minutes on 2026-11-04/05, and past the 30-minute
-    timeout on 2026-11-06 at ~6.8 minutes per process.
+    One process per gate would evaluate every OTHER gate again for each ladder. Here each
+    reading is handed to every later ladder. Each gate still runs as its own `run_job`, with
+    its own reading, ladder and manifest.
 
-    Here every gate is evaluated ONCE and each reading is handed to every
-    later ladder in the same process, so the job does six evaluations, the
-    same number `crucible gate.close` does. Each gate still runs as its own
-    `run_job` with its own reading, ladder and manifest, exactly as the
-    one-gate form does.
-
-    A gate whose reading RAISES does not stop the others: its traceback is
-    printed, the remaining gates are still read and published, and the process
-    exits :data:`EVERY_GATE_MEASUREMENT_FAILED_EXIT` naming it. Otherwise it
-    exits 1 if any gate read UNMET (the ordinary case) and 0 if every gate is
-    MET. An empty gate registry is refused rather than read as a clean pass
-    over nothing.
+    A gate that RAISES does not stop the others: its traceback is printed and the process
+    exits :data:`EVERY_GATE_MEASUREMENT_FAILED_EXIT`. Otherwise it exits 1 if any gate read
+    UNMET and 0 if every gate is MET. An empty registry is refused.
     """
     gates = gate_names()
     if not gates:
@@ -728,30 +598,19 @@ def _read_gate(
     *,
     readings: dict[tuple[str, dt.date], GateResult] | None,
 ) -> int:
-    """One gate's reading, ladder and manifest -- :func:`gate_handler`'s body.
+    """One gate's reading, ladder and manifest: :func:`gate_handler`'s body.
 
-    ``readings`` is :func:`_every_gate`'s per-process memo, keyed by gate and
-    trading day: a gate already evaluated this process is not evaluated again,
-    and the ladder is built from the memo rather than re-reading every other
-    gate. ``None`` (the one-gate form) keeps the behaviour this command has
-    always had. A ``--weeks`` override is never memoised: it is a different
-    window, so a different reading.
+    ``readings`` is :func:`_every_gate`'s memo, keyed by gate and trading day, or ``None`` for
+    the one-gate form. A ``--weeks`` override is never memoised: it is a different window.
     """
     dry_run = bool(getattr(args, "dry_run", False))
     publish = bool(getattr(args, "publish", False)) and not dry_run
     store = open_store(getattr(args, "store", None), dry_run=dry_run)
     if not publish and not dry_run:
-        # alpha-engine-config-I10576. The `if publish:` guards in `body` below
-        # are the primary path; this is the BACKSTOP, in the same relationship
-        # `--dry-run`'s store guard has to those guards (I9922 R2-1). A clause
-        # evaluation or a future addition that reached the backend behind
-        # their backs now raises loudly here instead of leaving a write a
-        # human principal gets counted for.
+        # The BACKSTOP to the `if publish:` guards in `body` below: a write that got past them
+        # raises here (`alpha-engine-config-I10576`).
         store = read_only(store, reason="crucible gate without --publish")
-    # Still resolved, and now for ONE caller: the `--closing-comment` block at
-    # the foot of this function, which RENDERS a paste target and writes
-    # nothing. It no longer reaches `file_closing_record`, which this command
-    # stopped calling in alpha-engine-config-I10508.
+    # Only for the `--closing-comment` block below, which prints and writes nothing.
     store_uri = resolve_store_uri(getattr(args, "store", None))
     result: dict[str, Any] = {}
 
@@ -768,45 +627,24 @@ def _read_gate(
         document["run_id"] = ctx.run_id
         payload = json.dumps(document, indent=2, sort_keys=True).encode("utf-8")
         key = gate_key(reading.gate, ctx.trading_day.isoformat())
-        # alpha-engine-config-I10492: the shared gate artifact is written only
-        # when `--publish` was passed (and `--dry-run` was not) — see the
-        # docstring above. `--dry-run`'s own store guard
-        # (alpha-engine-config-I9922 R2-1) remains the backstop under
-        # `--dry-run` specifically: a stray write that slipped past `publish`
-        # would still hit `DryRunWriteRefusedError` there rather than
-        # succeed silently.
+        # The shared gate artifact is written only with `--publish`
+        # (`alpha-engine-config-I10492`).
         if publish:
             ctx.record_output(key, payload)
         for clause in reading.clauses:
             for evidence in clause.evidence:
-                # Guarded, not a bare `exists`/`get_bytes` pair: a clause can
-                # already read UNMEASURABLE over this exact key (an access
-                # failure `gate.py` itself caught and turned into a red
-                # reading), and re-reading it here unguarded raised the
-                # `PermissionError` straight out of this job body — the
-                # gate's own careful non-raising read, undone one call later
-                # by its own lineage recorder (`alpha-engine-config-I9869`
-                # round 3, finding 1). An evidence key this job cannot read
-                # is simply not recorded as an input; the clause reading
-                # itself already carries the fact, on the artifact this job
-                # writes regardless.
+                # Guarded, because a clause may already read UNMEASURABLE over this very key.
+                # Evidence this job cannot read is not recorded as an input; the reading itself
+                # carries that fact (`alpha-engine-config-I9869`).
                 read = gate_module._read_store_bytes(store, evidence)
                 if read.problem is not None or read.absent or read.raw is None:
                     continue
                 ctx.record_input(evidence, read.raw)
-        # The phase LADDER, republished on every gate read. The gate above
-        # answers "is phase N met"; the ladder answers "which phase is the
-        # rebuild on, and is any phase being graded ahead of an earlier one" —
-        # the question that lived only in `alpha-engine-config-I9757`'s issue
-        # comments, was written by hand, and was wrong twice. Written here
-        # rather than by a second command because a surface refreshed by a
-        # step somebody has to remember is the defect one layer along; the
-        # weekly `console` arc stage republishes it on a cadence as well.
+        # The phase LADDER, republished with every published reading: which phase the rebuild is on,
+        # and whether any phase is graded ahead of an earlier one.
         supplied: dict[str, GateResult] = {reading.gate: reading}
         if memo is not None:
-            # alpha-engine-config-I12793: every gate is evaluated once per
-            # process and handed to every ladder after it, rather than each
-            # ladder re-reading the five gates it was not asked about.
+            # Every gate is evaluated once per process (`alpha-engine-config-I12793`).
             for other in gate_names():
                 if (other, ctx.trading_day) not in memo:
                     memo[(other, ctx.trading_day)] = evaluate(
@@ -824,48 +662,17 @@ def _read_gate(
                 LADDER_KEY, ladder_payload(ladder), schema_version=LADDER_SCHEMA_VERSION
             )
         result["ladder"] = ladder
-        # THE CLOSING RECORD IS NOT FILED HERE, and has not been since
-        # `alpha-engine-config-I10508`. `crucible gate.close` is its one
-        # writer.
-        #
-        # Two commands able to file the same compare-and-swap record was one
-        # producer too many from the day `gate.close` was created
-        # (`alpha-engine-config-I10095`); making `crucible gate --publish` a
-        # SCHEDULED job is what forced the duplication to be resolved rather
-        # than tolerated. The scheduled publisher runs under its own gate-publish
-        # identity, whose whole reason for being a THIRD identity is that it
-        # writes the dated readings and the ladder
-        # and may never write `gates/*/closing.json` -- it publishes a reading
-        # and can never file the record of one, the exact mirror of
-        # `GateCloseRole`, which files the record and can never publish a
-        # reading. Leaving the call here would have meant either granting the
-        # publisher the closing records (deleting that property) or shipping a
-        # job that dies AccessDenied on the one day a phase turns MET.
-        #
-        # Nothing is lost by the removal: `gate-close.yml` runs `gate.close`
-        # immediately after the publish job, every day, and it evaluates every
-        # registered phase rather than the one `--gate` names.
-        # `closing_record_line` below still reports the record's state on every
-        # read, and now names the command that files it.
+        # THE CLOSING RECORD IS NOT FILED HERE (`alpha-engine-config-I10508`). The publishing
+        # identity writes readings and the ladder and may never write `gates/*/closing.json`, the
+        # mirror of `gate.close`. `gate-close.yml` runs `gate.close` right after publishing, for
+        # every registered phase.
         ctx.record_rows(rows_in=len(reading.window), rows_out=len(reading.clauses))
         n_clauses = len(reading.clauses)
         met_count = sum(1 for c in reading.clauses if c.met)
-        # `reading.met_ratio` is `None` for two DISTINCT reasons
-        # (`crucible.gate.GateResult.met_ratio`, alpha-engine-config-I9824,
-        # widened round 3 of I9869) and this job's own outcome metric must
-        # tell them apart rather than publish one wording for both:
-        #
-        # 1. Zero clauses registered — nothing to measure. `derive_status`
-        #    reads this from `n_samples < 0.5 * n_floor` (n_clauses == 0).
-        # 2. N of M clauses registered but one or more could not be READ (a
-        #    store access failure, not a fact about the system graded) —
-        #    `n_clauses` is the true registered count, so `derive_status`
-        #    would read it as measured and pick GREEN/WATCH/RED off a `None`
-        #    value. `input_present=False` routes it to `N/A-MISSING-INPUT`
-        #    instead — the vocabulary already has a state for exactly this,
-        #    round 4 finding 2: it must not be re-typed as "no clauses
-        #    registered, nothing measured" when clauses ARE registered, nor
-        #    invented as a new status outside the existing taxonomy.
+        # `reading.met_ratio` is `None` for two reasons the metric must tell apart: no clauses are
+        # registered, which `derive_status` reads from the count, or a clause could not be READ,
+        # which `input_present=False` turns into `N/A-MISSING-INPUT`
+        # (`alpha-engine-config-I9869`).
         if reading.met_ratio is None and n_clauses == 0:
             status = derive_status(value=None, n_samples=n_clauses, n_floor=1)
             status_reason = f"gate {reading.gate}: no clauses registered, nothing measured"
@@ -895,16 +702,8 @@ def _read_gate(
             }
         )
 
-    # `gate` never checked `--dry-run` (alpha-engine-config-I9922 N1 — measured
-    # writing `gates/ladder.json` and `gates/phase1/<day>/gate.json`). The
-    # read-only `store` above turns those `ctx.record_output` calls into a
-    # loud `DryRunWriteRefusedError`; `dry_run=` here keeps `run_job` from
-    # also attempting its own manifest write on top of that.
-    #
-    # `write_manifest=publish` is the alpha-engine-config-I10576 half: without
-    # `--publish` this run publishes nothing, so it records nothing either —
-    # see the docstring. `dry_run` already implies `publish is False`, so the
-    # two arguments never contradict each other.
+    # A run that publishes nothing records nothing, see :func:`gate_handler`. `dry_run` implies
+    # `publish is False`, so the two arguments never contradict each other.
     run_job(
         "gate",
         body,
@@ -918,12 +717,8 @@ def _read_gate(
     print(reading.render())
     print(result["ladder"].render())
     print(closing_record_line(store, reading))
-    # `alpha-engine-config-I9967` deliverable 3. Printed AFTER the reading and
-    # the ladder, and only when asked for: the block is a paste target, not a
-    # second rendering everyone reads past. It is emitted for an UNMET gate as
-    # readily as a MET one — the honest block on a phase that may not close is
-    # the one that says so, and `closing_reading_refusals` is what turns it
-    # into a refusal rather than the renderer declining to render.
+    # Only when asked for: the block is a paste target. It prints for an UNMET gate too, and
+    # `closing_reading_refusals` is what says it may not close (`alpha-engine-config-I9967`).
     if getattr(args, "closing_comment", False):
         print()
         print(
@@ -934,16 +729,12 @@ def _read_gate(
     return 0 if reading.met else 1
 
 
-#: The job name, in one place. `cli.py`, `components.yaml`'s row and the
-#: manifest schema's `job` enum are the three files
-#: `tests/test_components_registry.py` holds in lockstep, and the CLI table
-#: takes this constant rather than restating the string.
+#: The job name, for `cli.py`. `tests/test_components_registry.py` holds it equal to the
+#: `components.yaml` row and the manifest's `job` enum.
 GATE_CLOSE_JOB = "gate.close"
 
-#: What `gate.close` did about one phase, as a CLOSED vocabulary. Every
-#: registered phase gets exactly one of these on every run, so "this phase was
-#: not touched" is a stated outcome carrying its reason rather than a line
-#: nobody wrote. A seventh value is a design change, not a config value.
+#: What `gate.close` did about one phase, as a CLOSED vocabulary. Every registered phase gets
+#: exactly one per run.
 CLOSE_OUTCOMES: tuple[str, ...] = (
     "filed",
     "already_filed",
@@ -954,8 +745,7 @@ CLOSE_OUTCOMES: tuple[str, ...] = (
     "no_gate_registered",
 )
 
-#: The two outcomes that mean a durable record exists for the phase after this
-#: run — the value `closing_record_state_{phase}` reads 1.0 for.
+#: The outcomes after which a durable record exists for the phase.
 _RECORD_PRESENT = frozenset({"filed", "already_filed"})
 
 
@@ -969,17 +759,11 @@ def _close_one_phase(
 ) -> tuple[str, str]:
     """Read ``phase``'s gate and file its closing record if one is due.
 
-    Returns ``(outcome, detail)`` — one member of :data:`CLOSE_OUTCOMES` and
-    the sentence a reader needs to act on it. It never returns a bare boolean:
-    "nothing was filed" has five distinct causes here and they call for
-    different actions, which is the whole reason the vocabulary is closed.
+    Returns ``(outcome, detail)``: one of :data:`CLOSE_OUTCOMES` and the sentence a reader
+    needs. "Nothing was filed" has five causes that call for different actions.
 
-    :func:`file_closing_record` remains the ONE writer. This function decides
-    nothing about MET-ness, liveness or the compare-and-swap — it re-derives
-    the outcome from the same three facts so the manifest can name which one
-    applied, and hands the write to the function `crucible gate` already uses.
-    A second implementation of the filing rule here is exactly the drift the
-    single-writer shape exists to prevent.
+    :func:`file_closing_record` stays the ONE writer and owns the filing rule. This function
+    only names which of its facts applied.
     """
     if phase.gate is None:
         return (
@@ -1019,11 +803,8 @@ def _close_one_phase(
             f"closing record at {key}; this run says only that one is due.",
         )
     already = read_store_document(store, key)
-    # `already.problem` is deliberately NOT branched on here: a present but
-    # unreadable record is `file_closing_record`'s refusal to make, and it
-    # raises `UnreadableDocumentError` on the very next line rather than being
-    # overwritten. Reading it twice is cheap; owning the refusal twice is how
-    # the two copies drift.
+    # `already.problem` is NOT handled here: `file_closing_record` refuses a present but
+    # unreadable record on the next line.
     file_closing_record(ctx, store, reading, store_uri=store_uri)
     if already.absent:
         return ("filed", f"closing record filed at {key}")
@@ -1035,27 +816,13 @@ def _close_one_phase(
 
 
 def gate_close_handler(args: argparse.Namespace) -> int:
-    """`crucible gate.close [--date YYYY-MM-DD]` — file every closing record due.
+    """`crucible gate.close [--date YYYY-MM-DD]`: file every closing record due
+    (`alpha-engine-config-I10095`).
 
-    `alpha-engine-config-I10095`. The DETECTION half of the phase-exit loop was
-    closed by the daily board and the FILING half was not: a phase could read
-    MET for days with the record written only when somebody happened to run
-    `crucible gate`. This is that filing on a cadence — every registered phase,
-    every day, one manifest.
+    **It writes closing records and nothing else**, and its identity can write nothing else.
 
-    **It writes closing records and nothing else.** It does not write the dated
-    gate readings `crucible gate` writes, it does not render the ladder, and
-    its identity cannot: the gate-close role grants
-    `crucible/gates/*/closing.json` and its own manifest prefix, so a bug that
-    tried to publish a gate reading from this job is an AccessDenied rather
-    than a grading surface quietly authoring what it grades.
-
-    **It exits 0 whenever the MEASUREMENT succeeded**, exactly as `gate` does,
-    and for the same reason one layer along: a phase that has not exited is not
-    a failed run, and a non-zero exit here would page daily on a working
-    producer until the channel was muted. What went wrong reaches a reader
-    through `status: failed` on the manifest — a store outage or an
-    unreadable record raises.
+    **It exits 0 whenever the MEASUREMENT succeeded**: a phase that has not exited is not a
+    failed run, and would otherwise page daily. A store outage or an unreadable record raises.
     """
     dry_run = bool(getattr(args, "dry_run", False))
     store = open_store(getattr(args, "store", None), dry_run=dry_run)
@@ -1071,11 +838,8 @@ def gate_close_handler(args: argparse.Namespace) -> int:
         now = ctx.started.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         source = manifest_key(GATE_CLOSE_JOB, ctx.trading_day.isoformat())
         filed = [p for p, (outcome, _) in outcomes.items() if outcome == "filed"]
-        # A phase reading MET whose record is still absent AFTER this run. On a
-        # live run that is zero by construction; it is non-zero on a replay and
-        # under --dry-run, and those are the cases the number exists to name.
-        # Principle 7: the figure that says this job is working, on the surface
-        # it appears on, with `no data` never rendered as green.
+        # Phases reading MET whose record is still absent AFTER this run. Zero on a live run by
+        # construction; non-zero on a replay or a dry run.
         pending = ("replay", "would_file")
         unclosed = [p for p, (outcome, _) in outcomes.items() if outcome in pending]
         for phase in PHASES:
@@ -1137,9 +901,7 @@ def gate_close_handler(args: argparse.Namespace) -> int:
         )
         ctx.record_rows(rows_in=len(PHASES), rows_out=len(filed))
 
-    # `transient_retry` left at its default. A re-run of this job is safe by
-    # construction — the compare-and-swap makes a second attempt file nothing —
-    # which is the property that lets it run daily at all.
+    # Safe to retry: the compare-and-swap makes a second attempt file nothing.
     run_job(
         GATE_CLOSE_JOB,
         body,

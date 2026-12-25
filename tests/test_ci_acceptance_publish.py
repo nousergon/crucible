@@ -1,17 +1,7 @@
-"""`ci.yml`'s acceptance job actually publishes the reading it grades.
+"""`ci.yml`'s acceptance job publishes the reading it grades.
 
-`alpha-engine-config-I9895`, `I9902`. Two structural facts, neither of which
-a passing pytest run elsewhere can prove: the job holds `id-token: write` (no
-OIDC, no live AWS, no measurable `TestCost` clause and no publisher identity
-at all), and a publish step exists that writes the reading document — never
-inferred from "the checker didn't crash", since a workflow can run a script
-and simply not upload what it produced.
-
-This does not re-derive `crucible.keys.acceptance_reading_key`'s shape (that
-is `test_acceptance_reading.py`'s `--write-json` coverage) — it asserts the
-workflow actually calls the checker with `--write-json` and then ships the
-file it wrote, which is the half no unit test of `check_reading.py` alone can
-see.
+The job needs `id-token: write` and a step that ships the reading; a run that merely did not
+crash proves neither. The key's shape is covered in `test_acceptance_reading.py`.
 """
 
 from __future__ import annotations
@@ -42,9 +32,7 @@ def _step_names(job: dict) -> list[str]:
 
 
 def test_the_acceptance_job_holds_id_token_write() -> None:
-    """No OIDC, no credentials, no measurable TestCost clause and no
-    publisher identity — this is the one grant that makes both possible
-    (alpha-engine-config-I9895)."""
+    """Without OIDC there are no credentials to measure TestCost or publish with."""
     job = _acceptance_job()
     assert job["permissions"].get("id-token") == "write", (
         "ci.yml's acceptance job must hold id-token: write to assume its OIDC role"
@@ -61,9 +49,7 @@ def test_the_job_configures_aws_credentials_via_oidc() -> None:
 
 
 def test_the_job_confirms_the_identity_it_assumed() -> None:
-    """Same falsifiability argument board.yml and morning-report.yml make:
-    what is checked is the identity actually obtained, not the literal in
-    `env`."""
+    """Checks the identity actually obtained, not the literal in `env`."""
     names = _step_names(_acceptance_job())
     assert any("identity" in name.lower() for name in names), (
         "ci.yml's acceptance job never reads back the identity it assumed"
@@ -84,22 +70,8 @@ def test_the_reading_is_computed_with_write_json_and_a_commit() -> None:
 
 
 def test_a_publish_step_exists_and_runs_the_registered_job() -> None:
-    """The publisher is `crucible acceptance.publish`, not a copy.
-
-    `alpha-engine-config-I10968`: this was a raw `aws s3 cp` of the local
-    reading file, preceded by two shell steps that resolved the trading day
-    and the store key through `python -c` one-liners. None of it went through
-    `crucible.store.Store`, so the producer of the one plan §12 rule-3
-    progress figure wrote no run manifest — while `crucible report.morning`,
-    `crucible board` and phase 0's own gate clause all read that artifact as
-    evidence.
-
-    The key shape is still resolved through `crucible.keys.
-    acceptance_reading_key` and the day through `crucible.calendar` — but
-    INSIDE the job body now, which is the stronger form of the property
-    `alpha-engine-config-I9902`'s review asked for: a value resolved in the
-    process that performs the write cannot drift from the value the consumer
-    reads, and there is no shell step left in which to restate either.
+    """A raw `aws s3 cp` would write no run manifest. The job also resolves the key and the trading
+    day itself, so the shell cannot restate them.
     """
     job = _acceptance_job()
     names = _step_names(job)
@@ -123,12 +95,7 @@ def test_a_publish_step_exists_and_runs_the_registered_job() -> None:
 
 
 def test_no_step_copies_anything_into_the_store_behind_the_cli() -> None:
-    """The class, not the instance (`engagement-protocol-policy` §5).
-
-    A second hand-rolled copy anywhere in this job would file no manifest for
-    exactly the same reason the first one did. The `aws s3api
-    get-bucket-versioning` READ stays legal; a write does not.
-    """
+    """Any hand-rolled copy files no manifest. The `get-bucket-versioning` read is allowed."""
     for step in _acceptance_job()["steps"]:
         body = step.get("run", "")
         for line in body.splitlines():
@@ -141,13 +108,7 @@ def test_no_step_copies_anything_into_the_store_behind_the_cli() -> None:
 
 
 def test_the_key_and_the_trading_day_are_never_restated_in_the_shell() -> None:
-    """§4.12 plus `alpha-engine-config-I9902`, asserted as an ABSENCE now.
-
-    The two `python -c` resolution steps are gone: the job resolves both, so a
-    workflow edit has nothing left to get wrong. A step that reintroduced
-    either would be resolving a value a second time, in a second place, which
-    is the drift both issues were about.
-    """
+    """A value resolved a second time in the workflow can drift from the job's own."""
     bodies = "\n".join(_step_bodies(_acceptance_job()))
     assert "acceptance_reading_key" not in bodies, (
         "the publish key is resolved inside `crucible acceptance.publish`, not "
@@ -155,9 +116,7 @@ def test_the_key_and_the_trading_day_are_never_restated_in_the_shell() -> None:
     )
     steps = _acceptance_job()["steps"]
     publish_body = next(s.get("run", "") for s in steps if "publish" in s.get("name", "").lower())
-    # Scoped to the publishing step: the identity step's REFUSAL MESSAGE names
-    # the prefix its OIDC role is scoped to, which is documentation of a grant,
-    # not a key being restated to write to.
+    # Only the publishing step: the identity step's refusal message rightly names the prefix.
     assert "report/acceptance/" not in publish_body, (
         "the publish step must not hand-write the report/acceptance/ literal"
     )
@@ -167,9 +126,7 @@ def test_the_key_and_the_trading_day_are_never_restated_in_the_shell() -> None:
 
 
 def test_publish_is_not_skipped_when_the_reading_check_fails() -> None:
-    """A moved reading must still be published — plan §12 rule 3 makes the
-    count the progress figure, and a publisher silent on exactly the runs
-    that regressed would defeat the point."""
+    """A publisher silent on the runs that regressed would hide the regression."""
     job = _acceptance_job()
     steps = job["steps"]
     check_idx = next(i for i, s in enumerate(steps) if s.get("id") == "check")
@@ -179,17 +136,13 @@ def test_publish_is_not_skipped_when_the_reading_check_fails() -> None:
     )
     publish_idx = next(i for i, s in enumerate(steps) if "publish" in s.get("name", "").lower())
     assert publish_idx > check_idx, "publish must run after the reading is computed"
-    # And the job must still end up failed on a moved reading -- a later step
-    # explicitly re-raises the failure `continue-on-error` swallowed.
+    # A later step re-raises the failure that `continue-on-error` swallowed.
     fail_idx = next(i for i, s in enumerate(steps) if "fail the job" in s.get("name", "").lower())
     assert fail_idx > publish_idx
 
 
 def test_no_iam_action_or_identifier_literal_leaks_outside_the_env_block() -> None:
-    """`crucible/AGENTS.md`: never an ARN/account id/bucket literal in the
-    crucible tree except the existing workflow env pattern (mirroring
-    board.yml). The role ARN and store URI belong in `env:`, and every step
-    references them through `${{ env.* }}` / `$VARNAME`, never restated."""
+    """The role ARN and store URI live in `env:`; steps refer to them and never restate them."""
     job = _acceptance_job()
     for step in job["steps"]:
         body = step.get("run", "")

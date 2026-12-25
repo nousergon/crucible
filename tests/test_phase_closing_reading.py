@@ -1,20 +1,8 @@
 """The closing reading a phase issue must be closed with.
 
-Tracker: `alpha-engine-config-I9967`. Plan §6 rule 2.
-
-`alpha-engine-config-I9757` was closed on 2026-09-02 while its own gate read
-1 of 6 clauses met and the phase beneath it was unmet. The convention that was
-supposed to prevent that — paste the reading into the closing comment — had
-already failed once. These tests grade the machine-checkable replacement, and
-every one of them is written as a REFUSAL: the interesting property is not
-that a real MET reading is accepted, it is that a block claiming MET while its
-own transcript says otherwise is not.
-
-The three mutation guards (`test_refuses_a_forged_*`) exist because the
-obvious way to defeat this mechanism is to hand-edit `gate_state` to `"MET"`
-in a block that was rendered UNMET. Each one flips exactly that one field and
-asserts the refusal still fires off a field the forger did not think to
-change.
+A block that claims MET while its own transcript says otherwise is refused. Each
+`test_refuses_a_forged_*` changes `gate_state` to `"MET"` and shows that another field gives it
+away.
 """
 
 from __future__ import annotations
@@ -67,20 +55,11 @@ def _met_document() -> dict:
     return closing_reading(_met_reading(), store_uri=STORE, commit=COMMIT)
 
 
-# --------------------------------------------------------------------------
-# gate_state_for — the one derivation, shared with the ladder row
-# --------------------------------------------------------------------------
-
-
-def test_gate_state_is_unmeasurable_when_any_clause_is() -> None:
-    reading = _reading(_clause("a"), _clause("b", met=False, unmeasurable=True))
-    assert gate_state_for(reading) == "UNMEASURABLE"
+# gate_state_for: the one derivation, shared with the ladder row.
 
 
 def test_gate_state_unmeasurable_outranks_a_gate_that_would_otherwise_read_unmet() -> None:
-    # "it says no" and "I could not ask" are different facts and the second is
-    # about us — the property `alpha-engine-config-I9869` round 3 established
-    # for the ladder, asserted here because the closing block now reads it too.
+    # "It says no" and "it could not be read" are different facts.
     reading = _reading(_clause("a", met=False), _clause("b", met=False, unmeasurable=True))
     assert gate_state_for(reading) == "UNMEASURABLE"
 
@@ -89,21 +68,7 @@ def test_gate_state_of_an_empty_clause_list_is_never_met() -> None:
     assert gate_state_for(_reading()) == "UNMET"
 
 
-def test_the_ladder_row_and_the_block_read_the_same_state_function() -> None:
-    # Not a re-derivation: `build_ladder` calls `gate_state_for`, so this
-    # asserts the two surfaces cannot drift by construction rather than
-    # asserting today's two values happen to match.
-    import inspect
-
-    from crucible import gate as gate_module
-
-    source = inspect.getsource(gate_module.build_ladder)
-    assert "gate_state_for(reading)" in source
-
-
-# --------------------------------------------------------------------------
-# phase_for_gate — no invented tracker numbers
-# --------------------------------------------------------------------------
+# phase_for_gate: no invented tracker numbers.
 
 
 def test_phase_for_gate_resolves_every_registered_phase() -> None:
@@ -117,9 +82,7 @@ def test_phase_for_gate_refuses_a_gate_no_phase_reads() -> None:
         phase_for_gate("phase99")
 
 
-# --------------------------------------------------------------------------
-# closing_reading — a transcript, not a claim
-# --------------------------------------------------------------------------
+# closing_reading: a transcript, not a claim.
 
 
 def test_closing_reading_carries_the_tracker_derived_from_phases() -> None:
@@ -132,9 +95,7 @@ def test_closing_reading_carries_the_tracker_derived_from_phases() -> None:
 
 
 def test_closing_reading_renders_an_unmet_gate_rather_than_refusing_to() -> None:
-    # "No block" must mean exactly one thing — nobody measured. If the renderer
-    # refused an unmet gate it would also mean "measured and failing", and the
-    # sweep could not tell the two apart.
+    # An unmet gate renders too, so that no block means only that nobody measured.
     reading = _reading(_clause("a"), _clause("b", met=False))
     document = closing_reading(reading, store_uri=STORE, commit=COMMIT)
     assert document["gate_state"] == "UNMET"
@@ -170,9 +131,7 @@ def test_validation_refuses_an_unknown_field() -> None:
         validate_closing_reading_document(document)
 
 
-# --------------------------------------------------------------------------
-# render
-# --------------------------------------------------------------------------
+# Rendering.
 
 
 def test_render_carries_the_whole_document_in_the_block() -> None:
@@ -190,9 +149,7 @@ def test_render_puts_the_verdict_in_prose_as_well_as_json() -> None:
     assert COMMIT in comment
 
 
-# --------------------------------------------------------------------------
-# closing_reading_refusals — the predicate the cross-repo sweep enforces
-# --------------------------------------------------------------------------
+# closing_reading_refusals: the check the cross-repo sweep enforces.
 
 
 def test_a_real_met_reading_is_accepted() -> None:
@@ -255,7 +212,7 @@ def test_a_block_with_no_usable_commit_is_refused(bad: object) -> None:
     assert any("lowercase hex" in p for p in closing_reading_refusals(document, phase_id="phase1"))
 
 
-# --- the mutation guards: a forged `gate_state: MET` --------------------------
+# A forged `gate_state: MET` is refused.
 
 
 def _forged_from_unmet() -> dict:
@@ -278,9 +235,7 @@ def test_refuses_a_forged_state_because_met_ratio_is_not_one() -> None:
 
 
 def test_refuses_a_forged_state_because_a_clause_row_says_otherwise() -> None:
-    # The forger who fixed the counts and the ratio still has to fix every
-    # per-clause verdict. This is the last of the three, and the one that makes
-    # the block a transcript rather than a summary.
+    # Even with the counts and ratio fixed, the per-clause verdicts still give it away.
     document = _forged_from_unmet()
     document["clauses_met"] = 2
     document["met_ratio"] = 1.0

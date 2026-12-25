@@ -1,12 +1,4 @@
-"""`drift` computes its three inputs from the store; it does not read documents
-nobody writes.
-
-Measured 2026-09-05 on the first phase-1 replay arc to reach `drift`
-(weekly@2026-08-07, x86 box): `FileNotFoundError: drift inputs absent ...
-['features', 'ic', 'predictions']`. No job in this repository had ever
-written `drift/{day}/input_*.json`; the only reference to
-`drift_input_key` outside `keys.py` was the reader.
-"""
+"""`drift` computes its three inputs from the store, because no other job writes them."""
 
 from __future__ import annotations
 
@@ -124,19 +116,14 @@ class TestFeaturesInput:
 
 
 class TestMarketWideVsCrossSectional:
-    """`alpha-engine-config-I10071`: a market-wide column (one value repeated
-    across every ticker on a day, by declared construction) is compared
-    ALONG TIME against the trailing window's daily values, never as a
-    cross-section against pooled cross-sections — the latter reads a point
-    mass against 1-20 pooled point masses and BREACHES whatever the market
-    did. A synthetic fixture panel, not the real catalogue, so the reference
-    and current values are exact numbers this test controls."""
+    """A market-wide column has one value for every ticker on a day, so it is compared along time.
 
-    #: A tiny catalogue: one market-wide column, one cross-sectional column,
-    #: both real names from `crucible.features.CATALOG` (so `market_wide` is
-    #: read off the SAME declaration production reads) but with the rest of
-    #: the catalogue absent from the fixture frames on purpose — a smaller,
-    #: exact fixture rather than the full synthetic price panel.
+    Compared as a cross-section it is a single point against a few others, and would always
+    breach.
+    """
+
+    #: One market-wide and one cross-sectional column, under real `crucible.features.CATALOG` names,
+    #: so `market_wide` is read from the declaration production uses.
     _TICKERS = ("T000", "T001", "T002", "T003", "T004")
 
     def _write_day(
@@ -148,8 +135,7 @@ class TestMarketWideVsCrossSectional:
             {
                 "ticker": list(self._TICKERS),
                 "close_raw": close_by_ticker,
-                # Identical for every ticker, by construction — the market-wide
-                # shape this fixture exists to exercise.
+                # The same for every ticker: the market-wide shape.
                 "market_return_1d_log_return": [market_return] * len(self._TICKERS),
             }
         )
@@ -160,9 +146,7 @@ class TestMarketWideVsCrossSectional:
         from conftest import sessions_ending
 
         days = sessions_ending(FRIDAY, 21)
-        # Small daily returns clustered near zero, and today's value sits
-        # inside that same cluster — an ordinary trading day, not a regime
-        # shift.
+        # Small returns near zero, with today's inside the same cluster: an ordinary day.
         rng = random.Random(11)
         for i, day in enumerate(days[:-1]):
             self._write_day(
@@ -197,8 +181,7 @@ class TestMarketWideVsCrossSectional:
                 market_return=rng.gauss(0.0003, 0.0009),
                 close_by_ticker=[100.0 + i + t for t in range(len(self._TICKERS))],
             )
-        # Today: a genuine regime jump, an order of magnitude past anything
-        # in the trailing window.
+        # Today is far outside anything in the trailing window.
         self._write_day(
             store, days[-1], market_return=0.08, close_by_ticker=[103.0, 104.0, 105.0, 106.0, 107.0]
         )
@@ -210,8 +193,7 @@ class TestMarketWideVsCrossSectional:
         ), doc
 
     def test_a_cross_sectional_column_is_unaffected(self, tmp_path) -> None:
-        """`close_raw` varies per ticker; it must still read the
-        cross-sectional comparison and be unmoved by the market-wide fix."""
+        """`close_raw` varies per ticker, so it is still compared as a cross-section."""
         store = LocalStore(tmp_path)
         from conftest import sessions_ending
 
@@ -229,21 +211,17 @@ class TestMarketWideVsCrossSectional:
         )
         doc = compute_drift_inputs(store, days[-1]).features
         assert doc["method_by_feature"]["close_raw"].startswith("cross-sectional")
-        # A cross-sectional column's reference is pooled ACROSS tickers and
-        # days, not one point per day — orders of magnitude more reference
-        # rows than the market-wide column's trailing-session count.
+        # A cross-sectional reference pools tickers and days, so it has far more rows than one per
+        # session.
         assert doc["reference_rows_by_feature"]["close_raw"] > len(days) * len(self._TICKERS) / 2
         assert doc["reference_rows_by_feature"]["market_return_1d_log_return"] == len(days) - 1
 
     def test_a_single_reference_session_is_unscored_not_breach(self, tmp_path) -> None:
-        """`alpha-engine-config-I10071` review finding: `_along_time_ratio`
-        with n=1 has zero sample variance by definition, so ANY differing
-        current value would read an infinite z-score — BREACH by
-        construction on the first replay day after a fresh feature layer,
-        the exact desensitisation this issue exists to remove. A market-wide
-        column below `ALONG_TIME_MIN_REFERENCE_SESSIONS` is reported
-        unscored, with a reason, and excluded from `psi_by_feature`
-        entirely — never a fabricated 0.0 and never a breach."""
+        """One reference session has no variance, so any change would read as an infinite z-score.
+
+        Below `ALONG_TIME_MIN_REFERENCE_SESSIONS` the column is reported unscored with a reason,
+        not as 0.0.
+        """
         store = LocalStore(tmp_path)
         from conftest import sessions_ending
 
@@ -254,9 +232,7 @@ class TestMarketWideVsCrossSectional:
             market_return=0.0003,
             close_by_ticker=[100.0, 101.0, 102.0, 103.0, 104.0],
         )
-        # A current value far from the single reference session — if this
-        # were scored via z-score-against-zero-variance, it would read the
-        # breach band regardless of how far away it actually is.
+        # Far from the single reference session, so scoring it would breach.
         self._write_day(
             store, days[1], market_return=0.05, close_by_ticker=[103.0, 104.0, 105.0, 106.0, 107.0]
         )
@@ -265,8 +241,7 @@ class TestMarketWideVsCrossSectional:
         assert "market_return_1d_log_return" not in doc["method_by_feature"]
         reason = doc["columns_awaiting_reference"]["market_return_1d_log_return"]
         assert "1 of 5 sessions" in reason, doc
-        # The cross-sectional column is unaffected by the floor: it is
-        # scored off one reference session same as before this fix.
+        # The floor does not apply to the cross-sectional column.
         assert "close_raw" in doc["psi_by_feature"]
 
     def test_five_reference_sessions_is_the_floor_and_scores(self, tmp_path) -> None:
@@ -295,11 +270,9 @@ class TestMarketWideVsCrossSectional:
         assert doc["reference_rows_by_feature"]["market_return_1d_log_return"] == 5
 
     def test_along_time_ratio_itself_refuses_below_the_floor(self) -> None:
-        """`_features_input` never calls `_along_time_ratio` below
-        `ALONG_TIME_MIN_REFERENCE_SESSIONS` (it routes to
-        `columns_awaiting_reference` instead), but the function enforces its
-        own contract too — a guard nobody has made fire is a guard nobody
-        knows works."""
+        """`_features_input` never calls it below the floor, but the function enforces its own
+        limit.
+        """
         import crucible.drift_inputs as drift_inputs_module
 
         with pytest.raises(ValueError, match="ALONG_TIME_MIN_REFERENCE_SESSIONS"):
@@ -338,9 +311,9 @@ class TestPredictionsInput:
         assert "unmeasured_reason" not in doc
 
     def test_a_shifted_cross_section_reads_as_drift(self, store, source, cycle_date) -> None:
-        """Synthetic: the same arm, an earlier cross-section drawn from one
-        distribution and today's from a shifted one, must breach the band —
-        a prediction PSI that cannot move is worse than none."""
+        """A shifted cross-section from the same arm must breach; a PSI that cannot move is worse
+        than none.
+        """
         from crucible.slots.arms import ArmRegister, write_register
 
         _compile(store, source, [cycle_date])

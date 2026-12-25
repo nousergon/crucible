@@ -1,31 +1,8 @@
-"""A backfill produces history; it does not serve. `alpha-engine-config-I11005`.
+"""A backfill produces history; it does not serve.
 
-**The live blocker.** `experiment.backfill --slot u --arm attractiveness
---from 2025-11-17 --to 2026-09-09` (`run_mode: live`, run_id
-`01M2R98M9FMCVPPFQRXHV23FKF`) failed in about two minutes on the FIRST of 205
-sessions with
-
-    MissingArtifactError: the champion pointer for slot 'u' names
-    'u:momentum_sleeve:2a5526115a4c', which produced no shadow this cycle.
-
-because the backfill called the slot's production `produce`, whose second
-half is the SERVING path. That invariant is correct for a production cycle —
-the serving path resolves the pointer rather than importing a ranking
-function, so a pointer to an arm that did not produce means production has no
-feed today — and it has no business in a historical backfill, which feeds
-nothing and serves nothing. Enforced there, it made every NON-champion arm
-unbackfillable: a closed loop in which only the incumbent can accumulate the
-history a promotion needs.
-
-The fix is a decomposition, never a flag: `produce` is produce-then-serve,
-`produce_history` is produce alone, and there is no boolean that could disarm
-the serving check from argv. These tests hold BOTH halves: the backfill
-succeeds against a pointer that produced nothing, and the serving cycle
-against the same store still refuses, with the same message.
-
-The U slot is the one that failed live, so it is the one exercised end to
-end here; the M half (a serving path that lives in `crucible.serving`, and a
-pointer that is ABSENT rather than unproduced) is in
+`produce` writes shadows and then serves the champion's feed; `produce_history` only writes them.
+If a backfill ran the serving half, no arm but the current champion could be backfilled. A
+serving cycle whose champion produced nothing still refuses. The M half is in
 `tests/test_experiment_backfill.py`.
 """
 
@@ -54,16 +31,10 @@ from crucible.slots.arms import load_arm_specs
 from crucible.slots.cycle import MissingArtifactError
 from crucible.store import LocalStore
 
-#: The pointer arm on the live U slot, kept verbatim: it is registered in
-#: `crucible/arms/u/register.jsonl` and it is NOT one of this fixture's
-#: recipes, which is exactly the live condition — a seated champion the
-#: backfilled arm's run does not produce.
+#: A registered U arm that is not among this fixture's recipes, so the run does not produce it.
 ABSENT_CHAMPION = "u:momentum_sleeve:2a5526115a4c"
 
-#: The three sessions the range covers. Three, not two hundred: the produce
-#: path is the same on every one of them, and `LAPTOP_SESSION_ALLOWANCE`
-#: refuses a larger range off EC2 — a guard this test must not have to
-#: override to prove its point.
+#: Three, because `LAPTOP_SESSION_ALLOWANCE` refuses a larger range off EC2.
 SESSION_COUNT = 3
 
 
@@ -99,11 +70,9 @@ def sessions(store, source, cycle_date):
 
 
 def _seat_champion(store: LocalStore, *, arm_id: str, as_of: dt.date) -> None:
-    """A USABLE U pointer naming ``arm_id``.
+    """A usable U pointer naming ``arm_id``.
 
-    `crucible.champion.read_champion` refuses a pointer whose producing run's
-    manifest is not `ok`, so the manifest is written; U is not in
-    `ATTESTED_SLOTS`, so no attestation is owed.
+    `read_champion` needs an `ok` manifest for the producing run. U needs no attestation.
     """
     manifest = f"runs/promote/{as_of.isoformat()}/run.json"
     store.put_bytes(manifest, json.dumps({"status": "ok", "job": "promote"}).encode("utf-8"))
@@ -151,7 +120,7 @@ def _backfill(store, settings, *, arm: str, days: list[dt.date]) -> dict:
 
 
 class TestANonChampionArmBackfillsAgainstASeatedChampion:
-    """Deliverable 1 — RED before the fix, on the live failure's shape."""
+    """A backfill succeeds even when the champion pointer names an arm it did not produce."""
 
     def test_the_range_is_produced_although_the_champion_produced_nothing(
         self, store, settings, sessions
@@ -181,9 +150,9 @@ class TestANonChampionArmBackfillsAgainstASeatedChampion:
     def test_no_serving_feed_is_written_for_a_backfilled_session(
         self, store, settings, sessions
     ) -> None:
-        """A backfill of a past session must not republish that session's
-        champion feed under the serving key — not even when the pointer
-        resolves, which is why the champion here IS a registered arm."""
+        """The champion here is a registered arm, so even a pointer that resolves must not republish
+        its feed.
+        """
         specs = {s.name: s.arm_id for s in load_arm_specs("u", strategy_dir=settings.strategy_dir)}
         _seat_champion(store, arm_id=specs["momentum_sleeve"], as_of=sessions[-1])
         _backfill(store, settings, arm="momentum_sleeve", days=sessions)
@@ -192,7 +161,7 @@ class TestANonChampionArmBackfillsAgainstASeatedChampion:
 
 
 class TestTheServingCycleStillRefuses:
-    """Deliverable 1's other half — the check is unchanged where it belongs."""
+    """The serving check still holds on a serving cycle."""
 
     def test_a_serving_cycle_with_an_unproduced_champion_raises(
         self, store, settings, sessions
@@ -208,9 +177,7 @@ class TestTheServingCycleStillRefuses:
                 discriminator="u",
             )
         message = str(excinfo.value)
-        # Deliverable 4: the refusal still names the pointer's slot and the
-        # arm it resolves to. An operator who reads only this line has to be
-        # able to act on it.
+        # An operator reading only this line must be able to act on it.
         assert "slot 'u'" in message
         assert ABSENT_CHAMPION in message
         assert "produced no shadow this cycle" in message
@@ -218,9 +185,7 @@ class TestTheServingCycleStillRefuses:
     def test_a_serving_cycle_whose_champion_produced_still_writes_the_feed(
         self, store, settings, sessions
     ) -> None:
-        """The serving path is not merely un-raising after the split — it
-        still SERVES, and an assertion only on the refusal would pass over a
-        feed that silently stopped being written."""
+        """Checking only the refusal would miss a feed that silently stopped being written."""
         specs = {s.name: s.arm_id for s in load_arm_specs("u", strategy_dir=settings.strategy_dir)}
         _seat_champion(store, arm_id=specs["momentum_sleeve"], as_of=sessions[-1])
         served: dict = {}
@@ -239,9 +204,7 @@ class TestTheServingCycleStillRefuses:
 
 class TestTheHistoryProducerIsResolvedAndNeverInferred:
     def test_every_dispatchable_slot_declares_one(self) -> None:
-        """A slot that reaches the CLI without a `produce_history` would send
-        `experiment.backfill` back into the serving path the day its module
-        lands, with nothing saying so."""
+        """Without `produce_history`, a new slot's backfill would silently run the serving path."""
         for slot, module in dispatchable_slots().items():
             assert callable(history_producer(module)), slot
 
@@ -258,25 +221,20 @@ class TestTheHistoryProducerIsResolvedAndNeverInferred:
         assert "serving path" in str(excinfo.value)
 
     def test_the_history_producer_is_not_the_serving_producer(self) -> None:
-        """U, R and M each have a serving half a backfill must not enter, so
-        their two entry points are two functions. S is the declared
-        exception and is asserted separately, by behaviour."""
+        """U, R and M each have a serving half a backfill must not enter. S is the exception, tested
+        below.
+        """
         for slot, module in dispatchable_slots().items():
             if slot == "s":
                 continue
             assert history_producer(module) is not module.produce, slot
 
     def test_the_s_slot_declares_the_equality_rather_than_inheriting_it(self, monkeypatch) -> None:
-        """S writes no champion feed on a production cycle either — its feed
-        has no key builder and no schema in this repository — so its history
-        path runs its produce path's BODY. Asserted by dispatch, not by a
-        docstring: the point is that the equality is written down in the
-        module, and a future S serving half that forgot to split would fail
-        here.
+        """S writes no champion feed, so its history path runs the body of its produce path.
 
-        The one difference is `alpha-engine-config-I11452`'s declared
-        no-M-champion outcome, which only the ARC's `produce` consults: a
-        backfill of history that cannot exist must still fail."""
+        The one difference is the "no M champion" outcome, which only `produce` accepts: a
+        backfill of history that cannot exist must fail.
+        """
         from types import SimpleNamespace
 
         from crucible.slots import strategy

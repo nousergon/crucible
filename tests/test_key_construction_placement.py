@@ -1,54 +1,9 @@
-"""Enforces `crucible/keys.py`'s own rule: every store key shape, in one place.
+"""Every store key function lives in `crucible/keys.py`, so no key format is restated elsewhere.
 
-Normative source: `crucible/keys.py`'s module docstring — "a key format
-restated at each call site is a contract restated fifty times, and one of
-them has already drifted" — and alpha-engine-config-I9807, which moved
-`arm_predictions_key` out of `crucible/slots/inputs.py` after exactly that
-drift was found (§ its sibling `champion_key`/`arena_cycle_key` had already
-happened, silently, before this test existed).
-
-**What this checks, precisely, and why not more.** A predicate over string
-CONTENT (grepping every f-string in the package for something that looks
-like `"data/{x}/y.json"`) would be noisy: plenty of f-strings that are not
-store keys share that shape by coincidence (a log message, a glob pattern
-for a status line). Instead this walks the AST for a much narrower, exact
-signal: a **function definition** (top-level or nested, `def` or `async
-def`) outside `crucible/keys.py` whose **name** matches the naming
-convention every real key function in this package already uses —
-`..._key` or `..._prefix` (`arm_predictions_key`, `cross_section_key`,
-`manifest_prefix`, `gate_key`, `bus_key`, ...). That convention is not
-incidental: it is what a reader, and every existing key function, already
-commits to. Still not caught: an assignment-defined callable
-(`foo_key = _make_key_fn(...)`) — `ast.Name` targets are not function
-definitions, and matching them by name would mean matching every assignment
-in the package, the exact string-content noise this test is built to avoid.
-No real key function in this package is written that way today.
-
-A hit is not automatically a defect: some `*_key` functions are not store
-keys at all (`crucible.alerts.dedup_key` is a dedup identity string), and a
-few are store keys that are *legitimately* not in `crucible.keys` because
-they are built from a private validator reused elsewhere in their own
-module (moving just the key function would either duplicate that validator
-in `crucible.keys` or make the generic key module import domain logic).
-Those, and only those, go in `_KNOWN_ARCHITECTURAL_EXCEPTIONS` below —
-there is deliberately no companion "not moved yet" debt registry: a
-suppression list is a rule change (`AGENTS.md` rule 4, "no suppression
-collections, at all," names exactly two exemptions and neither is a file
-list) and shipping one inside this test would make that call by default
-instead of putting it to Brian. So a hit that is a real key function
-simply not moved yet is not accounted for here — it fails this test, and
-the fix is to move it into `crucible.keys` in the same change (see
-`crucible.gate.gate_key`, which alpha-engine-config-I9807's review moved
-this way rather than leaving as debt).
-
-`_KNOWN_ARCHITECTURAL_EXCEPTIONS` is named `_KNOWN_*` **on purpose**,
-deliberately matching `tests/test_no_suppressions.py::FORBIDDEN`'s
-`_KNOWN_` pattern, so that scanner sees this one collection and sanctions
-it explicitly by NAME (not by file, and not the whole `_KNOWN_` pattern in
-this file — see that test's own exemption and its self-test) rather than
-being blind to it because its name never matched anything checked for,
-which is exactly the defect this collection would otherwise be: a
-suppression list evading the suppression scanner.
+The check walks the AST for functions named `*_key` or `*_prefix` outside that module. Matching
+string contents would be noisy, and a callable made by assignment is not caught. A hit is moved
+into `crucible.keys` or, if it is not a store key or needs its own module's validator, listed in
+`_KNOWN_ARCHITECTURAL_EXCEPTIONS` with a reason. There is deliberately no "not moved yet" list.
 """
 
 from __future__ import annotations
@@ -60,38 +15,15 @@ from pathlib import Path
 
 import pytest
 
-#: `..._key` / `..._prefix`, or a bare `key` / `prefix` (a METHOD such as
-#: `FeatureLayerSource.key` — the class-attribute form of the same
-#: convention, added in alpha-engine-config-I9899 round 2 so the call-site
-#: guard's accepted callees and this guard's accounted definitions stay one
-#: set). Kept textually identical to `tests/test_no_inline_store_keys.py`'s
-#: `_KEY_CALLEE_RE`, which asserts the equality.
+#: `..._key`, `..._prefix`, or a bare `key` / `prefix` method such as `FeatureLayerSource.key`.
+#: `tests/test_no_inline_store_keys.py` asserts its `_KEY_CALLEE_RE` is identical.
 _NAME_RE = re.compile(r"^(?:[a-z][a-z0-9_]*_)?(key|prefix)$")
 
 _CRUCIBLE_ROOT = Path(__file__).resolve().parent.parent / "crucible"
 
-#: module (dotted, relative to `crucible/`) -> {function name: reason it
-#: CORRECTLY lives outside `crucible.keys` today}. This is an architectural
-#: registry, not a debt list — deliberately the ONLY registry in this file
-#: (see the module docstring: a companion "not moved yet" debt collection
-#: would be a suppression list, and shipping one is a rule change that
-#: belongs to Brian, not a review call). Every entry names a real reason a
-#: function is built from something local to its own module, not merely
-#: that nobody has moved it yet; each is expected to hold, though a future
-#: refactor could still dissolve one (a `crucible.keys` that took a
-#: validator callback would fold the `release.py` cluster in, for
-#: instance) — "correct today" is checked, not "permanent by decree".
-#:
-#: This identifier — `_KNOWN_ARCHITECTURAL_EXCEPTIONS` — is spelled with
-#: that specific leading prefix ON PURPOSE, deliberately matching
-#: `tests/test_no_suppressions.py::FORBIDDEN`'s suppression-collection
-#: pattern, so that scanner sees this collection and sanctions it
-#: explicitly, BY THIS EXACT NAME (not by file — see that test's own
-#: exemption and its self-test) rather than being blind to it because its
-#: name never matched anything it checks for, which is exactly the defect
-#: this collection would otherwise BE: a suppression list evading the
-#: suppression scanner (AGENTS.md rule 4; caught on review of
-#: alpha-engine-config-I9807, 2026-09-02).
+#: Module (relative to `crucible/`) -> {function: why it correctly lives outside `crucible.keys`}.
+#: Not a list of pending moves. The name starts that way on purpose: `tests/test_no_suppressions.py`
+#: matches it and permits this one collection by name, so it cannot escape that scan.
 _KNOWN_ARCHITECTURAL_EXCEPTIONS: dict[str, dict[str, str]] = {
     "config": {
         "Settings.cloudtrail_bucket_prefix": (
@@ -109,7 +41,6 @@ _KNOWN_ARCHITECTURAL_EXCEPTIONS: dict[str, dict[str, str]] = {
             "segments are the cache's own schema version and a hash of autonomy-local "
             "predicate scopes."
         ),
-        # Added with the CloudTrail day cache, alpha-engine-config-I11792.
     },
     "migrate": {
         "V1Source.series_prefix": (
@@ -143,11 +74,7 @@ _KNOWN_ARCHITECTURAL_EXCEPTIONS: dict[str, dict[str, str]] = {
             "would duplicate sha validation in crucible.keys (I9807 sweep)."
         ),
         "wheel_key": "built on release_prefix; same reason as release_prefix.",
-        # A METHOD, keyed by its class-qualified name so it cannot inherit
-        # the module-level `wheel_key` entry's reason (review of
-        # alpha-engine-config-I9932: an earlier version of this registry was
-        # keyed on the bare name, and the property silently borrowed a reason
-        # that was untrue of it).
+        # Class-qualified, so a method cannot inherit the module-level `wheel_key` entry's reason.
         "ReleaseRecord.wheel_key": (
             "a property on the record that pairs ITS OWN sha with ITS OWN "
             "wheel_filename through wheel_key_for — the one pairing that cannot be "
@@ -164,11 +91,7 @@ _KNOWN_ARCHITECTURAL_EXCEPTIONS: dict[str, dict[str, str]] = {
             "parse_release_record, which is the inversion this whole test exists to "
             "prevent. Permanent, not 'not moved yet'."
         ),
-        # Added by the alpha-engine-config-I9917 residual fix, which made
-        # resolve_release/pin read the wheel filename from release.json
-        # instead of deriving it from the sha. Cited in a comment, not in the
-        # reason string: test_no_stale_tracker_literals.py permits a tracker
-        # number in prose only.
+        # The wheel filename is read from release.json, not derived from the sha.
         "release_json_key": "built on release_prefix; same reason as release_prefix.",
         "wheelhouse_object_key": "built on release_prefix; same reason as release_prefix.",
         "provenance_key": "built on release_prefix; same reason as release_prefix.",
@@ -178,27 +101,11 @@ _KNOWN_ARCHITECTURAL_EXCEPTIONS: dict[str, dict[str, str]] = {
 
 @functools.cache
 def _module_level_key_functions() -> tuple[tuple[str, str], ...]:
-    """(module, function name) for every `*_key`/`*_prefix` def under
-    `crucible/`, excluding `crucible/keys.py` itself.
+    """(module, qualified name) for every `*_key`/`*_prefix` def under `crucible/` except `keys.py`.
 
-    A full-tree walk, not `tree.body`: catches a nested `def foo_key` (inside
-    a class, an `if`, or another function) and `async def foo_key`, not only
-    a plain top-level `def`. An assignment-defined callable
-    (`foo_key = _make_key_fn(...)`) is still not caught — `ast.Name` targets
-    are not function definitions, and matching them would mean matching
-    every assignment in the package by name, which is a real risk of a false
-    positive this test's own docstring warns against elsewhere.
-
-    The NAME is class-qualified (`ReleaseRecord.wheel_key` for a method,
-    `wheel_key` for a module-level function): review of
-    alpha-engine-config-I9932 found a property named like an existing
-    module-level function silently inheriting that function's registry
-    entry, and its reason, when the walk keyed on the bare name. Two defs
-    resolving to the same qualified name in one module is reported as a
-    duplicate rather than collapsed.
-
-    Cached for the session: the tree does not change while the suite runs, and
-    re-parsing all of `crucible/` once per parametrized case was ~0.7 s each.
+    Covers nested and async defs. Names are class-qualified, and two defs with one qualified name
+    are reported as a duplicate. Cached because parsing the whole package takes about 0.7 s per
+    case.
     """
     hits: list[tuple[str, str]] = []
     for path in sorted(_CRUCIBLE_ROOT.rglob("*.py")):
@@ -257,8 +164,7 @@ class TestEveryKeyShapedFunctionIsAccountedFor:
         ],
     )
     def test_no_stale_registry_entry(self, registry_name: str, module: str, name: str) -> None:
-        """An entry naming a function that moved, was renamed, or was deleted is a
-        stale exemption — silently permissive rather than caught."""
+        """An entry for a function that moved or was deleted would silently excuse a later one."""
         matching = {n for m, n in _module_level_key_functions() if m == module}
         assert name in matching, (
             f"{registry_name} names {module}::{name}, but no such function exists in "

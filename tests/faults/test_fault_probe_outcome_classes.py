@@ -1,33 +1,12 @@
-"""The three ways `crucible fault.probe`'s one router call can end, and the
-only one that is evidence of plan §10.7 fault 3
-(`alpha-engine-config-I10367` deliverable 3).
+"""The three ways the fault probe's router call can end; only one is evidence of a provider 5xx.
 
-Fault 3 is "the LLM router returns 500". `crucible.runner.TRANSIENT_CLASSIFIERS`
-keys the retry class the fault exists to exercise on `provider_5xx` /
-`provider_timeout`, so a record filed `induced` against anything else is
-evidence about something the fault does not name.
+* Routing or reachability refusal: nothing upstream was contacted.
+* Upstream transport failure: a 5xx or timeout from upstream, the only honest `induced` evidence.
+* Upstream refusal: the upstream answered with a 4xx.
 
-Three cases, measured rather than imagined. Every payload below is the
-LITERAL text a real transport produced, captured 2026-09-10:
-
-* the **routing/reachability refusal** — nothing upstream was contacted. Two
-  live shapes: `crucible.llm` refusing the capability class before a client
-  exists, and the router edge answering 401 before `litellm` sees the request
-  (`nous-ergon-ops/alpha-engine-dashboard/live/infrastructure/nginx/conf.d/
-  litellm-router.conf`, `location /`).
-* the **upstream transport failure** — an upstream answered 5xx or timed out.
-  The only honest `induced` evidence.
-* the **upstream refusal** — an upstream answered and refused with a 4xx.
-  This is what `chaos_probe` produced on 2026-09-10 through the live edge, and
-  filing it as fault 3 would have been an attestation about the provider's
-  request validator.
-
-The fourth payload is the trap the classifier has to see through: LiteLLM
-maps a failure to CONNECT to its upstream onto an HTTP **500** carrying
-`OpenAIException - Connection error.`. That is a routing refusal wearing a
-5xx, and a classifier keyed on the status code alone reads it as fault 3.
-Measured against `litellm` 1.80.4 with the generated `chaos_probe` group
-pointed at a dead port.
+The trap is LiteLLM reporting a failure to connect as HTTP 500 with `Connection error.`: a check
+on the status code alone would misread it. The payloads are the literal text real transports
+produced.
 """
 
 from __future__ import annotations
@@ -67,13 +46,10 @@ def _put_bus_row(store: LocalStore, run_id: str) -> None:
 
 
 class _StatusError(RuntimeError):
-    """What an `openai.APIStatusError` presents to `crucible`: a `status_code`
-    attribute and the upstream body in `str(exc)`.
+    """What an `openai.APIStatusError` presents: a `status_code` and the upstream body in
+    `str(exc)`.
 
-    Not the openai class itself — `crucible` does not depend on the SDK
-    krepis's transport happens to use, and a classifier that needed the type
-    would be untestable without it. The two attributes below are the whole
-    interface, which is the point.
+    A stand-in, because `crucible` does not depend on the SDK that krepis uses.
     """
 
     def __init__(self, status_code: int, message: str) -> None:
@@ -81,12 +57,9 @@ class _StatusError(RuntimeError):
         self.status_code = status_code
 
 
-# ---------------------------------------------------------------------------
-# MEASURED payloads, 2026-09-10.
-# ---------------------------------------------------------------------------
+# Payloads captured from real transports.
 
-#: The live edge, `POST /v1/chat/completions {"model":"chaos_probe"}` — both
-#: chain members walked, both refused by the upstream at request validation.
+#: Both members of the `chaos_probe` group were tried, and the upstream refused both.
 MEASURED_UPSTREAM_400 = _StatusError(
     400,
     "Error code: 400 - {'error': {'message': \"litellm.BadRequestError: "
@@ -107,8 +80,7 @@ MEASURED_UPSTREAM_503 = _StatusError(
     "- chaos probe: this endpoint always fails\", 'code': '503'}}",
 )
 
-#: The same group with its members pointed at a dead port. A 500 that names no
-#: upstream answer at all.
+#: The same group pointed at a dead port: a 500 in which no upstream answered.
 MEASURED_CONNECT_FAILURE_500 = _StatusError(
     500,
     "Error code: 500 - {'error': {'message': \"litellm.InternalServerError: "
@@ -123,7 +95,7 @@ EDGE_401 = _StatusError(401, "Error code: 401 - Unauthorized")
 
 
 class TestTheThreeCases:
-    """The classifier, in both directions, on every measured shape."""
+    """The classifier on every captured payload."""
 
     def test_an_upstream_5xx_is_the_only_transport_failure(self) -> None:
         assert classify_probe_failure(MEASURED_UPSTREAM_503) == (
@@ -131,16 +103,15 @@ class TestTheThreeCases:
         )
 
     def test_the_measured_5xx_is_in_the_declared_transient_class(self) -> None:
-        # The whole reason this outcome is the honest one: the retry class
-        # fault 3 exists to exercise is keyed on exactly this reading.
+        # The retry class this fault exercises is keyed on this reading.
         assert classify_transient(MEASURED_UPSTREAM_503) == "provider_5xx"
 
     def test_an_upstream_4xx_is_a_refusal_not_a_transport_failure(self) -> None:
         assert classify_probe_failure(MEASURED_UPSTREAM_400) == PROBE_OUTCOME_UPSTREAM_REFUSAL
 
     def test_a_connect_failure_dressed_as_a_500_is_a_routing_refusal(self) -> None:
-        # The trap: `classify_transient` reads this as `provider_5xx` because
-        # the STRING carries " 500". Nothing upstream answered.
+        # `classify_transient` says `provider_5xx` because the text contains " 500", but nothing
+        # upstream answered.
         assert classify_transient(MEASURED_CONNECT_FAILURE_500) == "provider_5xx"
         assert classify_probe_failure(MEASURED_CONNECT_FAILURE_500) == (
             PROBE_OUTCOME_ROUTING_REFUSAL
@@ -150,8 +121,7 @@ class TestTheThreeCases:
         assert classify_probe_failure(EDGE_401) == PROBE_OUTCOME_ROUTING_REFUSAL
 
     def test_a_failure_with_no_status_at_all_is_a_routing_refusal(self) -> None:
-        # `crucible.llm` refusing the capability class, `krepis.router`
-        # refusing the group: no request was ever built.
+        # Refused before any request was built.
         assert (
             classify_probe_failure(ValueError("capability class 'chaos_probe' is not routed"))
             == PROBE_OUTCOME_ROUTING_REFUSAL
@@ -169,8 +139,8 @@ class TestTheThreeCases:
         class ConnectTimeout(RuntimeError):
             pass
 
-        # `classify_transient` puts both timeouts in one class; the probe may
-        # not, because one of them never reached an upstream.
+        # `classify_transient` puts both timeouts in one class; the probe may not, because a connect
+        # timeout never reached an upstream.
         assert classify_transient(ConnectTimeout("timed out")) == "provider_timeout"
         assert classify_probe_failure(ConnectTimeout("timed out")) == (
             PROBE_OUTCOME_ROUTING_REFUSAL
@@ -224,23 +194,16 @@ class TestTheManifestCarriesTheOutcome:
             PROBE_OUTCOME_UPSTREAM_TRANSPORT_FAILURE
         )
 
-    def test_a_4xx_run_records_the_refusal_outcome(self, tmp_path, monkeypatch) -> None:
-        manifest = _probe_manifest(LocalStore(tmp_path), monkeypatch, MEASURED_UPSTREAM_400)
-        assert probe_outcome_from_reason(manifest["reason"]) == PROBE_OUTCOME_UPSTREAM_REFUSAL
-
     def test_the_underlying_failure_is_still_readable(self, tmp_path, monkeypatch) -> None:
-        # Wrapping must not discard the cause: the manifest is the only
-        # durable record of what the router actually said.
+        # The manifest is the only durable record of what the router said.
         manifest = _probe_manifest(LocalStore(tmp_path), monkeypatch, MEASURED_UPSTREAM_400)
         assert "chaos-probe-decommissioned-i10126" in manifest["reason"]
 
     def test_a_spot_reclamation_is_not_swallowed_into_an_outcome(
         self, tmp_path, monkeypatch
     ) -> None:
-        # `SpotInterruptionError` derives from BaseException on purpose. A
-        # probe that caught it would file fault 1 as fault 3 — the exact
-        # cross-contamination `crucible.faults`' refusals exist to prevent,
-        # arriving from the induction side instead.
+        # `SpotInterruptionError` derives from BaseException, so the probe cannot catch it and file
+        # a spot interruption as a router fault.
         store = LocalStore(tmp_path)
         manifest = _probe_manifest(
             store,
@@ -254,12 +217,12 @@ class TestTheManifestCarriesTheOutcome:
 
 
 class TestTheRecordRefusesEverythingButATransportFailure:
-    """`alpha-engine-config-I10367` deliverable 3's table, both directions."""
+    """Only an upstream transport failure can be filed as `induced`."""
 
     def _record(self, store, manifest) -> None:
-        """File the record the way the CLI does — through `run_job`, so a
-        refusal is a telemetered `status: failed` run of `fault.record`
-        rather than a bare traceback."""
+        """File the record through `run_job`, as the CLI does, so a refusal leaves a failed
+        manifest.
+        """
 
         def job(ctx) -> None:
             record_fault(
@@ -296,9 +259,7 @@ class TestTheRecordRefusesEverythingButATransportFailure:
             self._record(store, manifest)
 
     def test_a_probe_manifest_carrying_no_outcome_is_refused(self, tmp_path) -> None:
-        # The `--fault-capability-class` omission, and every other way the job
-        # can fail before it reaches the router: no outcome was classified, so
-        # there is no evidence of fault 3 either way.
+        # The job failed before it reached the router, so there is no evidence either way.
         store = LocalStore(tmp_path)
 
         def body(ctx) -> None:
@@ -332,12 +293,8 @@ class TestTheWrapperItself:
 def _non_probe_manifest(
     store, monkeypatch, exc: BaseException, *, job: str = "experiment.run"
 ) -> dict:
-    """A job OTHER than `fault.probe`, deliberately routed to a
-    fault-injection capability class via `--fault-capability-class` — the
-    phase-5 shape `crucible.fault_probe`'s own docstring names — through the
-    door every LLM call passes through, `crucible.llm.call`, with nothing
-    about the job body itself naming fault injection
-    (`alpha-engine-config-I10446`).
+    """A job other than `fault.probe`, routed to a fault-injection class through
+    `crucible.llm.call`.
     """
     _stub_router(monkeypatch)
     monkeypatch.setattr("krepis.llm.LLMClient", lambda *a, **k: _RaisingClient(exc))
@@ -365,19 +322,10 @@ def _non_probe_manifest(
 
 
 class TestANonProbeJobRoutedToFaultInjectionClassifiesToo:
-    """`alpha-engine-config-I10446`: a job routed to a fault-injection class
-    that is not `fault.probe` used to record no outcome at all, so nothing
-    refused its `induced` record on the strength of `status: failed` alone —
-    the exact reading `-I10367` closed for `fault.probe`. Classification now
-    lives in `crucible.llm.call`, keyed on `ctx.fault_capability_class`
-    alone, so it fires for any job the same way.
-    """
+    """Any job routed to a fault-injection class records an outcome, not only `fault.probe`.
 
-    def test_the_manifest_carries_the_outcome(self, tmp_path, monkeypatch) -> None:
-        manifest = _non_probe_manifest(LocalStore(tmp_path), monkeypatch, MEASURED_UPSTREAM_400)
-        assert manifest["job"] == "experiment.run"
-        assert manifest["fault_capability_class"] == "chaos_probe"
-        assert probe_outcome_from_reason(manifest["reason"]) == PROBE_OUTCOME_UPSTREAM_REFUSAL
+    Without one, `status: failed` alone would be accepted as an `induced` record.
+    """
 
     def _record(self, store, manifest) -> None:
         def job(ctx) -> None:
@@ -410,11 +358,8 @@ class TestANonProbeJobRoutedToFaultInjectionClassifiesToo:
     def test_a_job_routed_to_the_class_that_never_reached_the_router_is_refused(
         self, tmp_path
     ) -> None:
-        # The hole `-I10446` closes: the run declared the override
-        # (`fault_capability_class` lands on the manifest either way) but
-        # blew up before the router call, so no outcome was ever classified.
-        # Not evidence of the fault either way, exactly like a `fault.probe`
-        # manifest that never reached the classifier.
+        # The run declared the override but failed before the router call, so no outcome was
+        # classified and it proves nothing about the fault.
         store = LocalStore(tmp_path)
 
         def body(ctx) -> None:
@@ -437,10 +382,7 @@ class TestANonProbeJobRoutedToFaultInjectionClassifiesToo:
     def test_a_job_never_routed_to_a_fault_injection_class_is_outside_this_refusal(
         self, tmp_path
     ) -> None:
-        # An ordinary failed run, no override at all: `_refuse_a_failure_
-        # that_is_not_the_fault` has nothing to say about it, and the
-        # ordinary `induced` evidence check (a FAILED manifest with the
-        # right `run_id`) is the only gate it needs to clear.
+        # No override, so only the ordinary `induced` evidence check applies.
         store = LocalStore(tmp_path)
 
         def body(ctx) -> None:

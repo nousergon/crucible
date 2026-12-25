@@ -1,34 +1,8 @@
-"""A workflow that runs `crucible` against the live store declares the topic names.
+"""A workflow that runs `crucible` against the live store declares the alert topic names.
 
-`crucible.alerts._required_name` refuses to guess a topic name. That refusal is
-correct — this repository is public and publishing a page to a topic nobody is
-watching is worse than raising — but it means the names are **required env**,
-and nothing asserted that any workflow supplies them.
-
-Nothing did. The 2026-09-07 public-repo scrub (`alpha-engine-config-I10156`)
-removed the literals; the repository variables were created the same day; and
-no workflow's `env:` block was given them. Measured consequence:
-
-    Board       2026-09-07T23:37:45Z  failure
-    Gate close  2026-09-08T00:56:02Z  failure
-
-both `RuntimeError: CRUCIBLE_MUTED_TOPIC is unset`, raised from
-`gate._clause_old_alerts_muted` while formatting its own UNMET detail.
-
-So the v2 board and the phase-exit filer were dark from the moment the repo went
-public — on the two days phase 0 and phase 1 both turned MET, which is exactly
-when the filer's one job comes due.
-
-**Why CI did not catch it.** The raising branch is only reached when a clause
-reads UNMET against the LIVE store, and no CI job grades the live store. A test
-over the workflow files is the only place this is checkable before it fires in
-production, which is the whole reason this file exists rather than another
-assertion inside the gate.
-
-**Derived, never hand-listed** — `AGENTS.md` rule 4. The required names come
-from `crucible.alerts` itself, so a third required variable added there fails
-this test until every workflow that could need it declares it. A literal list
-here would go stale silently, which is the failure being fixed.
+`crucible.alerts._required_name` refuses to guess a topic. It raises only when a clause reads
+UNMET against the live store, which CI never grades, so only the workflow files can be checked
+early. The names come from `crucible.alerts` itself.
 """
 
 from __future__ import annotations
@@ -44,17 +18,14 @@ from crucible import alerts
 WORKFLOW_DIR = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows"
 WORKFLOWS = sorted(p for p in WORKFLOW_DIR.glob("*.y*ml") if p.suffix in {".yml", ".yaml"})
 
-#: Every `*_TOPIC_VAR` `crucible.alerts` declares. Read off the module so the
-#: set cannot drift from the code that raises on it.
+#: Every `*_TOPIC_VAR` in `crucible.alerts`, so the set cannot drift from the code that raises.
 REQUIRED_TOPIC_VARS = frozenset(
     value
     for name, value in vars(alerts).items()
     if name.endswith("_TOPIC_VAR") and isinstance(value, str)
 )
 
-#: A `crucible <job>` invocation that reaches the live store. `--store` is the
-#: discriminator, not the subcommand: every job that reads or writes the store
-#: takes it, and a job that does not take it cannot reach an alert clause.
+#: `--store` marks a live call: a job that does not take it cannot reach an alert clause.
 _LIVE_INVOCATION = re.compile(r"crucible\s+[\w.]+[^\n]*--store", re.M)
 
 
@@ -103,16 +74,7 @@ def test_a_workflow_reaching_the_live_store_declares_every_topic_name(path):
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
 def test_the_topic_names_are_read_from_variables_and_never_written_as_literals(path):
-    """The names are exactly what the public-repo scrub removed from the tree.
-
-    Re-introducing one as a workflow literal would satisfy the test above while
-    putting back the thing `AGENTS.md` forbids, and workflow files are as public
-    as any other file here.
-    """
-    # The scrub that removed the literals is alpha-engine-config-I10156; it is
-    # cited here in a comment rather than in the assertion message because
-    # `test_no_stale_tracker_literals` forbids a tracker number in package
-    # source outside prose.
+    """A literal would pass the test above and publish the name: workflow files are public too."""
     text = path.read_text(encoding="utf-8")
     for var in sorted(REQUIRED_TOPIC_VARS):
         for line in text.splitlines():

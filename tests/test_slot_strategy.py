@@ -1,14 +1,7 @@
-"""The S slot: exit-rule recipes, walk-forward grading, and the attestation.
+"""The S slot: exit-rule recipes, walk-forward grading and the contamination attestation.
 
-Normative sources: plan §4.4 (S is graded market-relative vs SPY, net of the
-cost model), §9.1 (contamination attestation — "a card without
-`attestation: PASS` renders UNVERIFIED, never a grade"), §10.2 (the real cost
-model is phase 3; phase 1 declares a NAMED placeholder in the arm file).
-
-S is the one slot benchmarked against SPY, and that is deliberate: its output
-IS a market position, so the population rule that protects U and R would be
-the wrong axis here. The test below pins that so the population rule is not
-over-applied into a second defect.
+S is graded against SPY, net of a named cost model, because its output is a market position; the
+population benchmark that U and R use must not be applied here.
 """
 
 from __future__ import annotations
@@ -80,9 +73,7 @@ class TestRecipes:
         assert flipped.arm_id != champion.arm_id
 
     def test_the_cost_model_is_a_named_constant_declared_in_the_arm_file(self, arm_dir) -> None:
-        """§10.2's real cost model is phase 3. Phase 1 must therefore NAME the
-        placeholder in the recipe rather than bury a number in the grader —
-        a grade net of an unnamed cost is a grade nobody can reproduce."""
+        """A grade net of an unnamed cost cannot be reproduced."""
         champion = next(r for r in load_strategy_recipes(arm_dir) if r.name == "stock_registry")
         assert champion.cost_model.name == "flat_bps_v0"
         assert champion.cost_model.placeholder is True
@@ -100,10 +91,9 @@ class TestRecipes:
             load_strategy_recipes(tmp_path)
 
     def test_an_unknown_spec_key_is_refused_by_name(self, tmp_path) -> None:
-        """`alpha-engine-config-I9944`: an S recipe author writing
-        `llm_callsite:` under `spec:` — the natural place for it — would
-        otherwise register an arm the phase-5 LLM-arm gate silently never
-        counts. Every unrecognised `spec` key is refused, named."""
+        """For example `llm_callsite:` under `spec:` would register an arm the LLM-arm gate never
+        counts.
+        """
         (tmp_path / "sneaky.yaml").write_text(
             "slot: s\nname: sneaky\nspec:\n"
             "  cost_model: {name: flat_bps_v0, placeholder: true, params: "
@@ -131,21 +121,7 @@ class TestRecipes:
 
 
 class TestWalkForward:
-    """The fold geometry, asserted as PROPERTIES rather than as arithmetic.
-
-    Both tests in this class previously restated the implementation instead of
-    the invariant, so both were true of the buggy implementation:
-
-    * the purge test asserted ``train_end_idx <= test_start_idx - 21``, which
-      is exactly what ``train_end_idx = fold_start_idx - purge`` produces. It
-      encoded the off-by-one: the last training row's 21-day label lands ON
-      the first test day, and the assertion written to the code could not see
-      it. The invariant is stated below as the leak itself — no training
-      row's label may extend into the test window.
-    * the rolling test asserted ``train_start_idx > 0``, which is true of a
-      bounded window of ANY length, including one bounded by the wrong
-      quantity. It never checked the bound.
-    """
+    """The fold geometry, stated as properties; repeating the arithmetic would repeat its errors."""
 
     PURGE = 21
 
@@ -156,11 +132,9 @@ class TestWalkForward:
         return build_walk_forward_folds(dates, **params)
 
     def test_no_training_rows_label_reaches_into_the_test_window(self) -> None:
-        """`purge` is the LABEL HORIZON, so the last trainable row is the one
-        whose label is fully realized before the test window opens. Stated as
-        the leak rather than as the arithmetic, because the arithmetic is
-        what was wrong: `train_end_idx = fold_start_idx - purge` leaves a row
-        whose label is realized ON `test_start_idx`."""
+        """The last training row's label must be realized before the test window opens, not on its
+        first day.
+        """
         folds = self._folds()
         assert folds
         for fold in folds:
@@ -175,10 +149,9 @@ class TestWalkForward:
             )
 
     def test_the_same_purge_arithmetic_as_the_cpcv_purge(self) -> None:
-        """Two purge implementations in one repository must not differ by a
-        day. `crucible.slots.model.cpcv_oos_ic` excludes `[a - h, a - 1]`,
-        leaving `a - h - 1` as the last trainable row for a test block opening
-        at `a`. The walk-forward folds must agree exactly."""
+        """`crucible.slots.model.cpcv_oos_ic` leaves `a - h - 1` as the last trainable row for a
+        test block opening at `a`; the two purges must not differ by a day.
+        """
         for horizon in (1, 5, 21, 63):
             folds = build_walk_forward_folds(
                 [f"d{i:03d}" for i in range(600)],
@@ -192,9 +165,7 @@ class TestWalkForward:
                 assert fold.train_end_idx == fold.test_start_idx - horizon - 1
 
     def test_an_expanding_fold_trains_on_at_least_min_train_rows(self) -> None:
-        """`min_train` is a minimum training LENGTH. A fold that cannot reach
-        it is skipped, never emitted short — a spec declaring 100 training
-        rows that trains on 79 of them is a geometry nobody declared."""
+        """A fold that cannot reach `min_train` rows is skipped, never emitted short."""
         min_train = 100
         folds = self._folds(min_train=min_train)
         assert folds
@@ -206,11 +177,9 @@ class TestWalkForward:
             )
 
     def test_a_rolling_window_is_exactly_min_train_rows_long(self) -> None:
-        """The property the previous test NAMED but did not check: the bound.
-        `train_start_idx > 0` holds for a window of any length; it holds just
-        as well for the 21-row window the lifted source produced against a
-        `min_train=504` spec. The bound is asserted as a length, and the
-        window is asserted to actually ROLL rather than expand."""
+        """The length is asserted, because `train_start_idx > 0` holds for a window of any length.
+        The window must also roll rather than expand.
+        """
         min_train = 100
         folds = self._folds(min_train=min_train, train_mode="rolling")
         assert len(folds) > 1
@@ -225,9 +194,7 @@ class TestWalkForward:
         )
 
     def test_an_embargo_wider_than_the_purge_skips_the_next_block(self) -> None:
-        """The second property the fold geometry exists for: when
-        `embargo > purge` the next fold starts later, so the serial
-        correlation immediately after a test block is not scored either."""
+        """The serial correlation just after a test block is not scored either."""
         purge, embargo, test_window = 21, 40, 21
         folds = build_walk_forward_folds(
             [f"d{i:03d}" for i in range(900)],
@@ -321,19 +288,12 @@ class TestPitParity:
         )
 
     def test_one_extra_date_on_one_side_raises_instead_of_pairing_off_by_one(self) -> None:
-        """The demonstrated defect, with the demonstrated numbers.
+        """Two passes that scored different windows have no verdict.
 
-        `random.seed(2)`, 60 days of N(0, 0.05) point-in-time returns plus a
-        FLAT +150bp/day of real look-ahead alpha, full proven coverage. Paired
-        correctly this renders FAIL (mean delta 0.0150, interval excluding
-        zero). Under the previous positional pairing, prepending ONE element
-        to the contaminated side truncated both sides to 60 and shifted every
-        pair by a day, rendering PASS (mean delta 0.0155, interval straddling
-        zero) with no exception — and `champion._assert_attested` treats that
-        PASS as the sole gate on an S champion.
-
-        There is no verdict to render from two passes that scored different
-        windows, so this raises rather than answering."""
+        The data is noise plus a flat +150bp/day of look-ahead alpha, which must read FAIL.
+        Pairing by position shifts every pair by a day and reads PASS, the only gate on an S
+        champion.
+        """
         random.seed(2)
         point_in_time = {d: random.gauss(0.0, 0.05) for d in _days(60)}
         contaminated = {d: v + 0.015 for d, v in point_in_time.items()}
@@ -371,12 +331,9 @@ class TestPitParity:
             )
 
     def test_an_inverted_delta_fails_and_names_a_broken_harness(self) -> None:
-        """The materiality test is two-sided ON PURPOSE, and that is kept: a
-        point-in-time pass beating its own look-ahead pass is not a clean
-        result, so rendering PASS would be a fail-open on the one gate an S
-        champion has. What was wrong is the MESSAGE — a broken harness
-        reported as "MATERIAL contamination" sends the operator to hunt a leak
-        that is not there."""
+        """A point-in-time pass that beats its look-ahead pass is not clean. The message says the
+        harness is broken, so nobody hunts a leak that is not there.
+        """
         verdict = pit_parity(
             contaminated=_series([0.001] * 60),
             point_in_time=_series([0.02] * 60),
@@ -421,10 +378,7 @@ class TestAttestationGatesTheCard:
         )
 
     def test_a_card_cannot_be_rendered_without_naming_its_cost_model(self) -> None:
-        """`alpha-engine-config-I10503`. A net-of-cost number is a claim about
-        what was charged, and a card able to make it without naming the model is
-        the shape in which an optimizer ran on a cost model nobody configured.
-        """
+        """A net-of-cost number is a claim about what was charged."""
         with pytest.raises(ValueError, match="must name the cost model"):
             render_verdict(
                 arm_id="s:stock_registry:0123456789abcdef",

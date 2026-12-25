@@ -1,14 +1,6 @@
 """The slot registry: four slots, one engine, one config each.
 
-Normative source: plan §4.4 and `champion-challenger-policy.md`.
-
-The policy's rule (§10) is that a slot re-implementing the decision machinery
-instead of calling `nousergon_lib.arena.engine.run_cycle` is a defect. These
-tests hold the registry to that: the config it hands out IS the library's
-`ArenaConfig`, not a parallel dataclass that happens to have the same field
-names and will drift from it.
-
-Written before `crucible/slots/__init__.py` and seen failing.
+The config must be the library's `ArenaConfig`, not a local look-alike that would drift from it.
 """
 
 from __future__ import annotations
@@ -31,22 +23,15 @@ from crucible.slots import (
 
 
 def _registered_id(slot: str, name: str) -> str:
-    """The id this arm carries once it is in the register.
-
-    `nousergon_lib.arena.derive_arm_id` is called rather than a hand-written
-    string, so a change to the id format cannot leave these tests asserting
-    against a shape the fleet stopped producing — which is exactly how the
-    control-arm exclusion came to be tested only on inputs it never saw.
+    """The id this arm carries in the register, derived by the library so that it follows its
+    format.
     """
     return derive_arm_id(slot, name, {"name": name})
 
 
 class TestRegistry:
     def test_the_four_slots_are_registered(self) -> None:
-        """FOUR, not three. The first draft folded the universe cut into
-        'data'; the policy is explicit that U is its own slot with its own
-        scoring path, and conflating it with the selection producer yields a
-        meaningless number."""
+        """U is its own slot with its own scoring path, separate from the selection producer."""
         assert set(SLOTS) == {"u", "r", "m", "s"}
 
     def test_an_unknown_slot_raises_rather_than_returning_none(self) -> None:
@@ -55,9 +40,9 @@ class TestRegistry:
 
     @pytest.mark.parametrize("slot", ["u", "r", "m", "s"])
     def test_every_slot_yields_a_library_arena_config(self, slot: str) -> None:
-        """The type assertion is the point. A crucible-local look-alike would
-        pass every value test above and silently diverge the first time the
-        library adds a field."""
+        """A look-alike class would pass every value test and diverge when the library adds a
+        field.
+        """
         assert isinstance(arena_config_for(slot), ArenaConfig)
 
 
@@ -72,50 +57,33 @@ class TestConfiguredValues:
 
     @pytest.mark.parametrize("slot", ["s"])
     def test_the_promotion_bar_is_four_anytime_valid_weeks(self, slot: str) -> None:
-        """Brian's ruling, 2026-09-01: a new arm is promotable only after 4
-        paired weeks against the incumbent — 20 paired TRADING days — and
-        only on a lead the anytime-valid sequence supports.
-
-        Both parameters live on the library's `ArenaConfig`
-        (`alpha-engine-config-I9763`, `-I10504`, `-I10547`); crucible declares
-        the per-slot VALUE and the library owns the rule that reads it.
-
-        M is excluded from this parametrization — see
-        `test_the_m_slot_promotes_an_arm_that_beats_every_arm_at_two_weeks`
-        below (`alpha-engine-config-I10689`, `alpha-engine-config#11849`)."""
+        """A new arm needs 4 paired weeks (20 trading days) against the incumbent and a lead that
+        the anytime-valid sequence supports. Slots with their own rule are tested below.
+        """
         assert get_slot(slot).promote_min_weeks == 4
         assert arena_config_for(slot).promote_min_weeks == 4
         assert arena_config_for(slot).promote_evidence == "anytime_valid"
 
     def test_the_r_slot_ranks_on_ir_with_point_evidence_at_four_weeks(self) -> None:
-        """Brian's ruling, 2026-10-23 (`alpha-engine-config-I12565`, option
-        (a)): R's widths are experimental, so it ranks on the information
-        ratio, and the library requires `point` evidence with IR. Its 4-week
-        age bar against the incumbent is unchanged."""
+        """R's widths are experimental, so it ranks on the information ratio, for which the library
+        requires `point` evidence.
+        """
         cfg = arena_config_for("r")
         assert cfg.promote_min_weeks == 4
         assert cfg.promote_evidence == "point"
         assert cfg.promote_statistic == "information_ratio"
 
     def test_the_u_slot_promotes_the_point_estimate_leader_at_two_weeks(self) -> None:
-        """Brian's ruling, 2026-09-12 (`alpha-engine-config-I10546`,
-        `-I10547`): every scanner challenger is promotable, and
-        `universe_cut` promotes the point-estimate leader after 2 paired
-        weeks. A universe cut is re-decided weekly and cheap to reverse;
-        requiring anytime-valid support of a cut's edge promoted nothing."""
+        """A universe cut is decided again each week and is cheap to reverse, so a point-estimate
+        lead is enough. Requiring anytime-valid support promoted nothing.
+        """
         assert arena_config_for("u").promote_min_weeks == 2
         assert arena_config_for("u").promote_evidence == "point"
 
     def test_the_m_slot_promotes_an_arm_that_beats_every_arm_at_two_weeks(self) -> None:
-        """Brian's ruling, 2026-10-03 (`alpha-engine-config#11849`): RATIFY
-        `promote_evidence: point` for M (`alpha-engine-config-I10689`) — "I
-        don't want to go with no champion for an unknown number of weeks" —
-        with the directive, verbatim: "All arms should be compared each week,
-        performance tracked, and if after minimum two weeks an arm
-        outperforms the champion and all other challengers then it gets
-        promoted. Otherwise we compare the common window of weeks for each
-        arm in making our comparison." M was 4 weeks against the incumbent
-        alone."""
+        """After at least two weeks, an arm that beats the champion and every other challenger is
+        promoted. Arms are compared over the weeks they have in common.
+        """
         assert get_slot("m").promote_min_weeks == 2
         assert arena_config_for("m").promote_min_weeks == 2
         assert arena_config_for("m").promote_evidence == "point"
@@ -123,9 +91,7 @@ class TestConfiguredValues:
 
     @pytest.mark.parametrize("slot", ["u", "r", "m"])
     def test_every_point_slot_promotes_against_every_arm(self, slot: str) -> None:
-        """The 2026-10-03 rule is applied to every `point` slot. R joined
-        when it moved to `point` evidence (alpha-engine-config-I12565 option
-        (a); alpha-engine-config-I11897)."""
+        """Every slot on `point` evidence compares against every arm."""
         assert arena_config_for(slot).promote_evidence == "point"
         assert arena_config_for(slot).promote_against == "every_arm"
 
@@ -142,19 +108,14 @@ class TestConfiguredValues:
 
     @pytest.mark.parametrize("slot", ["s"])
     def test_the_anytime_valid_slots_still_promote_against_the_incumbent(self, slot: str) -> None:
-        """S is NOT changed by the 2026-10-03 ruling: whether an
-        anytime-valid slot should follow is Brian's question, and the library
-        refuses `every_arm` with `anytime_valid` until it is answered."""
+        """The library refuses `every_arm` together with `anytime_valid`."""
         assert arena_config_for(slot).promote_against == "incumbent"
 
     @pytest.mark.parametrize("slot", ["u", "r", "m", "s"])
     def test_the_declared_bar_is_the_one_the_library_decides_on(self, slot: str) -> None:
-        """The whole of `-I10504`'s invariant, restated for two fields.
-
-        What it forbade was a crucible-local COPY sitting beside a library
-        default the engine actually read — the shape that lets a config fact
-        drift between two readers. A field passed straight into `ArenaConfig`
-        cannot drift, and this measures that rather than asserting it."""
+        """The value a slot declares must be the one the engine reads, not a local copy beside a
+        library default.
+        """
         spec = get_slot(slot)
         cfg = arena_config_for(slot)
         assert spec.promote_min_weeks == cfg.promote_min_weeks
@@ -163,11 +124,9 @@ class TestConfiguredValues:
 
     @pytest.mark.parametrize("slot", ["u", "r"])
     def test_a_selection_slot_is_never_benchmarked_against_spy(self, slot: str) -> None:
-        """policy §4: a selection stage is graded against the POPULATION it
-        drew from. Grading it against SPY inverted wins and losses on
-        2026-08-17, when SPY trailed the drawn-from population by 140bp at
-        21d. The library refuses the misconfiguration; this asserts crucible
-        does not route around the refusal."""
+        """A selection stage is graded against the population it drew from. SPY can invert wins and
+        losses. The library refuses SPY here, and crucible must not route around that.
+        """
         assert arena_config_for(slot).benchmark == "population"
 
     def test_the_library_refuses_a_selection_slot_benchmarked_on_spy(self) -> None:
@@ -175,16 +134,16 @@ class TestConfiguredValues:
             ArenaConfig(slot="r", slot_kind="selection_producer", benchmark="SPY")
 
     def test_s_is_benchmarked_against_spy_and_that_is_correct(self) -> None:
-        """S is a strategy slot, not a selection stage: market-relative
-        canonical alpha vs SPY is the right axis there. Asserted so the
-        population rule above cannot be over-applied into a second defect."""
+        """S is a strategy slot, not a selection stage, so the population rule does not apply to
+        it.
+        """
         assert arena_config_for("s").benchmark == "SPY"
 
 
 class TestControlArms:
-    """§10.1: a planted-edge arm and a pure-noise arm are graded beside the
-    real arms every cycle. If the grader does not rank planted > real-or-null
-    > null, the GRADER is broken and the cycle's verdicts are void."""
+    """A planted-edge arm and a pure-noise arm are graded beside the real arms every cycle. If they
+    do not rank in the expected order, the grader is broken and the cycle's verdicts are void.
+    """
 
     @pytest.mark.parametrize("slot", ["u", "r", "m", "s"])
     def test_every_slot_declares_a_planted_and_a_null_control(self, slot: str) -> None:
@@ -194,18 +153,8 @@ class TestControlArms:
         assert all(c.control for c in controls)
 
     def test_control_arms_are_excluded_from_the_pointer(self) -> None:
-        """A control arm scored beside the real arms must never be promoted
-        to serve. The planted arm looks at next-period returns; promoting it
-        would be a look-ahead in production.
-
-        **Written against the id form the register actually holds** (plan §11
-        risk 1). This test previously fed BARE names — `control_planted_r`,
-        `arm_real_a` — into `promotable_arms`, and passed for years against a
-        filter that could not match a single registered arm: a registered id
-        is `derive_arm_id`'s `{slot}:{name}:{spec_hash}`, and the exclusion
-        compared it against the bare literal. A test that can only pass on a
-        shape the production path never produces is the shape of a test that
-        cannot fail (`alpha-engine-config-I9757`, F4).
+        """The planted arm looks at next-period returns, so promoting it would put a look-ahead in
+        production. Uses registered ids, because bare names never occur there.
         """
         spec = get_slot("r")
         controls = [_registered_id("r", c.arm_id) for c in spec.control_arms]
@@ -215,13 +164,8 @@ class TestControlArms:
         assert promotable_arms(spec, controls + real) == real
 
     def test_the_exclusion_matches_the_real_registered_id_not_the_literal(self) -> None:
-        """The half of F4 that made the filter inert wherever it was called.
-
-        `ControlArm.arm_id` carries the bare NAME, because that is what
-        `crucible.slots.arms.control_specs` hands to `derive_arm_id` as the
-        recipe's name. Everything downstream — the register, the score
-        series, the pointer — speaks the hashed id. The exclusion therefore
-        has to bind on the name COMPONENT.
+        """`ControlArm.arm_id` is the bare name and the register holds the hashed id, so the
+        exclusion must match on the name part.
         """
         spec = get_slot("m")
         literal = spec.control_arms[0].arm_id
@@ -234,18 +178,16 @@ class TestControlArms:
         assert promotable_arms(spec, [registered]) == []
 
     def test_an_unparseable_arm_id_is_refused_not_reported_as_a_non_control(self) -> None:
-        """Fail loud: silently answering "not a control" for an id shape the
-        filter does not understand is F4 inverted — the look-ahead arm
-        reaches the pointer through the case nobody handled."""
+        """Answering "not a control" for an unknown id shape could let the look-ahead arm reach the
+        pointer.
+        """
         spec = get_slot("m")
         for bad in ("m:control_planted_m", "m:control_planted_m:hash:extra", "m::hash"):
             with pytest.raises(ValueError, match="arm_id"):
                 is_control_arm(spec, bad)
 
     def test_control_arms_do_not_consume_the_cap(self) -> None:
-        """The cap of 5 is a RETIREMENT criterion over competing arms. If the
-        two controls counted against it, every slot would start two arms into
-        its own retirement pressure and the cap would mean 3, not 5."""
+        """The cap of 5 is for competing arms. Counting the two controls would make it 3."""
         spec = get_slot("r")
         controls = [_registered_id("r", c.arm_id) for c in spec.control_arms]
         real = [_registered_id("r", f"arm_{i}") for i in range(5)]
@@ -267,13 +209,10 @@ class TestControlArms:
 
 
 class TestIsControlArmIsRegisterBacked:
-    """`alpha-engine-config-I9943`: the register never recorded whether an
-    arm was a control, so every consumer answered off `SlotSpec.control_arms`
-    BY NAME. `crucible-PR102` threads `ArmSpec.control` into the registered
-    `ArmRecord.control`; this is the read side — `is_control_arm`, given a
-    register, must prefer the RECORDED flag over the name match, in both
-    directions: a name collision must not exclude a real arm, and emptying
-    `SlotSpec.control_arms` must not un-exclude a real control.
+    """Given a register, the recorded control flag outranks the name match in both directions.
+
+    A shared name must not exclude a real arm, and emptying `SlotSpec.control_arms` must not let
+    a real control in.
     """
 
     def test_a_filed_non_control_recipe_whose_name_collides_with_a_control_is_not_excluded(
@@ -321,34 +260,22 @@ class TestIsControlArmIsRegisterBacked:
                 f"{control.arm_id} is control=True on its own record; emptying "
                 "SlotSpec.control_arms must not un-exclude it"
             )
-        # The name-only FALLBACK (no register) is what `control_arms` being
-        # emptied WOULD have broken before this fix — shown here to make the
-        # register path's necessity concrete, not asserted from prose.
+        # Without a register, only the name match is left, and an emptied `control_arms` misses the
+        # control.
         assert not is_control_arm(emptied, controls[0].arm_id)
 
 
 class TestControlArmsExcludedFromRetirementMath:
-    """`alpha-engine-config-I9993`: `crucible/slots/cycle.py` self-reported
-    `controls_counted_in_retirement_cap: True`, with a comment claiming the
-    installed library had no `control` flag on `ArmRecord`. That premise is
-    false as of `nousergon-lib==0.124.108` — the library carries
-    `ArmRecord.control` and a control-aware `evaluate_retirements`
-    (`alpha-engine-config-I9770`).
-
-    Verifying that surfaced a SECOND, live defect the stale comment had
-    masked: `crucible.slots.arms.control_specs` builds each control's recipe
-    with `ArmSpec.control=True`, but `register_arms` never forwarded it to
-    `ArmRegister.register(control=...)` — every control arm was actually
-    registered with `ArmRecord.control=False`, the flag the library reads.
-    The retirement math was NOT already correct; both are fixed by this PR.
+    """Controls are registered with the library's `control` flag, so they do not count when arms are
+    retired.
     """
 
     def test_register_arms_carries_the_control_flag_onto_the_registered_record(
         self,
     ) -> None:
-        """The exact regression: `ArmSpec.control` reaching `ArmRecord.control`
-        through `register_arms`. Failed before the fix — every control
-        registered with `control=False` regardless of its recipe's flag."""
+        """`register_arms` must forward `ArmSpec.control`, or every control registers as a real
+        arm.
+        """
         from nousergon_lib.arena import ArmRegister
 
         from crucible.slots.arms import control_specs, register_arms
@@ -365,13 +292,8 @@ class TestControlArmsExcludedFromRetirementMath:
     def test_a_controls_pairwise_win_does_not_count_toward_a_real_arms_retirement_cap(
         self,
     ) -> None:
-        """An actual `run_cycle` call (`nousergon_lib.arena.engine.run_cycle`),
-        fed a register built exactly the way `crucible.slots.cycle` builds
-        it. `beaten` loses to `cap - 1` real arms — one short of the cap of
-        5, so not retirable on those alone — and to both controls. If a
-        control's win counted toward the cap, `beaten`'s losses would read 6
-        and it would be retired; correctly excluded, they read 4 and it
-        survives.
+        """`beaten` loses to 4 real arms, one short of the cap of 5, and to both controls. Counting
+        the controls would make 6 losses and retire it.
         """
         from nousergon_lib.arena import ArmRegister, ArmSeries
         from nousergon_lib.arena.engine import run_cycle
@@ -435,24 +357,14 @@ class TestControlArmsExcludedFromRetirementMath:
 
 class TestSpecIntegrity:
     def test_a_slot_spec_is_frozen(self) -> None:
-        """Config is read in many places and written in one. A mutable spec
-        is a per-slot parameter that can differ between two readers in the
-        same process."""
+        """A mutable spec could differ between two readers in the same process."""
         spec = get_slot("r")
         with pytest.raises(Exception):  # noqa: B017 - dataclass raises FrozenInstanceError
             spec.cap = 1  # type: ignore[misc]
 
     def test_the_promotion_bar_is_immutable_and_validated_by_the_library(self) -> None:
-        """`promote_min_weeks` and `promote_evidence` are declared per slot and
-        validated in exactly one place — `ArenaConfig.__post_init__`.
-
-        `SlotSpec` carries them as frozen fields (`alpha-engine-config-I10547`)
-        rather than as read-only properties, because a slot has to be able to
-        DECLARE a value the library default does not carry — the U slot's 2
-        weeks on a point estimate. `-I10504`'s invariant is unchanged: there is
-        still one value, and the library is still the only thing that checks it.
-        `SlotSpec` duplicates no validation, so a bad value is refused the
-        moment `arena` is constructed, not silently accepted here.
+        """`SlotSpec` declares `promote_min_weeks` and `promote_evidence`, and only the library
+        checks them. A bad value is refused when `arena` is constructed.
         """
         spec = get_slot("r")
         with pytest.raises(Exception):  # noqa: B017 - dataclass raises FrozenInstanceError
@@ -479,10 +391,9 @@ class TestSpecIntegrity:
             _ = bad_evidence.arena
 
     def test_the_library_refuses_promote_min_weeks_below_one(self) -> None:
-        """The eligibility age's validation moved with the field
-        (`alpha-engine-config-I9763`, `-I10504`): `SlotSpec` no longer
-        duplicates it, the library's `ArenaConfigError` is the only
-        refusal."""
+        """`SlotSpec` does not repeat this check, so the library's `ArenaConfigError` is the only
+        refusal.
+        """
         with pytest.raises(ArenaConfigError, match="promote_min_weeks"):
             ArenaConfig(
                 slot="r",

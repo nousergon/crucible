@@ -1,75 +1,25 @@
-"""`drift`'s three inputs, COMPUTED from the store rather than read from
-documents nothing writes.
+"""`drift`'s three inputs, COMPUTED from the store (plan §10 component 5). `crucible.drift` holds
+the arithmetic; this module holds the reads.
 
-Normative source: plan §10 component 5 (three MetricRecords per cycle);
-`crucible.drift` holds the arithmetic, this module holds the reads.
+* ``features``: the current day against the trailing :data:`REFERENCE_SESSIONS` compiled days,
+  per catalogue column. `FeatureSpec.market_wide` picks one of **two comparisons**. A
+  **cross-sectional** column uses PSI: today's cross-section against the pooled trailing ones. A
+  **market-wide** column has one value a day, for which PSI reads BREACH whatever the market did,
+  so it is compared **along time** as a z-score on the same scale (:func:`_along_time_ratio`).
+  Below :data:`ALONG_TIME_MIN_REFERENCE_SESSIONS` sessions it is listed in
+  ``columns_awaiting_reference`` and not scored. ``method_by_feature`` names the comparison used.
+* ``predictions``: PSI of each produced arm's scored cross-section against that arm's earlier
+  ones. The WORST arm is reported and every arm is named; an arm with no earlier cross-section
+  says so.
+* ``ic``: per horizon, the fraction of baseline rank IC lost: the latest settled date against the
+  mean of the earlier ones, per arm, worst arm reported.
 
-**The defect this closes (measured 2026-09-05, weekly@2026-08-07 on the
-first x86 replay box).** `track_c.drift_handler` read
-`drift/{day}/input_{features,predictions,ic}.json` — "from the feature and
-prediction artifacts track A and track B write" — and raised when they were
-absent. No job in this repository has ever written them: the only reference
-to `drift_input_key` outside `keys.py` was the reader. So the first arc that
-reached `drift` died at it, one stage after both slots had produced and
-graded. A monitor whose inputs have no producer is the exact blind spot §10
-component 5 exists to remove, wearing the monitor's own name.
+**Honest absence, not silence.** An input the store cannot yet support has empty measured fields
+and an ``unmeasured_reason``; `crucible.drift.drift_metrics` renders it `UNREPORTED` and refuses
+a cycle in which all three are. An absent feature layer for the day itself raises.
 
-**What each input is, in phase 1, and what it becomes.**
-
-* ``features`` — current day against the trailing :data:`REFERENCE_SESSIONS`
-  compiled days, per catalogue column. **Two comparisons, chosen per column
-  from `FeatureSpec.market_wide`** (never inferred from the live data's
-  variance): a **cross-sectional** column (varies across tickers on a day)
-  keeps the PSI reading — today's whole cross-section against the pooled
-  trailing cross-sections, as before. A **market-wide** column (one value
-  repeated across every ticker on a day, by construction —
-  ``market_return_1d_log_return`` is the phase-1 example) is compared
-  **along time** instead, as a z-score against the trailing window's daily
-  values (one observation per session), scaled onto the same numeric range
-  `psi()` reports (`_along_time_ratio`). A market-wide column fed the
-  cross-sectional PSI reads a point mass (today) against 1-20 pooled point
-  masses (the reference), which is BREACH by construction whatever the
-  market did (`alpha-engine-config-I10071`); PSI ALSO breaks the other
-  direction — a length-1 "current" sample concentrates all of its mass in
-  one equal-mass bin against the reference's ~10, which reads a large PSI
-  (measured ~8.3, matching the original defect's own reported value)
-  regardless of where that value actually sits, so `_along_time_ratio`'s
-  z-score is not a style choice, it is the only one of the two that is
-  actually meaningful for a single observation. A market-wide column is
-  only SCORED once its reference reaches
-  :data:`ALONG_TIME_MIN_REFERENCE_SESSIONS` sessions — below that, a sample
-  standard deviation is undefined at n=1 (any differing value would read an
-  infinite z-score, i.e. BREACH by construction, the same defect this issue
-  closes) and is mostly noise at n=2-4; a column below the floor is
-  reported unscored in ``columns_awaiting_reference`` rather than scored at
-  a fabricated value. ``method_by_feature`` on the returned document names
-  which comparison each SCORED column used. The trailing window is the
-  phase-1 proxy for "the training window"; when the M slot ships (phase 3)
-  its declared training window replaces the proxy and this module's
-  ``reference`` selection is the one place that changes.
-* ``predictions`` — PSI of each produced arm's scored cross-section
-  (`cross_section.v2`, the whole ranked population) against that same arm's
-  earlier cross-sections. Reported as the WORST arm, with every arm named in
-  the document. An arm with no earlier cross-section has no reference yet,
-  and the document says so per arm rather than inventing one.
-* ``ic`` — per horizon, the fraction of baseline rank IC lost: the latest
-  settled date's IC against the mean of the earlier settled dates', per arm,
-  worst arm reported. Settlement needs ``horizon_trading_days`` sessions to
-  pass, so on a fresh store this is honestly `UNREPORTED` with the reason on
-  the row — never a zero and never a green.
-
-**Honest absence, not silence.** An input this store cannot yet support
-produces a document whose measured fields are empty and whose
-``unmeasured_reason`` says why; `crucible.drift.drift_metrics` renders that
-as `UNREPORTED` and refuses a cycle in which all three are. The one raise is
-an absent feature layer for the day itself: with nothing to measure, an `ok`
-manifest would be the green-over-nothing this repository exists to refuse.
-
-**Files the documents it computed.** The three `drift/{day}/input_*.json`
-keys are still written, as OUTPUTS of `drift` rather than inputs it found —
-so `crucible explain` walks a drift row back to the exact frames and
-cross-sections it read, and a reader can re-derive the number from the
-document rather than from this code.
+The three `drift/{day}/input_*.json` documents are written as OUTPUTS, so `crucible explain` can
+walk a drift row back to what it read.
 """
 
 from __future__ import annotations
@@ -109,17 +59,12 @@ __all__ = [
 
 DRIFT_INPUT_SCHEMA_VERSION = "drift_input.v1"
 
-#: Trailing compiled feature days used as the phase-1 reference window. Twenty
-#: sessions is one trading month — the shortest window the fleet's horizons
-#: use (§4.12: 21 / 63 / 126 / 252). Not a floor: a store with fewer compiled
-#: days measures against what it has and SAYS how many, because the reference
-#: sample is names x sessions (~900 x N), which is a real distribution at N=1
-#: and `psi` refuses an empty one outright.
+#: Trailing compiled feature days used as the reference window: one trading month, the shortest
+#: horizon in use. A store with fewer days measures against what it has and SAYS how many.
 REFERENCE_SESSIONS = 20
 
-#: The slots whose arms' cross-sections and settled IC feed the prediction and
-#: IC rows. Both U and R rank a cross-section; M and S join when they can be
-#: dispatched (phase 3).
+#: The slots whose arms' cross-sections and settled IC feed the prediction and IC rows. Both rank a
+#: cross-section.
 DRIFT_SLOTS: tuple[str, ...] = ("u", "r")
 
 _CROSS_SECTION = "/cross_section.json"
@@ -225,9 +170,7 @@ def feature_days(store: Store, version: str) -> list[dt.date]:
         try:
             days.append(dt.date.fromisoformat(leaf[: -len(".parquet")]))
         except ValueError:
-            # Not a dated frame (the registry sits beside them as
-            # `registry.json`, filtered above; anything else parquet-shaped
-            # and undated is a writer defect, surfaced by name).
+            # Anything parquet-shaped and undated here is a writer defect.
             raise ValueError(
                 f"{key} sits under the feature layer prefix and is not a dated frame; "
                 "every compiled frame is `{trading_day}.parquet`"
@@ -238,8 +181,7 @@ def feature_days(store: Store, version: str) -> list[dt.date]:
 def _finite(values: Iterable[object]) -> list[float]:
     out: list[float] = []
     for v in values:
-        # Exactly what `float()` accepts; anything else would raise TypeError
-        # below and be skipped, so this skips the same values, typed.
+        # Exactly what `float()` accepts; anything else would raise TypeError below.
         if not isinstance(v, (float, int, str, Buffer, SupportsFloat, SupportsIndex)):
             continue
         try:
@@ -252,9 +194,7 @@ def _finite(values: Iterable[object]) -> list[float]:
 
 
 def _read_frame(payload: bytes) -> _FeatureFrame:
-    # Untyped-library boundary: pandas ships no type information pyright can
-    # match a `DataFrame` against, so the protocol this module reads through
-    # is asserted here, once, rather than at every column access.
+    # pandas ships no usable type information, so the protocol is asserted here, once.
     return cast("_FeatureFrame", read_features(payload))
 
 
@@ -262,11 +202,9 @@ def _numeric_columns(frame: _FeatureFrame, catalog_columns: Sequence[str]) -> li
     return [c for c in catalog_columns if c in frame.columns]
 
 
-#: `psi_by_feature[name]`'s comparison, carried verbatim onto
-#: `method_by_feature[name]` and into `drift.drift_metrics`'s detail string
-#: for the worst feature, so a reader of the row (not just the input
-#: document) can tell a genuine cross-sectional shift from an along-time one
-#: (`alpha-engine-config-I10071`).
+#: `psi_by_feature[name]`'s comparison, carried onto `method_by_feature[name]` and into
+#: `drift.drift_metrics`'s detail, so a reader can tell a cross-sectional shift from an along-time
+#: one.
 _METHOD_CROSS_SECTIONAL = (
     f"cross-sectional PSI ({DEFAULT_BINS} bins): today's whole cross-section against the "
     "pooled trailing cross-sections"
@@ -277,47 +215,20 @@ _METHOD_ALONG_TIME = (
     "the market-wide comparison"
 )
 
-#: Standard deviations from the trailing window's mean that reads BREACH on
-#: the along-time ratio — the conventional statistical-process-control
-#: threshold (Western Electric rule 1: three sigma from the center line is
-#: an out-of-control signal). NOT `psi()`: equal-mass histogram PSI needs a
-#: multi-observation CURRENT sample to bin against the reference, and a
-#: market-wide column's current sample is exactly one value (today's). Fed
-#: to `psi()` anyway, a single observation concentrates 100% of its mass in
-#: one bin against a reference spread over `DEFAULT_BINS`, which reads a
-#: large PSI (measured ~8.3, matching the ORIGINAL cross-sectional defect's
-#: reported value) REGARDLESS of where that value sits in the reference —
-#: the same "point mass reads BREACH by construction" failure this issue
-#: exists to close, reproduced one axis over. A z-score has no such failure
-#: mode: it is defined for exactly this shape (one observation against a
-#: sample's mean and spread).
+#: Standard deviations from the trailing mean that read BREACH on the along-time ratio: the usual
+#: three-sigma control limit. Not `psi()`, which needs a multi-observation current sample and reads
+#: a point mass as a breach wherever it sits.
 ALONG_TIME_BREACH_SIGMA = 3.0
 
-#: Minimum trailing daily observations before a market-wide column's
-#: along-time comparison is SCORED at all. At `n=1` the sample variance is
-#: zero by definition (one point has no spread), so `_along_time_ratio`
-#: would read ANY differing current value as an infinite z-score and
-#: BREACH — on the first replay day after a fresh feature layer, or the day
-#: after any gap, whatever the market did. That is the exact
-#: desensitisation `alpha-engine-config-I10071` exists to close, reproduced
-#: on the reference-size axis instead of the ticker-count axis. At `n=2..4`
-#: a sample standard deviation is itself mostly sampling noise, not a
-#: measurement of the column's real spread. Five is one trading week
-#: (`AGENTS.md` §3: "a trading week is 5 trading days") — the smallest
-#: window this repo already treats as a real sample rather than a handful
-#: of points, so a market-wide column below it is reported unscored with a
-#: reason, never scored at a fabricated 0.0 or a manufactured breach.
+#: Minimum trailing observations before a market-wide column is SCORED: one trading week. At n=1 the
+#: sample variance is zero and any change reads as a breach; at n=2..4 the deviation is mostly
+#: noise.
 ALONG_TIME_MIN_REFERENCE_SESSIONS = 5
 
 
 def _daily_representative(frame: _FeatureFrame, column: str) -> float | None:
-    """The single value a market-wide column carries on this trading day.
-
-    A market-wide column is identical across the whole cross-section by
-    DECLARED construction (`FeatureSpec.market_wide`), so the mean of its
-    finite values on the day is that shared value — and is robust to the
-    rare row whose other columns are null while this one still carries the
-    day's value. `None` when the column has no finite value at all that day.
+    """The single value a market-wide column carries on this trading day: the mean of its finite
+    values, which are identical by declaration. `None` when it has none.
     """
     values = _finite(frame[column].tolist())
     if not values:
@@ -326,24 +237,14 @@ def _daily_representative(frame: _FeatureFrame, column: str) -> float | None:
 
 
 def _along_time_ratio(reference: Sequence[float], current: float) -> float:
-    """A market-wide column's drift, on the SAME numeric scale `psi()`
-    reports for a cross-sectional column, so both can share one row's
-    "worst of N" without unit confusion.
+    """A market-wide column's drift, on the SAME numeric scale `psi()` reports, so both can share
+    one row's "worst of N".
 
-    Built from a z-score of ``current`` against ``reference``'s mean and
-    sample standard deviation, scaled so exactly
-    :data:`ALONG_TIME_BREACH_SIGMA` reads the existing
-    ``feature_psi_max_ratio`` band's `breach` value — a market-wide column
-    at the three-sigma control limit and a cross-sectional column at a
-    "different population" PSI both read the same number, by declared
-    convention, not by claiming the two arithmetics are the same thing.
+    A z-score of ``current`` against ``reference``, scaled so exactly
+    :data:`ALONG_TIME_BREACH_SIGMA` reads the ``feature_psi_max_ratio`` band's `breach` value.
 
-    Raises rather than scoring below :data:`ALONG_TIME_MIN_REFERENCE_SESSIONS`:
-    the caller is the one place that decides whether a column is scored at
-    all (`_features_input` routes a too-short reference to
-    ``columns_awaiting_reference`` instead of calling this), so reaching
-    this function with too few points is a caller defect, not a value this
-    function should paper over with an invented number.
+    Raises below :data:`ALONG_TIME_MIN_REFERENCE_SESSIONS`: `_features_input` decides whether a
+    column is scored, so reaching here with too few points is a caller defect.
     """
     n = len(reference)
     if n < ALONG_TIME_MIN_REFERENCE_SESSIONS:
@@ -355,22 +256,17 @@ def _along_time_ratio(reference: Sequence[float], current: float) -> float:
             "measure a z-score against"
         )
     mean = sum(reference) / n
-    # n >= ALONG_TIME_MIN_REFERENCE_SESSIONS (checked above) is always > 1,
-    # so the sample-variance denominator never divides by zero.
+    # n > 1 is checked above, so the denominator is never zero.
     variance = sum((v - mean) ** 2 for v in reference) / (n - 1)
     std = math.sqrt(variance)
     breach = BANDS["feature_psi_max_ratio"].breach
     if std == 0.0:
-        # A trailing window with zero variance (every prior day carried the
-        # identical value) has no scale to measure against. A current value
-        # equal to that constant is DEFINED as no drift; the market-wide
-        # column's whole point is that its value CAN be flat across a quiet
-        # stretch, so this is a legitimate reading, not a producer defect.
+        # A window with zero variance has no scale. A market-wide value CAN be flat for a while, so
+        # a current value equal to it is no drift.
         return 0.0 if current == mean else breach
     z = abs(current - mean) / std
-    # Not capped at 1.0: `psi()` is unbounded too (a total population
-    # replacement reads well past 1.0), and capping here would make an
-    # order-of-magnitude regime jump read identically to a marginal breach.
+    # Not capped: `psi()` is unbounded too, and a cap would make a huge jump read like a marginal
+    # breach.
     return z / ALONG_TIME_BREACH_SIGMA * breach
 
 
@@ -440,24 +336,15 @@ def _features_input(
                 value = _daily_representative(frame, c)
                 if value is not None:
                     mw_training[c].append(value)
-    # A column with no finite reference value anywhere in the window is a
-    # NEW feature, not a vanished one: it is reported as not comparable
-    # rather than fed to `psi`, which would (correctly) refuse the empty
-    # reference and take the whole row down over a column that only just
-    # appeared.
+    # A column with no finite reference anywhere in the window is a NEW feature: reported as not
+    # comparable, because `psi` would refuse the empty reference and take the whole row down.
     cs_comparable: dict[str, Sequence[float]] = {c: v for c, v in cs_training.items() if v}
     mw_comparable = {c: v for c, v in mw_training.items() if v}
     not_comparable = sorted(
         (set(cs_training) - set(cs_comparable)) | (set(mw_training) - set(mw_comparable))
     )
-    # A market-wide column with SOME reference but fewer than
-    # ALONG_TIME_MIN_REFERENCE_SESSIONS sessions of it is not "not
-    # comparable" (that means zero reference, a brand-new column) — it has
-    # a reference, just too short a one to measure a real standard
-    # deviation against. Reported with its own honest-absence reason
-    # (mirroring how the predictions input reports an arm with no earlier
-    # cross-section) rather than scored at n=1's fabricated zero-variance
-    # breach.
+    # A market-wide column with SOME reference, but too short to score, is reported with its own
+    # reason.
     mw_scoreable = {
         c: v for c, v in mw_comparable.items() if len(v) >= ALONG_TIME_MIN_REFERENCE_SESSIONS
     }
@@ -494,11 +381,7 @@ def _features_input(
         **{c: len(v) for c, v in mw_scoreable.items()},
     }
     if not psi_by_feature:
-        # Every catalogue column present today is either brand new
-        # (`columns_not_comparable`) or a market-wide column whose reference
-        # has not reached ALONG_TIME_MIN_REFERENCE_SESSIONS yet
-        # (`columns_awaiting_reference`) — the same honest-absence shape as
-        # an empty `prior` above, reached one step later.
+        # Every catalogue column present today is either brand new or awaiting its reference.
         document["unmeasured_reason"] = (
             "no catalogue column could be scored this cycle: "
             f"not comparable (no reference at all): {not_comparable or 'none'}; "
@@ -526,9 +409,8 @@ def _dated_documents(store: Store, arm_id: str, suffix: str) -> dict[dt.date, st
 
 
 def _scores(document: Mapping[str, object]) -> list[float]:
-    # JSON boundary: `document` is a parsed cross_section.v2, whose `ranks` is
-    # a list of row objects each carrying `score`. Unchecked here exactly as
-    # before; a malformed document still raises at the subscript.
+    # JSON boundary: a parsed cross_section.v2, whose `ranks` rows each carry `score`. A malformed
+    # document raises at the subscript.
     ranks = cast("Iterable[Mapping[str, object]]", document["ranks"])
     return _finite(row["score"] for row in ranks)
 
@@ -632,9 +514,8 @@ def _ic_input(
             *earlier, latest = settled
             base = sum(ic for _d, ic in earlier) / len(earlier)
             if base == 0:
-                # `ic_decay` refuses a zero baseline; a baseline of no edge
-                # is not a baseline and the horizon is reported as thin
-                # rather than fed to arithmetic that would raise mid-row.
+                # `ic_decay` refuses a zero baseline, so the horizon is reported as thin instead of
+                # raising mid-row.
                 thin.setdefault(arm_id, {})[horizon] = len(settled)
                 continue
             current[horizon] = latest[1]
@@ -690,13 +571,8 @@ def compute_drift_inputs(
     reference_sessions: int = REFERENCE_SESSIONS,
     catalog: Sequence[FeatureSpec] | None = None,
 ) -> DriftInputs:
-    """The three drift input documents for ``trading_day``, from the store.
-
-    ``catalog`` carries each column's DECLARED `market_wide` property
-    (`alpha-engine-config-I10071`), which is why this takes the
-    `FeatureSpec` sequence rather than bare column names as it did before —
-    a name alone cannot say which of the two drift comparisons a column
-    wants.
+    """The three drift input documents for ``trading_day``, from the store. ``catalog`` is the
+    `FeatureSpec` sequence, because each column's declared `market_wide` picks its comparison.
     """
     if catalog is None:
         from crucible.features import CATALOG  # noqa: PLC0415 - one call site

@@ -1,28 +1,9 @@
-"""No suppression collections in this repository. At all.
+"""No suppression collections anywhere in this repository: fix a failing test or cut the feature.
 
-Normative source: plan §11.1 (risk 1, "Execution, not design"):
-
-    "no `_KNOWN_*` / `_GRANDFATHERED_*` / xfail collections in
-    `nousergon/crucible` at all — a failing test is fixed or the feature is
-    cut"
-
-The measured background: 277 live suppression entries across the fleet with
-zero expiries, and 13 of 20 sampled test suppressions outliving an issue that
-was already CLOSED. Each was added for a good local reason and none was ever
-removed, because nothing counted them. This test counts them, and the count
-must be zero.
-
-**Why the whole tree, not just `tests/`.** A grandfathered-field list in
-production code is the same defect wearing different clothes: it is a rule
-the system declines to apply to the cases that already violate it, and the
-list only ever grows.
-
-**Two narrow exemptions, and they are not a list of files.** This module
-itself, because it must contain the patterns in order to search for them; and
-*docstrings*, because a rule has to be able to state what it forbids. Neither
-is a per-file waiver: a docstring is not executable, and a second module
-cannot be added to the exemption without editing the identity check below.
-Comments are NOT exempt — `# noqa` is a comment, and it is exactly the thing
+The whole tree is scanned, because a grandfathered list in production code is the same defect.
+Only this module (it holds the patterns) and docstrings (rules must name what they forbid) are
+exempt. Comments are not:
+`# noqa` is a comment, and it is exactly the thing
 being counted.
 """
 
@@ -34,53 +15,17 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-#: This file, and nothing else. Deliberately a single Path compared by
-#: equality rather than a collection: an exemption LIST is itself the bug
-#: class, and the first entry added beside this one is how it starts.
+#: This file only. A single Path, because an exemption list is the thing being forbidden.
 SELF = Path(__file__).resolve()
 
-#: A second, deliberate exemption — reviewed 2026-09-02 on
-#: alpha-engine-config-I9807's PR, and it is exactly one entry, not a list:
-#: `tests/test_key_construction_placement.py` names its own
-#: `_KNOWN_ARCHITECTURAL_EXCEPTIONS` registry with a `_KNOWN_` prefix ON
-#: PURPOSE, so THIS scanner sees it rather than being blind to an unnamed
-#: collection — the exact defect a hidden allowlist (originally just
-#: `_ALLOWED`, matching no `FORBIDDEN` pattern here) turned out to BE.
-#: It is a reviewed, architectural registry: every entry is a case where a
-#: function correctly lives outside `crucible/keys.py` today, never a "not
-#: moved yet" debt list — a debt list would itself be a suppression
-#: collection, and shipping one is a rule change (`AGENTS.md` rule 4)
-#: outside a single review's authority, so that file carries none (round 3
-#: of I9807's review: `_KNOWN_TRACKED_DEBT` was removed by moving its one
-#: entry, `gate_key`, into `crucible/keys.py` instead of listing it here).
+#: The one other exemption: `_KNOWN_ARCHITECTURAL_EXCEPTIONS` in
+#: `test_key_construction_placement.py`. It lists functions that correctly live outside
+#: `crucible/keys.py`, never work still to do, and its name starts with `_KNOWN_` so that this scan
+#: sees it.
 #:
-#: **Gated on the exact IDENTIFIER, not the file, not a substring.** Two
-#: prior holes, both measured, both closed:
-#:
-#: Round 2: an earlier version skipped the whole `_KNOWN_` PATTERN for the
-#: sanctioned file, admitting any arbitrarily-named `_KNOWN_*` collection
-#: there undetected (`_KNOWN_ANYTHING_GOES: dict[str, str] = {"a": "b"}`
-#: passed clean).
-#:
-#: Round 3: the fix for that used `str.replace` to strip the sanctioned
-#: name as a SUBSTRING, so any identifier merely CONTAINING the sanctioned
-#: name was exempt too — `_KNOWN_ARCHITECTURAL_EXCEPTIONS_2` (the
-#: sanctioned name plus a suffix) and
-#: `X_KNOWN_ARCHITECTURAL_EXCEPTIONS_EXTRA` (the sanctioned name inside a
-#: longer identifier) both passed clean under that version: a debt list —
-#: the exact thing this file must never carry — landing under a
-#: two-character rename.
-#:
-#: Fixed by matching WHOLE IDENTIFIER TOKENS: `_line_is_exempt_known_pattern`
-#: extracts every identifier-shaped token on the line and requires every
-#: token that CONTAINS `_KNOWN_` to EXACTLY equal a name in
-#: `_SANCTIONED_KNOWN_IDENTIFIERS` — not merely contain one, and not merely
-#: be contained by one. A third, unsanctioned `_KNOWN_*` identifier in the
-#: SAME file, on the SAME or a different line, still fails, whether it
-#: extends the sanctioned name, is extended BY it, or shares none of it.
-#: Only the `_KNOWN_` pattern is exempted this way, and only for the one
-#: file — `xfail`, `pytest.skip` and the rest are still scanned there like
-#: everywhere else.
+#: The exemption matches the exact identifier. Matching the file or a substring would let in any
+#: other `_KNOWN_*` list, such as `_KNOWN_ARCHITECTURAL_EXCEPTIONS_2`. Every other pattern is still
+#: scanned in that file.
 _SANCTIONED_KNOWN_REGISTRY_FILE = REPO_ROOT / "tests" / "test_key_construction_placement.py"
 _SANCTIONED_KNOWN_IDENTIFIERS = frozenset({"_KNOWN_ARCHITECTURAL_EXCEPTIONS"})
 
@@ -88,17 +33,9 @@ _IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _line_is_exempt_known_pattern(line: str) -> bool:
-    """True only if every identifier TOKEN on ``line`` that contains
-    `_KNOWN_` is EXACTLY one of `_SANCTIONED_KNOWN_IDENTIFIERS` — not a
-    token that merely contains a sanctioned name as a substring
-    (`_KNOWN_ARCHITECTURAL_EXCEPTIONS_2`) or that a sanctioned name is a
-    substring of (`X_KNOWN_ARCHITECTURAL_EXCEPTIONS_EXTRA`, one token,
-    since `X` and `_` are both word characters with no boundary between
-    them). A line with no `_KNOWN_`-containing token at all is vacuously
-    exempt from THIS pattern (there is nothing on it to sanction), which is
-    safe: the caller only reaches this function when deciding whether to
-    skip a `_KNOWN_` match, and a line with no such token cannot produce
-    one.
+    """True if every identifier on ``line`` containing `_KNOWN_` is exactly a sanctioned name.
+
+    A line with no such identifier is also exempt, which is safe: it cannot match the pattern.
     """
     tokens_containing_known = [t for t in _IDENTIFIER_TOKEN_RE.findall(line) if "_KNOWN_" in t]
     if not tokens_containing_known:
@@ -119,13 +56,9 @@ _IGNORED_DIRS = {
     "node_modules",
 }
 
-# Markdown is excluded: it is prose, and this repository's own CONTRIBUTING
-# and acceptance README have to be able to NAME what is forbidden. Everything
-# executable or configuration-bearing is scanned.
+# Markdown is left out because the docs must be able to name what is forbidden.
 _SCANNED_SUFFIXES = {".py", ".yaml", ".yml", ".json", ".toml", ".cfg", ".ini"}
-#: Suffix-less files that are configuration and must be scanned by NAME —
-#: `.coveragerc` has no suffix, so a `pragma: no cover` inside it was
-#: invisible to the suffix filter (independent review, 2026-09-05).
+#: Configuration files with no suffix, which the suffix filter would miss.
 _SCANNED_NAMES = {".coveragerc"}
 
 #: What a suppression collection looks like, and why each one is refused.
@@ -163,40 +96,24 @@ FORBIDDEN: dict[str, str] = {
     ),
 }
 
-#: The only coverage exclusions permitted, each structural — a pattern that
-#: names a construct whose body cannot execute under pytest BY CONSTRUCTION,
-#: never a free-text marker an author can attach to an arbitrary line. Adding
-#: an entry is a rule change reviewed as one, not a way to make a PR pass.
-#: The permitted coverage line exclusions: NONE. Three rounds of independent
-#: adversarial review on crucible-PR112 (2026-09-05) each broke the previous
-#: 'structural' exclusion by making its guarded block EXECUTE while coverage
-#: still excluded it — a trailing `# if TYPE_CHECKING:` comment; a module
-#: binding `TYPE_CHECKING = True`; `globals()['TYPE_CHECKING'] = True`;
-#: `typing.TYPE_CHECKING = True` in a conftest. A regex over source text
-#: cannot know whether a block runs, so no regex may remove a line from the
-#: denominator. The ~20 `if TYPE_CHECKING:` / `__main__` lines count as
-#: missed and the floor is measured against the whole tree.
+#: No coverage line exclusions are allowed. A regex cannot know whether a block runs: even an
+#: `if TYPE_CHECKING:` exclusion can be made to hide code that executes. Those lines count as
+#: missed.
 _COVERAGE_EXCLUSIONS_PERMITTED: frozenset[str] = frozenset()
 
-#: The ONLY keys `[tool.coverage.report]` and `[tool.coverage.run]` may carry,
-#: and the values the two scope-defining ones must hold. `exclude_also`,
-#: `partial_branches`, a non-empty `omit` or a narrowed `source` each narrow
-#: the ratchet file-by-file or line-by-line with no reviewer — the class the
-#: pragma belonged to (independent review, 2026-09-05, findings 3-5).
+#: The only keys the two coverage tables may carry. Others, such as `exclude_also` or
+#: `partial_branches`, or a wider `omit` or narrower `source`, would shrink what is measured.
 _COVERAGE_REPORT_KEYS = frozenset({"fail_under", "show_missing", "exclude_lines"})
 _COVERAGE_RUN_KEYS = frozenset({"source", "omit", "core"})
-#: `core` picks how coverage.py RECORDS a line, not which lines count, so it
-#: cannot narrow the denominator. It is still pinned to exactly one value, so
-#: the table stays closed: a different recorder is a reviewed change here.
+#: `core` sets how lines are recorded, not which ones count. It is pinned so that a change is
+#: reviewed.
 _COVERAGE_CORE = "sysmon"
 _COVERAGE_TABLES = frozenset({"run", "report"})
 _COVERAGE_SOURCE = ["crucible"]
 _COVERAGE_FLOOR = 93
 
-#: Files coverage.py reads INSTEAD of pyproject.toml when present (its
-#: discovery order: .coveragerc, setup.cfg, tox.ini, pyproject.toml). A
-#: `.coveragerc` carrying `exclude_lines = pragma: no cover` displaced the
-#: whole pinned table, fail_under included, in the reviewer's reproduction.
+#: Files coverage.py reads before pyproject.toml. Any of them would replace the whole pinned
+#: table, `fail_under` included.
 _DISPLACING_COVERAGE_FILES = (".coveragerc", "setup.cfg", "tox.ini")
 
 _PATTERNS = {p: re.compile(p) for p in FORBIDDEN}
@@ -205,13 +122,8 @@ _PATTERNS = {p: re.compile(p) for p in FORBIDDEN}
 def _docstring_lines(source: str) -> set[int]:
     """Line numbers occupied by docstrings in ``source``.
 
-    Excluded from the scan because a policy has to be able to state what it
-    forbids, and this repository's modules document their own rules. Parsed
-    with `ast` rather than matched with a regex: a heuristic for "is this
-    inside a string" is the kind of approximation that silently exempts real
-    code the first time someone writes an unusual literal.
-
-    A file that does not parse is NOT silently skipped — see the caller.
+    Parsed with `ast`, because a regex would exempt real code after an unusual literal. The
+    caller reports a file that does not parse.
     """
     tree = ast.parse(source)
     lines: set[int] = set()
@@ -244,13 +156,7 @@ def _scanned_files() -> list[Path]:
 
 
 def test_the_scan_actually_reads_files() -> None:
-    """A guard that walks nothing reports clean.
-
-    This is the failure mode of every detector in the audit: the sweep ran,
-    found nothing, and was dark rather than green. Asserting a floor on the
-    file count means a broken walk fails here instead of silently blessing
-    the tree.
-    """
+    """A broken walk would find nothing and report clean, so the file count has a floor."""
     files = _scanned_files()
     assert len(files) >= 12, (
         f"the suppression scan walked only {len(files)} files; it is not reading the "
@@ -262,11 +168,9 @@ def test_the_scan_actually_reads_files() -> None:
 
 
 def _findings_for_file(path: Path, text: str) -> list[str]:
-    """Every FORBIDDEN-pattern match in ``text``, as if read from ``path``.
+    """Every FORBIDDEN match in ``text``, as if read from ``path``.
 
-    Extracted from the tree-wide scan so the sanctioned-exemption's exact
-    boundary can be exercised directly, against a real path comparison,
-    rather than only observed indirectly through the whole-tree result.
+    Separate from the tree-wide scan so the exemption's limits can be tested directly.
     """
     findings: list[str] = []
     exempt: set[int] = set()
@@ -274,9 +178,8 @@ def _findings_for_file(path: Path, text: str) -> list[str]:
         try:
             exempt = _docstring_lines(text)
         except SyntaxError as exc:
-            # A source file that does not parse is a finding in itself,
-            # never a quiet skip: an unparseable file scanned as clean is
-            # how a guard reports green over code it never read.
+            # A file that does not parse is a finding, or the scan would report clean over unread
+            # code.
             findings.append(f"{path}: does not parse ({exc})")
             return findings
     is_sanctioned_registry_file = path.resolve() == _SANCTIONED_KNOWN_REGISTRY_FILE
@@ -289,11 +192,8 @@ def _findings_for_file(path: Path, text: str) -> list[str]:
                 and is_sanctioned_registry_file
                 and _line_is_exempt_known_pattern(line)
             ):
-                # The one deliberate exemption declared beside
-                # `_SANCTIONED_KNOWN_REGISTRY_FILE` above — gated on the
-                # exact identifier via `_line_is_exempt_known_pattern`,
-                # not the whole `_KNOWN_` pattern for the file. Every
-                # other FORBIDDEN pattern is still scanned here.
+                # The exemption declared at `_SANCTIONED_KNOWN_REGISTRY_FILE`. Other patterns still
+                # apply.
                 continue
             if compiled.search(line):
                 findings.append(
@@ -321,13 +221,7 @@ def test_no_suppression_collections_anywhere_in_the_tree() -> None:
 
 
 def test_the_scan_can_actually_find_something(tmp_path: Path) -> None:
-    """The detector is shown firing.
-
-    A guard nobody has made fail is a guard nobody knows works — the audit's
-    own repeated finding. This constructs each forbidden pattern and asserts
-    the matcher catches it, so a regex broken by an edit fails here rather
-    than reporting a clean tree forever.
-    """
+    """Every forbidden pattern is matched on a sample, so a broken regex fails here."""
     samples = {
         r"_KNOWN_": "_KNOWN_FAILURES = ['a']",
         r"_GRANDFATHERED_": "_GRANDFATHERED_BARE_FIELDS = {'x'}",
@@ -350,22 +244,7 @@ def test_the_scan_can_actually_find_something(tmp_path: Path) -> None:
 
 
 class TestTheSanctionedKnownRegistryExemptionIsExactlyAsNarrowAsClaimed:
-    """Self-tests for `_SANCTIONED_KNOWN_REGISTRY_FILE` / `_line_is_exempt_known_pattern`.
-
-    A guard that weakens `test_no_suppression_collections_anywhere_in_the_tree`
-    is the one change in alpha-engine-config-I9807 with no self-test proving
-    what it does and does not admit. Two rounds of review found two holes,
-    both measured, both closed, both pinned here:
-
-    Round 3: a file-path-only exemption admitted an arbitrarily named
-    `_KNOWN_*` collection anywhere in the sanctioned file, undetected.
-
-    Round 4: the round-3 fix matched the sanctioned name as a SUBSTRING,
-    so `_KNOWN_ARCHITECTURAL_EXCEPTIONS_2` (sanctioned name plus a suffix)
-    and `X_KNOWN_ARCHITECTURAL_EXCEPTIONS_EXTRA` (sanctioned name inside a
-    longer identifier) both passed clean — a debt list landing under a
-    two-character rename. Fixed by requiring a WHOLE-TOKEN match.
-    """
+    """The exemption covers one exact name in one file. Anything wider would let a debt list in."""
 
     def test_the_sanctioned_identifier_itself_is_exempt(self) -> None:
         text = '_KNOWN_ARCHITECTURAL_EXCEPTIONS: dict[str, dict[str, str]] = {"x": {}}'
@@ -416,12 +295,7 @@ class TestTheSanctionedKnownRegistryExemptionIsExactlyAsNarrowAsClaimed:
         )
 
     def test_a_sanctioned_name_plus_a_suffix_is_still_reported(self) -> None:
-        """Round-4 finding: the round-3 fix stripped the sanctioned name as a
-        SUBSTRING, so an identifier merely CONTAINING it (the sanctioned name
-        plus a two-character suffix) was exempt too — a debt list landing
-        under a rename. `_KNOWN_ARCHITECTURAL_EXCEPTIONS_2` is a distinct
-        identifier from `_KNOWN_ARCHITECTURAL_EXCEPTIONS` and must not be
-        exempt merely because it starts with it."""
+        """A longer name that starts with the sanctioned one is a different identifier."""
         text = '_KNOWN_ARCHITECTURAL_EXCEPTIONS_2: dict[str, str] = {"track_a": "not moved yet"}'
         findings = _findings_for_file(_SANCTIONED_KNOWN_REGISTRY_FILE, text)
         assert findings, (
@@ -430,9 +304,7 @@ class TestTheSanctionedKnownRegistryExemptionIsExactlyAsNarrowAsClaimed:
         )
 
     def test_a_sanctioned_name_embedded_in_a_longer_identifier_is_still_reported(self) -> None:
-        """Round-4 finding, the other direction: the sanctioned name as a
-        substring INSIDE a longer identifier, rather than the sanctioned
-        name extended by a suffix."""
+        """A longer name that contains the sanctioned one is a different identifier."""
         text = "X_KNOWN_ARCHITECTURAL_EXCEPTIONS_EXTRA = {}"
         findings = _findings_for_file(_SANCTIONED_KNOWN_REGISTRY_FILE, text)
         assert findings, (
@@ -443,16 +315,10 @@ class TestTheSanctionedKnownRegistryExemptionIsExactlyAsNarrowAsClaimed:
 
 
 def test_coverage_has_no_line_exclusions_at_all() -> None:
-    """The coverage floor is only a floor if nothing can carve lines out from
-    under it. `[tool.coverage.report].exclude_lines` must be EMPTY — see
-    `_COVERAGE_EXCLUSIONS_PERMITTED` for the three demonstrations that made
-    every regex-shaped exclusion inadmissible. Read with `tomllib` from the
-    file, so the assertion is about what the repository declares.
+    """`exclude_lines` must be present and empty, so nothing can be carved out of the coverage
+    floor.
 
-    An EMPTY list is also what disables coverage.py's own default
-    (`pragma: no cover`): setting the key REPLACES the default rather than
-    extending it, which `test_the_pragma_is_inert_under_this_config` proves
-    against the real coverage engine rather than asserts from documentation.
+    Setting the key also replaces coverage.py's default exclusion of `pragma: no cover`.
     """
     import tomllib
 
@@ -465,9 +331,10 @@ def test_coverage_has_no_line_exclusions_at_all() -> None:
 
 
 def test_the_pragma_is_inert_under_this_config(tmp_path: Path) -> None:
-    """Measured against coverage.py itself: with the repo's `exclude_lines`, a
+    """Run against coverage.py itself: with this configuration a
     `# pragma: no cover` line is NOT excluded (the empty list replaces the
-    engine's default), and neither is an `if TYPE_CHECKING:` block."""
+    engine's default), and neither is an `if TYPE_CHECKING:` block.
+    """
     import subprocess
     import sys
     import tomllib
@@ -509,10 +376,9 @@ def test_the_pragma_is_inert_under_this_config(tmp_path: Path) -> None:
 
 
 def test_no_other_coverage_narrowing_knob_is_set() -> None:
-    """Findings 3-5: `exclude_also`, `omit`, `source` (and `partial_branches`,
-    `exclude_also`'s sibling) narrow the ratchet with no reviewer. The two
-    coverage tables are CLOSED: exactly these keys, and the two scope keys
-    hold exactly the whole-tree values."""
+    """The two coverage tables hold exactly these keys, and `source` and `omit` cover the whole
+    tree.
+    """
     import tomllib
 
     config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -525,10 +391,8 @@ def test_no_other_coverage_narrowing_knob_is_set() -> None:
     assert set(run) == set(_COVERAGE_RUN_KEYS), (
         f"[tool.coverage.run] carries {sorted(set(run) ^ _COVERAGE_RUN_KEYS)}"
     )
-    # Round-4 finding: `[tool.coverage.paths]` remaps the measured tree onto
-    # any other directory (a committed stub read 11 -> 2 statements, 100%)
-    # with every other guard green. The table SET is closed, not only the
-    # two tables' keys.
+    # The set of tables is closed too: `[tool.coverage.paths]` could remap the tree onto a small
+    # stub and report 100%.
     extra_tables = sorted(set(config["tool"]["coverage"]) - _COVERAGE_TABLES)
     assert set(config["tool"]["coverage"]) == set(_COVERAGE_TABLES), (
         f"[tool.coverage] carries tables {extra_tables}; "
@@ -546,15 +410,12 @@ def test_no_other_coverage_narrowing_knob_is_set() -> None:
 
 
 def test_no_file_displaces_the_pinned_coverage_config() -> None:
-    """Finding 2: coverage.py reads `.coveragerc`, then `setup.cfg`, then
-    `tox.ini`, and only then `pyproject.toml`. A `.coveragerc` with its own
-    `exclude_lines` replaced the WHOLE pinned table, `fail_under` included,
-    and the suffix-filtered scanner never opened it. None may exist carrying
-    coverage config, and the scanner now opens `.coveragerc` by name."""
+    """A `.coveragerc`, `setup.cfg` or `tox.ini` with coverage settings would replace the pinned
+    table.
+    """
     assert not (REPO_ROOT / ".coveragerc").exists(), ".coveragerc displaces pyproject.toml"
-    # pytest's own discovery prefers pytest.ini, then pyproject.toml, tox.ini,
-    # setup.cfg (round-3 finding: a `pytest.ini` carrying `addopts = --no-cov`
-    # disabled the ratchet wholesale under the CI command line).
+    # pytest reads pytest.ini before pyproject.toml, so one with `addopts = --no-cov` would switch
+    # coverage off.
     assert not (REPO_ROOT / "pytest.ini").exists(), "pytest.ini displaces pyproject.toml"
     for name in ("setup.cfg", "tox.ini"):
         path = REPO_ROOT / name
@@ -568,17 +429,11 @@ def test_no_file_displaces_the_pinned_coverage_config() -> None:
 
 
 def test_ci_pins_the_coverage_config_file() -> None:
-    """Belt to the displacement test's braces: the CI invocation names the
-    config file for BOTH pytest (`-c`) and coverage (`--cov-config`), so a
-    planted ini or rc is not what CI measures against.
+    """CI names the config file for pytest (`-c`) and coverage (`--cov-config`), so a planted file
+    is not used.
 
-    Token-exact and exactly-once (round-4 finding): a substring check passed
-    a line carrying `--cov-config=pyproject.toml --cov-config=evil.rc`, and
-    the LAST occurrence is the one both tools honour. So each flag must
-    appear exactly once with exactly this value, and `--no-cov` must not
-    appear at all. The workflow must also set no coverage environment
-    variable (`COVERAGE_RCFILE`, `COVERAGE_PROCESS_START`, `COVERAGE_CORE`),
-    which override the config file from outside the command line.
+    Each flag must appear exactly once, because both tools obey the last one. Coverage
+    environment variables are refused, because they override the config file.
     """
     import shlex
 
@@ -622,10 +477,7 @@ def test_the_pragma_pattern_catches_every_spelling_coverage_honours() -> None:
 
 
 def test_pytest_addopts_cannot_switch_coverage_off() -> None:
-    """Round-2 note: `--no-cov` in `[tool.pytest.ini_options] addopts` disables
-    the whole ratchet even with `--cov=crucible` on the CI command line. Not
-    the per-line class, but one line away from it, and it is pinned here so
-    the config cannot grow it quietly."""
+    """`--no-cov` in `addopts` would disable coverage even with `--cov=crucible` in CI."""
     import tomllib
 
     config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))

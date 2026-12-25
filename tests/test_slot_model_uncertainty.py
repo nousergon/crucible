@@ -1,19 +1,8 @@
-"""The M slot's predictive std and its calibration gate (`alpha-engine-config-I11791`).
+"""The M slot's predictive std and its calibration gate.
 
-The executor's conviction gate returns q = 1 — turnover throttling OFF — when
-the champion's predictions carry no `predicted_alpha_std`. Until this change
-the M slot's predictions document carried `predicted_alpha` only and its
-Bayesian-ridge fit discarded the noise precision it learned, so the first M
-champion promotion would have switched that risk control off in silence.
-
-Three properties are held here:
-
-1. every estimator serves a std, positive, with the method that produced it —
-   a posterior for `bayesian_ridge`, an out-of-sample residual for the rest —
-   or omits it with a reason, never with a zero;
-2. the grader measures that std against the walk-forward's out-of-sample
-   error, and a std shrunk 3x fails the band;
-3. a failing calibration makes the arm INELIGIBLE on the real cycle job.
+Without a std the executor's conviction gate turns off, so every estimator serves a positive one
+with its method, or omits it with a reason. The grader checks it against out-of-sample error, and
+a failing calibration makes the arm ineligible.
 """
 
 from __future__ import annotations
@@ -53,8 +42,7 @@ from crucible.slots.model import (
     train_arm,
 )
 
-#: The noise std planted in every synthetic label below. Known, so a std the
-#: harness serves can be held to it.
+#: The noise std planted in every synthetic label, so a served std can be checked against it.
 NOISE = 0.7
 
 _LGBM = {
@@ -140,8 +128,7 @@ class TestEveryEstimatorServesAStd:
 
     @pytest.mark.parametrize("kind", ["ols", "ridge", "fixed_linear", "bayesian_ridge"])
     def test_a_linear_fit_s_std_recovers_the_planted_noise(self, kind) -> None:
-        """Honest, not merely positive: on a label whose noise std is known,
-        the served std lands on it."""
+        """On a label whose noise std is known, the served std matches it."""
         panel = _panel()
         day = panel.dates[-2]
         fit = train_arm(_recipe(kind), panel, as_of=day)
@@ -160,18 +147,17 @@ class TestEveryEstimatorServesAStd:
             total, ale, epi = std.std[name], std.aleatoric[name], std.epistemic[name]
             assert total**2 == pytest.approx(ale**2 + epi**2, rel=1e-12)
             assert epi > 0
-        # The aleatoric term is the learned noise precision, one number for
-        # the batch; the epistemic term moves with how far a name sits from
-        # the training centre.
+        # The aleatoric term is one number for the batch; the epistemic term grows with a name's
+        # distance from the training centre.
         assert len(set(std.aleatoric.values())) == 1
         assert len(set(std.epistemic.values())) > 1
         assert next(iter(std.aleatoric.values())) == pytest.approx(NOISE, rel=0.1)
 
     def test_the_posterior_reproduces_scikit_learns_predictive_std(self) -> None:
-        """Reference values from `BayesianRidge().predict(q, return_std=True)`
-        (scikit-learn 1.9.1, defaults) on the matrix
-        `tests/test_slot_model_estimators.py` pins the coefficients on —
-        computed once and pinned, since this module does not import sklearn."""
+        """Pinned from scikit-learn 1.9.1's `BayesianRidge().predict(q, return_std=True)`, on the
+        matrix `tests/test_slot_model_estimators.py` uses, because this module does not import
+        sklearn.
+        """
         rng = np.random.default_rng(11)
         matrix = rng.normal(size=(200, 3))
         labels = matrix @ np.array([0.5, -0.2, 0.0]) + rng.normal(scale=0.7, size=200)
@@ -194,8 +180,9 @@ class TestEveryEstimatorServesAStd:
         assert 1.0 / posterior.noise_variance == pytest.approx(1.8017176250582898, rel=1e-9)
 
     def test_a_tree_s_std_is_out_of_sample_not_its_in_sample_fit(self) -> None:
-        """A boosted ensemble fits its training rows closely; a std read off
-        those residuals would be the fabricated small sigma the issue forbids."""
+        """A boosted ensemble fits its training rows closely, so their residuals would understate
+        the std.
+        """
         panel = _panel()
         day = panel.dates[-2]
         fit = train_arm(_recipe("lightgbm"), panel, as_of=day)
@@ -348,8 +335,7 @@ class TestTheCalibrationStatistics:
 
 
 class TestTheGraderCalibratesTheServedStd:
-    """Through `grade_arm`'s walk-forward, so the std that is calibrated is
-    the std the produce path serves (`FittedEstimator.predict_std`)."""
+    """Through `grade_arm`'s walk-forward, so the calibrated std is the one that is served."""
 
     @pytest.mark.parametrize("kind", ["bayesian_ridge", "ols"])
     def test_a_correct_std_passes_on_out_of_sample_dates(self, kind) -> None:
@@ -380,12 +366,9 @@ class TestTheGraderCalibratesTheServedStd:
 
 
 class TestTheUncertaintyFoldsPurgeBothSides:
-    """The std's k-fold uses the CPCV purge, so it carries the same two-sided rule.
+    """Training days within the label horizon after a test block are dropped too.
 
-    A training day within the label horizon AFTER a test block has a label
-    overlapping the block's labels; until 2026-10-17 only the embargo was
-    dropped there, so the residual the served std is built from was partly
-    in-sample.
+    Their labels overlap the block's, so the residual behind the std would be partly in-sample.
     """
 
     def test_no_training_label_overlaps_a_test_label(self, monkeypatch) -> None:

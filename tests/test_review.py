@@ -1,18 +1,7 @@
-"""The independence control, made to fire.
+"""A reviewer who is also an author of the change is refused.
 
-`AGENTS.md` test discipline: "a detector nobody has made fail is a detector
-nobody knows works." Almost every test here is a REFUSAL, because the control
-this module carries could previously refuse nothing at all: `reviewer` and
-`author` were free-text `workflow_dispatch` inputs supplied by the session
-asking to be passed (`alpha-engine-config-I9873`). The author set is now read
-out of the commits under review, and these tests show that derivation
-rejecting a self-review it had no way to see.
-
-What is deliberately NOT tested here, because it is not claimed: that a
-dishonest recorder can be stopped. `crucible/review.py`'s docstring states the
-residual — both sides rest on self-declaration, there is no session
-attestation in this fleet, and a determined bypass passes. These tests grade
-the careless case, which is the one that actually happens.
+The authors are read from the commits under review, not typed in by whoever records the verdict.
+A dishonest recorder can still get through; `crucible/review.py` says so, and that is not tested.
 """
 
 from __future__ import annotations
@@ -84,10 +73,9 @@ class TestAuthorIdentitiesAreReadOutOfTheCommits:
         assert AUTHOR.lower() in author_identities([commit()])
 
     def test_only_the_trailer_counts_not_the_commit_body(self) -> None:
-        """A review round routinely QUOTES the session id it is answering. A
-        free scan of the message put that reviewer into the author set and
-        blocked it on that change forever, with a message saying it had
-        written the code."""
+        """Commits often quote the reviewer's session id; scanning the body would make that reviewer
+        an author.
+        """
         quoting = commit(
             "fix: address round 1\n\n"
             f"Addresses the review by {REVIEWER}, which found three things.\n\n"
@@ -112,16 +100,14 @@ class TestAuthorIdentitiesAreReadOutOfTheCommits:
         assert "dependabot[bot]" in identities
 
     def test_a_commit_naming_nobody_is_refused_not_passed(self) -> None:
-        """An empty author set makes every reviewer independent by
-        construction — a pass by accident."""
+        """An empty author set would make every reviewer look independent."""
         with pytest.raises(ReviewError, match="names an author"):
             author_identities([{"commit": {"message": "x", "author": {}, "committer": {}}}])
 
     def test_a_commit_list_at_githubs_page_cap_is_refused_not_truncated(self) -> None:
-        """`/pulls/{n}/commits` caps at 250 and pages no further, so beyond it
-        the author set is silently PARTIAL — and a missing author makes a
-        reviewer look independent. That fails open in the only direction that
-        matters."""
+        """GitHub returns at most 250 commits, and a missing author makes a reviewer look
+        independent.
+        """
         with pytest.raises(ReviewError, match="silently partial"):
             author_identities([commit()] * COMMITS_ENDPOINT_CAP)
 
@@ -132,9 +118,7 @@ class TestTheReviewerIsRefused:
             check_reviewer("the other agent", [AUTHOR.lower()])
 
     def test_a_github_login_is_not_a_reviewer_identity(self) -> None:
-        """Every agent in this fleet dispatches as the same collaborator, so a
-        login can never separate a reviewer from an author. Accepting one
-        reintroduces a comparison that is equal on every dispatch."""
+        """All agents share one login, so it cannot separate a reviewer from an author."""
         with pytest.raises(ReviewError, match="not a Claude session id"):
             check_reviewer("cipher813", [AUTHOR.lower()])
 
@@ -152,12 +136,9 @@ class TestTheReviewerIsRefused:
 
 class TestTheReviewerContractHasNotDrifted:
     def test_the_key_module_and_this_module_share_one_pattern(self) -> None:
-        """`crucible/keys.py`'s entire premise. The first version of this
-        control had two copies of the reviewer regex with DIFFERENT flags and
-        a comment claiming they matched, so `SESSION_01AB...` passed the
-        workflow and would have raised in `review_key` the moment the writer
-        landed — a contract restated twice, already drifted inside the change
-        that introduced it."""
+        """With two copies of the regex, an id could pass the workflow and then raise in
+        `review_key`.
+        """
         from crucible import keys, review
 
         assert review._REVIEWER_RE.pattern == keys._REVIEWER_RE.pattern
@@ -196,15 +177,7 @@ class TestTheDocument:
 
 
 def _record(store: LocalStore, document_: dict) -> str:
-    """File one verdict the way the job does - through `run_job`.
-
-    `crucible.review.record` takes a `RunContext`, not a bare `Store`
-    (`alpha-engine-config-I10968`): the write is `ctx.record_output`, so it
-    enters `outputs[]` and the artifact is its own manifest's evidence rather
-    than a side effect beside it. These tests go through the runner for the
-    same reason `tests/test_ledger_explain_migrate.py::_run_migrate` does - a
-    hand-rolled fake ctx would exercise the fake.
-    """
+    """File one verdict through `run_job`, as the job does; a fake ctx would only test the fake."""
     filed: list[str] = []
     run_job(
         REVIEW_RECORD_JOB,
@@ -217,11 +190,9 @@ def _record(store: LocalStore, document_: dict) -> str:
 
 class TestAnAdverseVerdictIsDurable:
     def test_a_pass_cannot_overwrite_a_fail_from_the_same_reviewer(self, tmp_path) -> None:
-        """The defect: with the verdict only in the BODY, a reviewer that
-        recorded `fail` could re-record `success` on the same key and erase its
-        own finding — one dispatch, zero code change, and the phase gate goes
-        green on a change nobody re-reviewed. The verdict is a key segment, so
-        the two are different objects."""
+        """The verdict is part of the key; otherwise a reviewer could erase its own finding by
+        recording again.
+        """
         store = LocalStore(tmp_path)
         failed = _record(store, document(verdict="fail"))
         passed = _record(store, document(verdict="pass"))
@@ -242,10 +213,7 @@ class TestAnAdverseVerdictIsDurable:
         assert json.loads(store.get_bytes(key))["schema_version"] == REVIEW_SCHEMA_VERSION
 
     def test_the_write_is_recorded_as_an_output_of_its_own_run(self, tmp_path) -> None:
-        """Rule 1, the point of `alpha-engine-config-I10968`: the artifact the
-        phase gate reads is named in the manifest of the run that wrote it.
-        Before this it was a raw `store.put_bytes` from a module `__main__`,
-        so the producer of phase-exit evidence filed no lineage at all."""
+        """The artifact the phase gate reads is named in the manifest of the run that wrote it."""
         store = LocalStore(tmp_path)
         key = _record(store, document())
         manifest = only_manifest(store, REVIEW_RECORD_JOB, FRIDAY.isoformat())[1]
@@ -260,9 +228,9 @@ class TestTheCommandLine:
         return str(path)
 
     def test_check_exits_two_on_a_self_review_and_writes_nothing(self, tmp_path, capsys) -> None:
-        """Exit 2, not 1: the recording workflow runs `check` BEFORE it asks
-        for AWS credentials, so a session that may not record a verdict never
-        holds a token that could write one."""
+        """The workflow runs `check` before asking for AWS credentials, so a refused session never
+        holds any.
+        """
         from crucible.review import main
 
         code = main(
@@ -281,10 +249,9 @@ class TestTheCommandLine:
         assert capsys.readouterr().out.strip() == REVIEWER.lower()
 
     def test_record_files_the_artifact_and_prints_its_key(self, tmp_path, capsys) -> None:
-        """Through `crucible.cli`, not `python -m crucible.review`
-        (`alpha-engine-config-I10968`): recording is a registered job now, so
-        there is one entry point that writes the artifact and it is the one
-        that writes a manifest."""
+        """Through `crucible.cli`, the only entry point that writes the artifact and its
+        manifest.
+        """
         main = cli_main
 
         store_dir = tmp_path / "store"
@@ -348,9 +315,7 @@ class TestTheCommandLine:
         assert "independent of the author" in capsys.readouterr().err
         store = LocalStore(store_dir)
         assert not list(store.list_keys("reviews/"))
-        # ...and the attempt IS recorded (alpha-engine-config-I10968). "A
-        # review was attempted and refused" and "no review was attempted" used
-        # to be indistinguishable: the refusing path wrote nothing anywhere.
+        # The refused attempt is recorded, so it differs from no review at all.
         manifest = only_manifest(store, REVIEW_RECORD_JOB, FRIDAY.isoformat())[1]
         assert manifest["status"] == "failed"
         assert "independent of the author" in manifest["reason"]

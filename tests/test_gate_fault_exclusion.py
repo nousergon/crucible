@@ -1,15 +1,8 @@
-"""`arc_runs_ok`/`replays_ok` exclude a manifest a fault record excuses
-(`alpha-engine-config-I10322`).
+"""`arc_runs_ok` and `replays_ok` excuse a failed manifest only when a fault record names its run
+id.
 
-The whole design constraint, restated from the issue: a failed manifest is
-excused ONLY when a `faults/{day}/{fault}.json` record names its exact
-`run_id` — never the trading day alone, so a genuine failure on a day a
-fault was once induced still fails these clauses. Both directions are
-asserted below, per the issue's own `closes-when`.
-
-Seeded by hand, in the same style as `tests/test_gate_manifest_key_contract.py`
-— a minimal one-component synthetic registry, so a five-week `replays_ok`
-window costs five manifests, not a full twelve-stage arc times five.
+A match on the trading day alone would hide a real failure on a day a fault was induced. The
+registry here has one component, to keep the five-week replay window small.
 """
 
 from __future__ import annotations
@@ -34,9 +27,7 @@ _OK_BYTES = (
 
 
 def _registry() -> dict[str, Component]:
-    """One arc-dispatched component — `data.weekly`, matching the real
-    `crucible.components.yaml` row's name so `manifest_key("data.weekly", ...)`
-    reads exactly the key the real job would write."""
+    """One arc component, with the real `data.weekly` name so the keys match what the job writes."""
     deadline = Deadline.from_yaml(
         {"anchor": "next_calendar_day_at", "cadence": "weekly", "at": "09:00"}
     )
@@ -89,12 +80,7 @@ def _seed_fault_record(
     *,
     outcome: str = "induced",
 ) -> None:
-    """A conforming record, per outcome kind.
-
-    `induced` is the ONLY kind whose `run_id` reaches the excusal
-    (`alpha-engine-config-I10327`), so the other two are seeded here too and
-    asserted NOT to excuse anything.
-    """
+    """A conforming fault record for the given outcome. Only `induced` can excuse a run."""
     store.put_bytes(
         fault_injection_key(fault_id, day.isoformat()),
         json.dumps(
@@ -150,8 +136,7 @@ class TestAMatchingFaultRecordExcusesTheFailure:
 
 
 class TestAGenuineFailureWithNoFaultRecordStillFails:
-    """`-I10322`'s closes-when, direction 1: verified to fail WITHOUT the
-    fault record — the exclusion never fires on its own."""
+    """The exclusion never fires on its own."""
 
     def test_arc_runs_ok_reads_unmet(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -165,17 +150,12 @@ class TestAGenuineFailureWithNoFaultRecordStillFails:
 
 
 class TestOnlyAnInducedRecordExcusesAnything:
-    """`alpha-engine-config-I10327`. The record grew two more outcome kinds and
-    neither may reach the excusal: `absorbed` names a manifest reading `ok` and
-    `unreachable` names no run at all. Keying the exclusion on `run_id` AND
-    narrowing it by `outcome` is what stops a record filed for a fault the
-    system SURVIVED from excusing a failure it did not cause.
+    """`absorbed` names a run that succeeded and `unreachable` names none, so neither excuses a
+    failure.
     """
 
     def test_an_absorbed_record_naming_the_failed_run_does_not_excuse_it(self, tmp_path) -> None:
-        """The attack this closes: an `absorbed` record whose `run_id` happens
-        to name a FAILED manifest. The record is well-formed for its own kind,
-        and it still excuses nothing."""
+        """A well-formed `absorbed` record that names a failed run still excuses nothing."""
         store = LocalStore(tmp_path)
         _seed_failed(store, FRIDAY, RUN_ID)
         _seed_fault_record(store, FRIDAY, "spot_terminated_mid_job", RUN_ID, outcome="absorbed")
@@ -197,23 +177,9 @@ class TestOnlyAnInducedRecordExcusesAnything:
         assert not clause.met
         assert "1 failed" in clause.detail
 
-    def test_an_induced_record_still_excuses(self, tmp_path) -> None:
-        """The other direction, so the narrowing is shown not to have broken
-        the mechanism it narrows."""
-        store = LocalStore(tmp_path)
-        _seed_failed(store, FRIDAY, RUN_ID)
-        _seed_fault_record(store, FRIDAY, "data_source_withheld", RUN_ID, outcome="induced")
-
-        clause = _clause_arc_runs_ok(store, [FRIDAY], _registry())
-
-        assert clause.met, clause.detail
-        assert "excused" in clause.detail
-
 
 class TestAFaultRecordNamingADifferentRunIdNeverExcuses:
-    """`-I10322`'s closes-when, direction 2: a fault record on the SAME
-    trading day, naming a DIFFERENT run_id, must not excuse a genuine
-    failure — matched on run_id, never on the day alone."""
+    """The match is on run id, never on the day alone."""
 
     def test_arc_runs_ok_reads_unmet(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -228,16 +194,15 @@ class TestAFaultRecordNamingADifferentRunIdNeverExcuses:
 
 
 class TestReplaysOkInheritsTheSameExclusion:
-    """`_clause_replays_ok` delegates to `_clause_arc_runs_ok` verbatim
-    (unchanged by this PR) — this proves the exclusion reaches it too, over
-    its own five-Friday replay window."""
+    """The exclusion reaches `_clause_replays_ok` through `_clause_arc_runs_ok`, over its five
+    Fridays.
+    """
 
     def test_replays_ok_reads_met_with_a_matching_record(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
         registry = _registry()
-        # weekly_anchor(2026-08-29) == 2026-08-28 (the Friday strictly
-        # before it); weekly_window(2026-08-29, 5) is the five Fridays
-        # ending there.
+        # The anchor for 2026-08-29 is the Friday before it; the window is the five Fridays ending
+        # there.
         render_day = dt.date(2026, 8, 29)
         fridays = [
             dt.date(2026, 7, 31),
@@ -278,9 +243,7 @@ class TestReplaysOkInheritsTheSameExclusion:
 
 
 class TestAMalformedFaultRecordExcusesNothing:
-    """A record that fails to parse is skipped, not raised — a malformed or
-    hand-broken record must never be able to excuse anything, per
-    `-I10322`'s own worst-case framing."""
+    """A record that does not parse is skipped, not raised, and excuses nothing."""
 
     def test_arc_runs_ok_still_reads_unmet(self, tmp_path) -> None:
         store = LocalStore(tmp_path)

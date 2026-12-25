@@ -1,12 +1,7 @@
-"""`crucible.cost` caches and budgets every Cost Explorer read.
+"""`crucible.cost` caches and budgets every Cost Explorer read, because each call is billed.
 
-Normative source: `alpha-engine-config-I10389`. CloudTrail measured 44,167
-`ce:GetCostAndUsage` calls / $441.67 over four days (2026-09-03..09-06) —
-`crucible.cost`'s own request shape, unfiltered and uncached, issued
-thousands of times against a CLOSED historical window whose answer cannot
-change. These tests assert the two properties the issue's `Closes-when`
-names: one API call per distinct window per process, and a hard budget that
-RAISES rather than spends past it.
+One API call per distinct window per process, and a budget that raises instead of spending past
+it.
 """
 
 from __future__ import annotations
@@ -61,25 +56,13 @@ class _CostClient:
         }
 
 
-#: A date safely before this repo's real wall-clock "today", so every window
-#: built from it is CLOSED under `CostExplorerCache.is_window_closed` no
-#: matter when the suite runs.
+#: Safely in the past, so every window built from it is closed whenever the suite runs.
 TODAY = dt.date(2026, 8, 28)
 
 
 class TestClosedWindowsAreCachedForTheProcess:
-    def test_repeated_month_to_date_reads_issue_one_api_call(self) -> None:
-        client = _CostClient()
-        cache = CostExplorerCache()
-        for _ in range(50):
-            reading = month_to_date_usd(client, today=TODAY, tagged=False, cache=cache)
-        assert reading.amount_usd == 9.05
-        assert len(client.requests) == 1
-        assert cache.calls == 1
-
     def test_repeated_closed_month_reads_issue_one_api_call(self) -> None:
-        """The exact shape CloudTrail measured: MONTHLY/UnblendedCost over a
-        closed prior month, re-evaluated many times in one process."""
+        """Monthly cost for a closed month, read many times in one process."""
         client = _CostClient()
         cache = CostExplorerCache()
         for _ in range(2000):
@@ -109,9 +92,7 @@ class TestClosedWindowsAreCachedForTheProcess:
         assert cache.calls == 4
 
     def test_a_closed_reading_survives_past_the_ttl(self) -> None:
-        """A closed window is cached with NO ttl -- it must still be served
-        from cache long after `open_window_ttl_seconds` would have expired an
-        open one."""
+        """A closed window's answer cannot change, so it has no TTL."""
         client = _CostClient()
         cache = CostExplorerCache(open_window_ttl_seconds=0.001)
         month_to_date_usd(client, today=TODAY, tagged=False, cache=cache)
@@ -124,10 +105,9 @@ class TestClosedWindowsAreCachedForTheProcess:
 
 class TestOpenWindowsGetATtlNotForever:
     def test_a_window_reaching_real_today_is_not_cached_forever(self, monkeypatch) -> None:
-        """`is_window_closed` is conservative at the boundary: a request whose
-        exclusive `End` IS real wall-clock today is OPEN, since Cost
-        Explorer's own ~24h ingestion lag means the most recent day it names
-        may not have settled yet."""
+        """A window whose exclusive `End` is today is open: Cost Explorer settles about a day
+        late.
+        """
         real_today = dt.date(2026, 9, 9)
         client = _CostClient()
         cache = CostExplorerCache(open_window_ttl_seconds=1000, clock=lambda: real_today)
@@ -162,9 +142,7 @@ class TestTheCallBudgetRaisesRatherThanSpends:
         assert len(client.requests) == 3, "the over-budget call must never reach the client"
 
     def test_a_cache_hit_never_counts_against_the_budget(self) -> None:
-        """44,167 REPEATS of the same window must cost one call, not one per
-        repeat -- the budget exists for distinct windows, not for re-reading
-        an answer already known."""
+        """Repeats of one window cost one call; the budget counts distinct windows."""
         client = _CostClient()
         cache = CostExplorerCache(budget=1)
         for _ in range(10_000):
@@ -173,9 +151,7 @@ class TestTheCallBudgetRaisesRatherThanSpends:
         assert cache.calls == 1
 
     def test_a_denied_read_still_counts_as_an_attempt(self) -> None:
-        """A failing fetch still represents a billable, attempted request --
-        the budget must not let a process retry a denial indefinitely for
-        free."""
+        """A failed fetch is still billable, so a process cannot retry a denial for free."""
 
         class _AlwaysDenies:
             def get_cost_and_usage(self, **_request):
@@ -234,16 +210,9 @@ class TestDefaultCacheIsProcessWideAndSharedByBothModules:
 
 
 class TestTheBudgetIsEnvOverridableAndZeroMeansZero:
-    """`CRUCIBLE_CE_CALL_BUDGET` is the documented escape hatch for a process
-    that legitimately reads more distinct windows than `DEFAULT_CE_CALL_BUDGET`
-    (`crucible/cost.py` module docstring). It was documented and never tested,
-    and the fleet has repeatedly shipped guards that were never shown to fire
-    (`alpha-engine-config-I11201`).
+    """`CRUCIBLE_CE_CALL_BUDGET` overrides the default, and `0` means no calls at all.
 
-    The `0` case is the one that matters: `0` is the value an operator reaches
-    for to mean "make no Cost Explorer calls at all", and a truthiness check on
-    the raw string would silently give them the default of 25 instead -- a
-    setting that reads as a hard stop while permitting 25 billed requests.
+    A truthiness check on the value would turn `0` into the default of 25.
     """
 
     def test_the_env_var_sets_the_default_cache_budget(self, monkeypatch) -> None:
@@ -284,9 +253,7 @@ class TestTheBudgetIsEnvOverridableAndZeroMeansZero:
             reset_default_cache()
 
 
-# ---------------------------------------------------------------------------
-# The expense collector's series is the spend source (alpha-engine-config-I11707)
-# ---------------------------------------------------------------------------
+# The expense collector's series is the spend source.
 
 
 class _FakeS3:

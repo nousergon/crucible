@@ -1,22 +1,7 @@
-"""A deliberate probe must never be indistinguishable from a real failure.
+"""A deliberate probe must never look like a real failure, and an exercised run must not page as
+absent.
 
-Normative source: the class measured 2026-09-09 against the real production
-store (the v2 store URI, read from the environment — never a literal here):
-
-* `alerts/2026-08-07/failure.data.weekly.json` — `sent: true`,
-  `destination: operator_chat` — was produced by
-  `runs/data.weekly/2026-08-07/run.json`, a `run_mode: replay` run whose
-  reason names a ticker that exists only in a fault-injection dispatch. A
-  human was paged at incident severity by an exercise.
-* `runs/fault.probe/2026-09-11/run.json` was dispatched with
-  `--date 2026-09-11`, so `evaluate_dispatch_absence` — which resolved the
-  expected manifest prefix from the dispatch's WALL CLOCK — looked under a
-  different trading day and would have paged an ABSENCE for a run whose
-  artifact exists.
-
-Each test below is one of those two, plus the property that prevents the
-obvious wrong fix (recognising the sentinel ticker or the `fault.probe` job
-name) from being reintroduced.
+The marker comes from how a run was invoked, never from a sentinel ticker or a job name.
 """
 
 from __future__ import annotations
@@ -73,13 +58,10 @@ class TestTheMarkerIsDerivedNotMatched:
         assert synthetic_marker(run_mode="live", fault_capability_class=None) is None
 
     def test_the_sentinel_ticker_alone_marks_nothing(self) -> None:
-        """The WRONG fix, asserted against.
+        """A live run that names the sentinel ticker is a real failure and must page like one.
 
-        A `live` run whose reason names the fault-injection sentinel is a real
-        production failure — somebody has put that ticker in the real
-        universe — and it must page like one. A marker derived from the reason
-        text would mislabel it, and would also miss the next fault, which will
-        be induced with a different sentinel on a different job.
+        Matching on the reason text would hide it, and would miss the next fault that uses
+        another sentinel.
         """
         manifest = {"run_mode": "live", "reason": FAULT_TWO_REASON}
         assert manifest_synthetic_marker(manifest) is None
@@ -94,7 +76,7 @@ class TestTheMarkerIsDerivedNotMatched:
 
 
 class TestTheObservedPage:
-    """`runs/data.weekly/2026-08-07/run.json` — the manifest that paged."""
+    """A replay manifest whose failure must not page as a real incident."""
 
     def _page(self) -> Page:
         manifest = {
@@ -160,8 +142,7 @@ class TestSyntheticAndRealNeverShareAPage:
     """The worst outcome of this change, asserted against."""
 
     def test_two_incidents_two_groups(self) -> None:
-        # Same trading day, same CAUSE_MATCHERS bucket — everything that
-        # would have grouped them before.
+        # Same trading day and same cause, so only the marker keeps the two apart.
         induced = Page(
             condition="failure",
             job="data.weekly",
@@ -217,7 +198,7 @@ class TestDispatchArgsAreTheMarkerWhenThereIsNoManifest:
         assert args_synthetic_marker("--date 2026-09-11 --run-mode live") is None
 
     def test_a_substring_is_not_a_flag(self) -> None:
-        """`--reason 'the --run-mode replay arc'` is not a declaration."""
+        """`--reason 'the --run-mode replay arc'` does not declare a replay."""
         assert args_synthetic_marker("--reason 'a note about --run-mode replay runs'") is None
 
     def test_a_flag_with_no_value_is_not_a_declaration(self) -> None:
@@ -236,7 +217,7 @@ def _write_dispatch(store: LocalStore, *, job: str, args: str, dispatch_id: str)
                 "schema_version": "dispatch_record.v1",
                 "job": job,
                 "args": args,
-                "instance_id": "i-0022daf169d1f7412",
+                "instance_id": "i-0000000000000000a",
                 "requested_by": "operator:fault-3",
                 "dispatched_at_utc": DISPATCHED_AT.strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
@@ -245,9 +226,7 @@ def _write_dispatch(store: LocalStore, *, job: str, args: str, dispatch_id: str)
 
 
 def _no_log(job: str, instance_id: str) -> None:
-    """A fake `read_box_log_tail` that finds no stream — the default for
-    every test that is not exercising the CloudWatch rung, so a unit test
-    never makes a real `logs:GetLogEvents` call."""
+    """A fake `read_box_log_tail` that finds no stream, so no test calls CloudWatch."""
     return None
 
 
@@ -256,8 +235,7 @@ def _no_reason(instance_id: str) -> InstanceReading:
 
 
 class TestTheDispatchAbsenceReadsTheDispatchsOwnDate:
-    """The un-gradeable-probe half: the detector must look where the manifest
-    actually lands, or it grades a prefix nobody writes to."""
+    """The detector must look under the date the dispatch named, where its manifest lands."""
 
     ARGS = "--date 2026-09-11 --run-mode replay --fault-capability-class chaos_probe"
 
@@ -266,11 +244,7 @@ class TestTheDispatchAbsenceReadsTheDispatchsOwnDate:
         _write_dispatch(store, job="fault.probe", args=self.ARGS, dispatch_id="01probe")
         store.put_bytes(
             manifest_key("fault.probe", "2026-09-11"),
-            # `started` after the dispatch: a manifest clears a dispatch only
-            # when it is THAT dispatch's manifest (alpha-engine-config-I10981).
-            # This fixture's subject is WHERE the detector looks, not what
-            # clears it, so it supplies the identity the detector now requires
-            # rather than relying on mere key existence.
+            # A manifest clears a dispatch only if it started after it.
             json.dumps(
                 {
                     "status": "failed",
@@ -316,7 +290,7 @@ class TestTheDispatchAbsenceReadsTheDispatchsOwnDate:
         assert group_pages(pages)[0].render().startswith("[crucible-v2] SYNTHETIC")
 
     def test_a_dispatch_with_no_date_still_uses_the_wall_clock(self, tmp_path) -> None:
-        """The behaviour `alpha-engine-config-I10134` shipped, unchanged."""
+        """With no `--date`, the dispatch's own time decides the day."""
         store = LocalStore(tmp_path)
         _write_dispatch(
             store,
@@ -336,9 +310,9 @@ class TestTheDispatchAbsenceReadsTheDispatchsOwnDate:
 
 
 class TestAUsageRefusalIsNotAHarnessDeath:
-    """`crucible.cli.USAGE_EXIT_CODE`: a refused invocation exits 2, which the
-    box wrapper reports as MALFORMED DISPATCH ("no run manifest was written by
-    this attempt") rather than as "the harness died before writing one"."""
+    """A refused invocation exits 2, which the box reports as a malformed dispatch and not as a
+    crash.
+    """
 
     def test_a_bad_fault_capability_class_exits_two(self) -> None:
         from crucible.cli import USAGE_EXIT_CODE, main
@@ -355,22 +329,15 @@ class TestAUsageRefusalIsNotAHarnessDeath:
                     "gpt5-tier",
                 ]
             )
-        # argparse's own `choices` claims this one and already exits 2; the
-        # assertion stands as the regression guard for the pair — the flag's
-        # choices and `crucible.llm.FAULT_INJECTION_CAPABILITY_CLASSES` must
-        # not drift into a value argparse admits and `main` then refuses at
-        # exit 1.
+        # argparse's `choices` already exits 2 here. This guards against the choices drifting from
+        # `crucible.llm.FAULT_INJECTION_CAPABILITY_CLASSES`.
         assert excinfo.value.code == USAGE_EXIT_CODE
 
     def test_a_missing_run_mode_exits_two(self, monkeypatch, capsys) -> None:
-        """`alpha-engine-config-I10517`: `main` no longer lets a `UsageError`
-        propagate as an uncaught `SystemExit` — Python's own top-level
-        handling only prints an uncaught `SystemExit`'s message when `.code`
-        is a STRING, and `UsageError.code` is always the int
-        `USAGE_EXIT_CODE`, so the message never reached stderr on the
-        installed console script. `main` now catches it, prints the message,
-        and RETURNS the code — still exit 2 at the `sys.exit(main())`
-        console-script boundary, but with the message on stderr this time."""
+        """`main` returns 2 and prints the message.
+
+        An uncaught `SystemExit` with an int code would exit 2 with nothing on stderr.
+        """
         from crucible.cli import USAGE_EXIT_CODE, main
         from crucible.runmode import RUN_MODE_ENV
 

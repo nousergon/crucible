@@ -1,32 +1,9 @@
-"""The consumer contract: a manifest prefix is a namespace, and one reader owns it.
+"""How every reader of stored JSON behaves when a stored document is bad.
 
-`alpha-engine-config-I9929` is the incident: `report.morning` filed its
-delivered `message.txt` beside its run manifest, and every prefix reader that
-assumed "each key under here is a manifest" — starting with the console — died
-on `json.loads`, so no board and no ladder were published for seven hours.
-`alpha-engine-config-I9931` is the class one level down: readers that parsed
-cleanly and then raised `AttributeError` on an array-bodied manifest, and a
-reader that silently dropped a key that vanished between listing and read.
-
-Three seeded faults, applied to EVERY consumer of stored JSON, in one
-parametrised test per face of the reader:
-
-* a `message.txt` beside a valid manifest (a non-manifest object under a
-  manifest prefix);
-* a manifest whose body is a JSON array (parses, is not an object);
-* a manifest that is listed and then gone before it can be read.
-
-A SURFACE consumer (console, board, alerts, heartbeat, morning report, gate)
-must publish every row it can and name the fault on its own output — never
-raise, never drop. A STRICT consumer (a producer, or a writer about to act on
-what it read) must raise `UnreadableDocumentError` naming the key — never
-return a partial answer.
-
-Every consumer is listed here BY NAME; registering a new consumer in one of
-the two lists is a convention, not something the tree can enforce. What the
-tree test at the bottom DOES enforce is the property underneath it: no module
-outside `crucible.documents` hands store bytes to a JSON parser, so a new
-consumer cannot reintroduce the unguarded read even if it is never registered.
+Three faults are seeded: a non-manifest object under a manifest prefix, a manifest whose body is
+a JSON array, and a manifest that vanishes between listing and read. A surface consumer publishes
+every row it can and names the fault; a strict one raises `UnreadableDocumentError` with the key.
+Consumers are listed by name, and the tree test at the bottom keeps unguarded reads out.
 """
 
 from __future__ import annotations
@@ -61,10 +38,8 @@ from crucible.store import LocalStore
 FRIDAY = dt.date(2026, 8, 28)
 SATURDAY_NIGHT = dt.datetime(2026, 8, 29, 23, 30, tzinfo=dt.UTC)
 
-#: The job whose manifest prefix carries the seeded faults. `board` is on the
-#: registry (so alerts, the console and the heartbeat all evaluate it), writes
-#: no discriminator (so the bare `runs/board/{day}/run.json` shape is what is
-#: seeded), and is not the job under test in any consumer below.
+#: `board` carries the faults: it is on the registry, so alerts, the console and the heartbeat all
+#: evaluate it; it writes no discriminator; and no consumer below is that job.
 FAULTY_JOB = "board"
 HEALTHY_JOB = "data.daily"
 
@@ -89,13 +64,7 @@ def _manifest(job: str, status: str = "ok") -> dict[str, Any]:
 
 
 class VanishingStore(LocalStore):
-    """A store where one listed key is gone by the time it is read.
-
-    The race is real — a retention sweep or a concurrent delete between
-    `list_keys` and `get_bytes` — and this is the smallest store that
-    reproduces it deterministically: the key is in every listing and absent
-    from every read.
-    """
+    """One key is in every listing and absent from every read, as after a concurrent delete."""
 
     def __init__(self, root: Path, vanishing: str) -> None:
         super().__init__(root)
@@ -116,8 +85,7 @@ class VanishingStore(LocalStore):
 def faulty_store(tmp_path) -> VanishingStore:
     store = VanishingStore(tmp_path, VANISHING_KEY)
     store.put_bytes(GOOD_KEY, json.dumps(_manifest(HEALTHY_JOB)).encode())
-    # (a) the incident: a non-manifest object under a manifest prefix, beside
-    #     a perfectly good manifest for the same job.
+    # (a) a non-manifest object beside a good manifest for the same job.
     good_morning = manifest_key("report.morning", FRIDAY.isoformat(), discriminator="2026-08-29")
     store.put_bytes(good_morning, json.dumps(_manifest("report.morning")).encode())
     store.put_bytes(SIDECAR_KEY, b"CRUCIBLE V2 - BOARD FOR TRADING DAY 2026-08-28\n")
@@ -212,10 +180,9 @@ def _morning_previous(store) -> set[str]:
 
 
 def _explain_load(store) -> set[str]:
-    """`crucible.explain.load_manifests` (alpha-engine-config-I10626): moved
-    from STRICT to SURFACE — a corrupt or non-conforming manifest anywhere
-    under `runs/` must not stop `crucible explain` from walking every OTHER
-    manifest, the same shape the console/board/ladder already hold."""
+    """`crucible.explain.load_manifests`: one bad manifest must not stop `explain` walking the
+    others.
+    """
     load = explain.load_manifests(store)
     return set(load.unreadable)
 
@@ -234,9 +201,9 @@ SURFACE_CONSUMERS: dict[str, Callable[[Any], set[str]]] = {
 class TestEverySurfaceConsumer:
     @pytest.mark.parametrize("name", sorted(SURFACE_CONSUMERS))
     def test_publishes_and_names_every_fault_without_raising(self, name, faulty_store) -> None:
-        """No exception, and both seeded faults are named on the consumer's
-        own output. The sidecar must not appear anywhere: it is not a manifest
-        and it is not a fault."""
+        """Both faults appear on the consumer's output. The sidecar does not: it is neither manifest
+        nor fault.
+        """
         named = SURFACE_CONSUMERS[name](faulty_store)
         assert {ARRAY_KEY, VANISHING_KEY} <= named, (name, named)
         assert SIDECAR_KEY not in named
@@ -272,14 +239,9 @@ class TestTheRuleHolds:
         assert manifest_key("x", "2026-08-28", discriminator="d").endswith("/d/run.json")
 
     def test_no_module_parses_a_store_read_outside_the_reader(self) -> None:
-        """`alpha-engine-config-I9931` closes-when, as a PROPERTY of the tree:
-        no module outside `crucible.documents` hands bytes obtained from a
-        `.get_bytes(...)` call to a JSON parser — directly, or through a local
-        name bound from that call, on one line or several. The first version
-        of this test was a line-wise regex for the literal spelling and three
-        live sites escaped it by binding the bytes to a local first
-        (crucible-PR81 review, B2). Exempt: this module's own reader, by path
-        identity, never by name."""
+        """Only `crucible.documents` hands `.get_bytes(...)` output to a JSON parser, directly or
+        through a local name. The one exemption is that module, by path.
+        """
         package = Path(crucible.__file__).parent
         reader = (package / "documents.py").resolve()
         offenders = [
@@ -291,9 +253,9 @@ class TestTheRuleHolds:
         assert offenders == [], offenders
 
     def test_the_tree_guard_fires(self, tmp_path) -> None:
-        """A guard nobody has seen fail is a guard nobody knows works. Each
-        of the three escapes the first version missed, plus the direct form,
-        is caught; the routed form is not."""
+        """The direct form and each form that binds the bytes first are caught; the routed form is
+        not.
+        """
         cases = {
             "direct.py": (
                 "import json\ndef f(store, k):\n    return json.loads(store.get_bytes(k))\n"
@@ -330,13 +292,9 @@ _PARSERS = {("json", "loads"), ("json", "load"), ("orjson", "loads")}
 def _unguarded_parses(path: Path) -> list[int]:
     """Line numbers in ``path`` where a JSON parser receives store bytes.
 
-    Two passes over the module's AST. First: every name bound (by assignment,
-    annotated assignment or walrus) from an expression whose subtree contains
-    an ``X.get_bytes(...)`` call — that is "bytes from the store", whatever the
-    store is called (`store`, `ctx.store`, `self.store`). Second: every call to
-    `json.loads` / `json.load` / `orjson.loads` whose argument subtree contains
-    either such a call directly or one of those bound names. Both passes are
-    over nodes, so a call split across lines is one call.
+    The first pass collects names bound from an expression containing ``X.get_bytes(...)``; the
+    second finds `json.loads`, `json.load` or `orjson.loads` calls given that call or one of
+    those names.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 

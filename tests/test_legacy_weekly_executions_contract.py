@@ -1,45 +1,7 @@
-"""The v1-weekly-executions producer/consumer contract, and the ruled metric.
-
-Normative source: Brian's ruling of 2026-09-04 on `alpha-engine-config-I9756`,
-implemented under `alpha-engine-config-I9962`; the M0 contract discipline in
-`AGENTS.md` ("every new cross-repo artifact gets a versioned schema +
-producer/consumer contract test at birth").
-
-**What was wrong.** `_clause_old_weekly_within_cadence` counted raw
-`StartExecution` against a ceiling of one a week. `alpha-engine-saturday`'s
-`cron(0 9 ? * THU-SAT *)` fires three times a week BY DESIGN — two of those
-firings Succeed-skip at `WeeklyRunDayGate` in about three seconds and are the
-holiday fail-open margin `sf-pipeline-policy.md` §5 line 213 names outright.
-So the clause reported a finding against a system behaving exactly as ruled,
-and it was the only clause holding phase 0, which put every phase above it in
-`OUT_OF_ORDER`. Brian ruled the METRIC changes and the cron stays.
-
-**Why one clause change could not implement that.** The document the clause
-reads carried a single integer, under which a 3.0-second Succeed-skip and a
-five-hour run are the same event. The producer
-(`nous-ergon-ops/scripts/legacy_weekly_executions_producer.py`) had to emit
-the distinction first — hence the schema version, and hence this file, which
-grades both sides of it:
-
-* the **schema** (`crucible/schemas/legacy_weekly_executions.v2.json`) is the
-  declaration, and every assertion about it here tests it REFUSING something;
-* the **consumer** grades the ruled metric, treats a `v1` document as
-  UNMEASURABLE rather than as a pass, and fails a `watch-rerun-*` execution
-  regardless of duration;
-* the §7.4 demonstration at the bottom shows the fix CHANGES a reading: the
-  same week reads MET under the amended clause and UNMET under the superseded
-  one, asserted as a difference rather than as two independent facts.
-
-**Why the producer lives in another repository, and how drift is caught.**
-`states:ListExecutions` against a live v1 state machine is operated-system
-assembly, and a gate's own repository must never hold the identity that can
-reach live AWS on its behalf. There is no shared package between the two, so
-the contract is carried by the version string: the producer declares
-`legacy-weekly-executions.v2`, the consumer refuses every other value, and a
-producer that changes the shape without bumping the version makes its own
-documents unmeasurable rather than silently mis-graded. `nous-ergon-ops`'s
-`tests/test_legacy_weekly_executions_producer.py` pins the same literal from
-the writing side.
+"""The contract for the weekly-executions document that a producer in another repository writes and
+the gate reads. The metric counts gate-passing runs, not raw starts: the cron fires three times
+a week and two firings skip in seconds. The version string carries the contract, so the consumer
+refuses any other version instead of mis-grading it.
 """
 
 from __future__ import annotations
@@ -97,11 +59,8 @@ def _execution(
     }
 
 
-#: The measured pair the ruling names, plus the second skip the THU-SAT cron
-#: produces: Thursday 2026-09-03 ran 3.0 seconds and SUCCEEDED (a
-#: `WeeklyRunDayGate` Succeed-skip), Saturday 2026-08-29 ran 5h 01m and FAILED
-#: (the real cycle). This is one clean week under the amended metric and three
-#: starts under the superseded one.
+#: One clean week with two starts: a 3-second gate skip that SUCCEEDED and a five-hour real run
+#: that FAILED. The metric reads one run; the superseded metric reads three starts.
 def _ruled_week(anchor: dt.date) -> dict[str, Any]:
     day = anchor.isoformat()
     return {
@@ -142,9 +101,7 @@ class TestTheSchemaConstrainsTheDocument:
         assert _errors(_ruled_week(FRIDAY)) == []
 
     def test_a_v1_document_is_refused_by_the_v2_schema(self) -> None:
-        """The version is the whole contract: a v1 body must not validate as
-        v2, or a producer could stop filing `executions` and nothing would
-        notice."""
+        """If a v1 body passed as v2, a producer could stop filing `executions` unnoticed."""
         assert _errors(_v1_week()) != []
 
     @pytest.mark.parametrize(
@@ -162,9 +119,7 @@ class TestTheSchemaConstrainsTheDocument:
         assert _errors(payload) != []
 
     def test_a_field_the_consumer_does_not_understand_is_refused(self) -> None:
-        """`additionalProperties: false` — a field the producer expected the
-        consumer to act on, that the consumer has never heard of, is a silent
-        contract break otherwise."""
+        """A field the consumer has never heard of is otherwise a silent contract break."""
         payload = _ruled_week(FRIDAY)
         payload["gate_passing"] = 1
         assert _errors(payload) != []
@@ -187,9 +142,7 @@ class TestTheSchemaConstrainsTheDocument:
         assert _errors(payload) == []
 
     def test_window_is_optional_a_document_without_it_still_validates(self) -> None:
-        """`alpha-engine-config-I9992`. No `schema_version` bump: a document
-        filed before this field existed must keep validating exactly as it
-        did, or every already-filed week would go invalid."""
+        """Weeks filed before `window` existed must stay valid."""
         assert "window" not in _ruled_week(FRIDAY)
         assert _errors(_ruled_week(FRIDAY)) == []
 
@@ -209,9 +162,7 @@ class TestTheSchemaConstrainsTheDocument:
         assert _errors(payload) != []
 
     def test_window_refuses_an_unrecognised_field(self) -> None:
-        """`additionalProperties: false` on the window object too — a
-        producer-added field the consumer has never heard of is a silent
-        contract break otherwise."""
+        """The window object refuses unknown fields too."""
         payload = _ruled_week(FRIDAY)
         start, end = expected_legacy_weekly_window(FRIDAY)
         payload["window"] = {"start": start, "end": end, "timezone": "UTC"}
@@ -223,9 +174,7 @@ class TestTheSchemaConstrainsTheDocument:
         assert _errors(payload) != []
 
     def test_a_per_stage_record_validates_and_is_optional(self) -> None:
-        """Brian's 2026-10-06 partial-runs ruling. `stage_scope` and
-        `skip_flags` are optional, like `window`: every week filed before them
-        keeps validating."""
+        """`stage_scope` and `skip_flags` are optional, so weeks filed before them stay valid."""
         payload = _ruled_week(FRIDAY)
         assert _errors(payload) == []
         payload["executions"][2]["skip_flags"] = ["skip_parity"]
@@ -247,9 +196,9 @@ class TestTheSchemaConstrainsTheDocument:
         assert _errors(payload) != []
 
     def test_a_per_stage_record_refuses_an_execution_arn(self) -> None:
-        """The consuming repository forbids account identifiers, so the
-        producer files dispositions only, never the provenance ARN the
-        pipeline's own artifact carries."""
+        """An ARN holds an account identifier, which this repository forbids; only dispositions are
+        filed.
+        """
         payload = _ruled_week(FRIDAY)
         payload["executions"][2]["stage_scope"] = {
             "degraded": False,
@@ -274,9 +223,7 @@ class TestTheConsumerGradesTheRuledMetric:
         assert "gate-passing execution" in clause.detail
 
     def test_two_gate_passing_executions_in_a_week_are_UNMET(self, tmp_path) -> None:
-        """The punitive cadence the ruling still forbids: a second real cycle
-        in one week is exactly what the ceiling exists to catch, and the
-        amended metric must not have made it invisible."""
+        """A second real run in one week is what the ceiling exists to catch."""
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -292,9 +239,9 @@ class TestTheConsumerGradesTheRuledMetric:
         assert "2 gate-passing executions, ceiling 1" in clause.detail
 
     def test_the_reason_line_names_gate_passing_executions_not_raw_starts(self, tmp_path) -> None:
-        """`alpha-engine-config-I9962`'s closes-when. The live reading said
-        "14 starts, ceiling 1" while grading a retired metric; an operator
-        reading that goes and looks for reruns that are not there."""
+        """A reason that quotes raw starts sends an operator looking for reruns that do not
+        exist.
+        """
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -309,18 +256,14 @@ class TestTheConsumerGradesTheRuledMetric:
         assert "Succeed-skips excluded" in clause.detail
 
     def test_a_watch_rerun_fails_regardless_of_duration(self, tmp_path) -> None:
-        """The name identifies a rerun ISSUER — the operator cost deliverable
-        1 removes. A rerun that happened to Succeed-skip in two seconds is
-        still a rerun, and the duration rule must not launder it."""
+        """The name identifies a rerun, so a rerun that skips in two seconds still counts."""
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
             payload["executions"].append(
                 _execution(
-                    # Named for THIS anchor's week: since
-                    # `alpha-engine-config-I9756` (2026-09-04) a rerun is
-                    # graded against the week it retries, and this test is
-                    # about duration being irrelevant, not about attribution.
+                    # Named for this anchor's week, because a rerun is graded against the week it
+                    # retries.
                     f"{LEGACY_WEEKLY_RERUN_NAME_PREFIX}{anchor.isoformat()}-1",
                     f"{anchor.isoformat()}T21:00:00+00:00",
                     1.0,
@@ -354,9 +297,9 @@ class TestTheConsumerGradesTheRuledMetric:
         assert "watch-rerun" in clause.detail
 
     def test_a_running_execution_counts_as_a_run_not_as_a_fast_skip(self, tmp_path) -> None:
-        """`duration_seconds: null` is "no answer", not "zero seconds". Read
-        as zero it would be the fastest possible Succeed-skip and would
-        exclude a live cycle from the count grading it."""
+        """`duration_seconds: null` means no answer; read as zero it would drop a live run from the
+        count.
+        """
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -373,10 +316,9 @@ class TestTheConsumerGradesTheRuledMetric:
         assert "2 gate-passing executions" in clause.detail
 
     def test_a_succeed_skip_at_exactly_the_threshold_is_a_run(self, tmp_path) -> None:
-        """Strictly less than. The threshold sits in an empty band three
-        orders of magnitude wide (3.0s versus 5h01m), so the boundary case
-        cannot occur in practice — and where it cannot be measured, the rule
-        counts the execution rather than excusing it."""
+        """The skip rule is strictly less than the threshold, so the boundary case counts as a
+        run.
+        """
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -394,9 +336,7 @@ class TestTheConsumerGradesTheRuledMetric:
         assert not clause.met
 
     def test_a_failed_short_execution_is_not_a_skip(self, tmp_path) -> None:
-        """The Succeed-skip is a SUCCEEDED terminal state at the gate. A
-        three-second FAILURE is the pipeline dying at launch, which is a
-        finding, not a fail-open margin."""
+        """A skip ends SUCCEEDED; a three-second failure is the pipeline dying at launch."""
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -420,9 +360,9 @@ class TestTheConsumerGradesTheRuledMetric:
 
 class TestAnOldSchemaWeekIsUnmeasurable:
     def test_a_v1_document_reads_unmeasurable_with_a_named_reason(self, tmp_path) -> None:
-        """`[?]`, not `[x]` on the retired integer and not a bare `[ ]`. The
-        week cannot answer the question now being asked, and "no data" is
-        never rendered green (principle 7)."""
+        """A v1 week cannot answer the question asked, so it reads `[?]`, neither met nor a plain
+        miss.
+        """
         clause = _clause(_seed(tmp_path, lambda _anchor: _v1_week(starts=1)))
         assert not clause.met
         assert clause.unmeasurable
@@ -430,10 +370,7 @@ class TestAnOldSchemaWeekIsUnmeasurable:
         assert "unmeasurable, not a pass" in clause.detail
 
     def test_a_v1_document_under_the_old_ceiling_is_still_not_met(self, tmp_path) -> None:
-        """The specific way this could mislead a second time: one start is
-        within the OLD ceiling, so a reader that kept grading
-        `executions_started` would call this week met while measuring the
-        metric Brian retired."""
+        """A reader still grading `executions_started` would call this one-start week met."""
         clause = _clause(_seed(tmp_path, lambda _anchor: _v1_week(starts=1)))
         assert not clause.met
 
@@ -458,8 +395,7 @@ class TestAnOldSchemaWeekIsUnmeasurable:
         assert "ceiling 1" in clause.detail
 
     def test_an_unknown_future_version_is_also_unmeasurable(self, tmp_path) -> None:
-        """A v3 producer this reader has never seen is refused the same way —
-        the version check is the contract, not a v1 special case."""
+        """Any version but the expected one is refused, not only v1."""
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -475,12 +411,9 @@ class TestAnOldSchemaWeekIsUnmeasurable:
 
 
 class TestTheDeclaredWindowGatesTheClause:
-    """`alpha-engine-config-I9992`. `alpha-engine-config-I9983` filed a week
-    collected over `anchor-6..anchor` — every off-day Succeed-skip of the
-    anchor's week and none of its runs — and the gate read a plausible count
-    each time, because nothing in the document said what span it covered.
-    Found by reading the producer, not by any detector. This is that
-    detector, demonstrated against the exact wrong span that shipped."""
+    """A week collected over the wrong span gives a plausible but wrong count, so the declared
+    window must match the week being graded.
+    """
 
     def test_a_correct_window_reads_exactly_as_no_window_at_all(self, tmp_path) -> None:
         def week(anchor: dt.date) -> dict[str, Any]:
@@ -494,9 +427,9 @@ class TestTheDeclaredWindowGatesTheClause:
         assert not clause.unmeasurable
 
     def test_the_i9983_wrong_span_is_unmeasurable_with_both_spans_named(self, tmp_path) -> None:
-        """The actual defective producer window (`anchor-6..anchor`), not a
-        made-up mismatch — the regression this issue was filed to prevent
-        recurring."""
+        """Uses `anchor-6..anchor`, a span a producer really filed: it holds the skips and none of
+        the runs.
+        """
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -516,9 +449,9 @@ class TestTheDeclaredWindowGatesTheClause:
         assert declared_start in clause.detail and anchor.isoformat() in clause.detail
 
     def test_a_window_mismatch_is_never_read_as_met_or_as_a_plain_unmet(self, tmp_path) -> None:
-        """The ruled third answer: a wrong window is a broken READING, not a
-        finding about the pipeline, so it must be `[?]`, never `[x]` and
-        never a bare `[ ]` folded into an ordinary miss."""
+        """A wrong window is a broken reading, not a finding about the pipeline, so it must be
+        `[?]`.
+        """
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -532,10 +465,7 @@ class TestTheDeclaredWindowGatesTheClause:
     def test_a_window_mismatch_beside_a_genuine_ceiling_violation_is_a_finding_not_a_shrug(
         self, tmp_path
     ) -> None:
-        """One week's window is wrong; the OTHER week genuinely violates the
-        ceiling. `[?]` here would hide a real finding behind an unreadable
-        week — the same rule `test_a_mixed_window_is_a_finding_not_a_shrug`
-        already holds for a stale schema version."""
+        """When the other week breaks the ceiling, `[?]` would hide a real finding."""
 
         def document_for(anchor: dt.date) -> dict[str, Any]:
             if anchor == weekly_anchor(WINDOW[-1]):
@@ -582,10 +512,9 @@ class TestAMalformedVersionTwoDocumentIsARedReading:
         ],
     )
     def test_each_shape_is_named_and_unmet(self, tmp_path, mutate, expected: str) -> None:
-        """This document is written by a producer outside this repository. An
-        exception here does not fail one clause: it propagates out of
-        `evaluate` and takes `crucible gate`, `build_ladder` AND the board
-        render down together."""
+        """The producer is outside this repository. An exception here would leave `evaluate` and
+        take the gate, the ladder and the board render down together.
+        """
 
         def week(anchor: dt.date) -> dict[str, Any]:
             payload = _ruled_week(anchor)
@@ -602,9 +531,9 @@ class TestAMalformedVersionTwoDocumentIsARedReading:
 
 
 class TestPhaseFourStillCountsEveryStart:
-    """Decommissioned means the state machine emits NOTHING. Excluding
-    Succeed-skips at phase 4 would have silently weakened it while fixing
-    phase 0 — a surviving skip is evidence the trigger is still alive."""
+    """Decommissioned means no starts at all, so at phase 4 even a skip shows the trigger is
+    alive.
+    """
 
     def test_a_week_of_skips_alone_is_unmet_at_the_zero_ceiling(self, tmp_path) -> None:
         def week(anchor: dt.date) -> dict[str, Any]:
@@ -629,13 +558,9 @@ class TestPhaseFourStillCountsEveryStart:
         )
         assert not phase4.met
         assert "2 starts, ceiling 0" in phase4.detail
-        # The SAME week at phase 0's reading is UNMET for the OPPOSITE reason:
-        # phase 4 sees two starts where it requires none, phase 0 sees zero
-        # gate-passing runs where it requires one. Skips alone mean the gate
-        # declined every day of the week, so the weekly pipeline never ran —
-        # worse than a duplicate (`sf-pipeline-policy.md` §5). Before
-        # `alpha-engine-config-I9962`'s lower bound this read MET, which is
-        # the whole defect: absent graded as clean.
+        # Phase 0 is UNMET for the opposite reason: phase 4 sees two starts where it requires none,
+        # and phase 0 sees no gate-passing run where it requires one. Skips alone mean the weekly
+        # never ran.
         phase0 = _clause(store)
         assert not phase0.met
         assert not phase0.unmeasurable
@@ -664,13 +589,8 @@ class TestPhaseFourStillCountsEveryStart:
 
 
 def _superseded_reading(store: LocalStore, maximum: int = 1) -> bool:
-    """The clause exactly as it read before `alpha-engine-config-I9962`.
-
-    A byte-faithful reconstruction of the superseded rule — read
-    `executions_started`, compare it to the ceiling — so the demonstration
-    below compares two READINGS of one store rather than asserting the new
-    one in isolation. Kept in the test file, never in `gate.py`: the retired
-    metric must not be reachable from production code.
+    """The superseded rule (`executions_started` against the ceiling), rebuilt so two readings of
+    one store can be compared. It stays out of `gate.py` so production cannot reach it.
     """
     for day in WINDOW:
         key = legacy_weekly_executions_key(weekly_anchor(day).isoformat())
@@ -682,9 +602,9 @@ def _superseded_reading(store: LocalStore, maximum: int = 1) -> bool:
 
 
 class TestTheFixChangesTheReading:
-    """`policy §7.4`: a guard nobody has seen fail is a guard nobody knows
-    works. The fixture is the week the ruling describes — one real run plus
-    two sub-10s `WeeklyRunDayGate` Succeed-skips."""
+    """The same week (one real run, two short skips) reads differently under the old and new
+    metrics.
+    """
 
     def test_the_same_week_reads_MET_after_and_UNMET_before(self, tmp_path) -> None:
         store = _seed(tmp_path, _ruled_week)
@@ -698,9 +618,7 @@ class TestTheFixChangesTheReading:
         )
 
     def test_the_superseded_reading_would_have_called_it_three_starts(self, tmp_path) -> None:
-        """Where the difference comes from, asserted rather than asserted-of:
-        the retired metric sees three starts in a week whose real cycle count
-        is one."""
+        """The difference comes from counting three starts in a week with one real run."""
         store = _seed(tmp_path, _ruled_week)
         document = json.loads(
             store.get_bytes(legacy_weekly_executions_key(weekly_anchor(FRIDAY).isoformat())).decode(
@@ -711,10 +629,7 @@ class TestTheFixChangesTheReading:
         assert len([e for e in document["executions"] if e["duration_seconds"] < 10]) == 2
 
     def test_every_mutation_this_module_makes_actually_changes_the_document(self) -> None:
-        """The specific way a demonstration proves nothing silently: a fixture
-        edit that matched nothing, leaving both readings taken over the same
-        untouched document. Asserted here for the one fixture both readings
-        share."""
+        """A fixture edit that matched nothing would leave both readings on the same document."""
         base = _ruled_week(FRIDAY)
         mutated = copy.deepcopy(base)
         mutated["executions"].append(
@@ -725,19 +640,10 @@ class TestTheFixChangesTheReading:
         assert mutated["executions_started"] != base["executions_started"]
 
 
-# ── policy §7.4 for the 2026-09-04 amendment: one week, and a floor ─────────
+# ── one graded week, and a floor ────────────────────────────────────────────
 #
-# Brian ruled on 2026-09-04: "we can't wait a week on phase 0. it should clear
-# after this week's weekly sf." Two changes went in together and only one of
-# them is safe alone, so each is demonstrated as a DIFFERENCE between two
-# readings of one store.
-#
-# What the second graded week bought was evidence that the disabled rerun
-# issuer had not silently returned. That protection is not deleted, it is
-# replaced by a CONTINUOUS one: `nousergon-data-PR1637` adds a
-# `trigger-undeclared` finding to `automation_pause.py --check`, which runs
-# daily and reports any live enabled trigger declared in neither manifest
-# block. A standing detector beats one extra week of watching.
+# Grading one week instead of two is safe only with a lower bound, so each change is shown as a
+# difference between two readings of one store.
 
 ONE_WEEK_WINDOW = [FRIDAY]
 TWO_WEEK_WINDOW = [FRIDAY - dt.timedelta(weeks=n) for n in reversed(range(2))]
@@ -753,11 +659,8 @@ def _seed_window(tmp_path: Path, window: list[dt.date], document_for) -> LocalSt
 
 
 def _skips_only_week(anchor: dt.date) -> dict[str, Any]:
-    """A week in which `WeeklyRunDayGate` declined every day it was asked.
-
-    Three sub-10s Succeed-skips and no cycle at all: the weekly pipeline never
-    ran. `sf-pipeline-policy.md` §5 line 213 — "missing a weekly run is worse
-    than a duplicate; the mutex handles duplicates".
+    """Three short skips and no run: the weekly pipeline never ran, which is worse than a
+    duplicate.
     """
     day = anchor.isoformat()
     return {
@@ -773,11 +676,8 @@ def _skips_only_week(anchor: dt.date) -> dict[str, Any]:
 
 
 def _superseded_upper_bound_only(store: LocalStore, window: list[dt.date]) -> bool:
-    """The amended clause as it stood BEFORE the lower bound — "at most one".
-
-    A faithful reconstruction of the ruled predicate read literally: count the
-    gate-passing executions, pass if there are no more than one. Zero passes,
-    which is the defect. Kept in the test file, never in `gate.py`.
+    """The clause without its lower bound: "at most one", which zero passes. Kept out of
+    `gate.py`.
     """
     for day in window:
         key = legacy_weekly_executions_key(weekly_anchor(day).isoformat())
@@ -799,7 +699,7 @@ def _superseded_upper_bound_only(store: LocalStore, window: list[dt.date]) -> bo
 
 
 class TestTheOneWeekWindowChangesTheReading:
-    """Demonstration (a): the WINDOW change, shown as a difference."""
+    """Grading one week instead of two changes the reading."""
 
     def test_one_clean_week_is_MET_at_one_week_and_not_at_the_old_two(self, tmp_path) -> None:
         store = _seed_window(tmp_path, ONE_WEEK_WINDOW, _ruled_week)
@@ -811,9 +711,8 @@ class TestTheOneWeekWindowChangesTheReading:
             "both windows read the same, so this fixture demonstrates nothing — the "
             "window change is not exercised by it"
         )
-        # And the difference is the WINDOW, not a broken store: fill the second
-        # week and the two-week reading agrees. Without this the test would pass
-        # just as well against a store nothing could ever satisfy.
+        # Filling the second week makes the two-week reading agree, so the difference is the window
+        # and not a store that nothing could satisfy.
         filled = _seed_window(tmp_path / "filled", TWO_WEEK_WINDOW, _ruled_week)
         assert _clause_old_weekly_within_cadence(filled, TWO_WEEK_WINDOW, minimum=1).met
 
@@ -825,12 +724,8 @@ class TestTheOneWeekWindowChangesTheReading:
 
 
 class TestTheLowerBoundChangesTheReading:
-    """Demonstration (b): the FLOOR, which is what makes (a) safe.
-
-    "At most one gate-passing execution per calendar week" is satisfied by
-    ZERO. With a two-week window a silent week was unlikely; with one week it
-    is one bad Saturday, and phase 0 would have exited on a week the weekly
-    pipeline never ran.
+    """Zero runs satisfy "at most one a week", so without a floor phase 0 could exit on a
+    week the pipeline never ran.
     """
 
     def test_a_week_with_no_run_is_UNMET_now_and_was_MET_before(self, tmp_path) -> None:
@@ -843,20 +738,16 @@ class TestTheLowerBoundChangesTheReading:
             "the two readings are identical, so this fixture demonstrates nothing — "
             "the lower bound is not exercised by it"
         )
-        # UNMET, not UNMEASURABLE. "We read the document and it lists no
-        # gate-passing execution" is a reading; `[?]` is for a document we
-        # could not obtain, and collapsing the two would hide a missing weekly
-        # run behind the symbol an absent input gets.
+        # UNMET, not UNMEASURABLE: the document was read and lists no run. `[?]` would hide a
+        # missing weekly run behind the symbol for an absent input.
         assert after.unmeasurable is False
         assert "did not run this week" in after.detail
         assert "floor 1" in after.detail
 
     def test_phase_four_still_reads_a_silent_week_as_MET(self, tmp_path) -> None:
-        """The floor is a per-call-site bound, not a global rule. Phase 4
-        grades a DECOMMISSIONED pipeline: no executions at all is the pass, so
-        its call site passes `minimum=0`. A branch on `maximum == 0` inside the
-        reader would have produced the same answer here while hiding one
-        phase's semantics inside the other's."""
+        """The floor is set per call site: phase 4 grades a decommissioned pipeline, so it passes
+        `minimum=0`.
+        """
         store = _seed_window(tmp_path, TWO_WEEK_WINDOW, lambda a: _legacy_week_empty())
         phase4 = _clause_old_weekly_within_cadence(
             store,
@@ -869,9 +760,9 @@ class TestTheLowerBoundChangesTheReading:
         assert phase4.met is True
 
     def test_an_unsatisfiable_bound_pair_is_refused_at_the_call_site(self, tmp_path) -> None:
-        """`minimum > maximum` can never be met, and would read UNMET every
-        week forever with a reason that looks like a finding about the
-        pipeline. Loud, not a permanently red row."""
+        """`minimum > maximum` would read UNMET forever and look like a finding about the
+        pipeline.
+        """
         store = _seed_window(tmp_path, ONE_WEEK_WINDOW, _ruled_week)
         with pytest.raises(ValueError, match="no week can satisfy"):
             _clause_old_weekly_within_cadence(store, ONE_WEEK_WINDOW, maximum=0, minimum=1)
@@ -887,10 +778,7 @@ def _legacy_week_empty() -> dict[str, Any]:
 
 
 class TestTheAmendmentFixturesActuallyDiffer:
-    """The specific way a §7.4 demonstration silently proves nothing: a
-    fixture edit that matched nothing, leaving both readings taken over the
-    same untouched document. Every mutation these two demonstrations rely on
-    is asserted to have changed something."""
+    """A fixture edit that matched nothing would make the comparisons above prove nothing."""
 
     def test_the_skips_only_week_really_differs_from_the_ruled_week(self) -> None:
         ruled = _ruled_week(FRIDAY)

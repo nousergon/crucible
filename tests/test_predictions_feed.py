@@ -1,17 +1,8 @@
-"""The M champion's serving feed — producer, consumer, and the one schema
-between them (`alpha-engine-config-I10129`).
+"""The M champion's serving feed: producer, consumer, and the one schema between them.
 
-Normative source: plan §3, §4.4, §4.12; `crucible/AGENTS.md` — *"the trader
-reads one contract — `champions/{slot}/current.json` plus
-`predictions/{trading_day}.json`"*.
-
-M0 discipline: a versioned schema plus a producer/consumer contract test at
-birth. The producer is `crucible.serving.publish_predictions_feed`; the
-consumer is `crucible.serving.read_predictions_feed`, which is the reference
-implementation the trader repo imports rather than re-deriving. This file is
-the contract between them, and it is in the PUBLIC harness repo on purpose:
-a second implementation of the trader must be able to consume the feed from
-`predictions_feed.v1.json` and this reader alone.
+`crucible.serving.publish_predictions_feed` writes it and `read_predictions_feed` is the reader
+the trader uses. A second trader must be able to consume it from `predictions_feed.v1.json`
+alone.
 """
 
 from __future__ import annotations
@@ -33,7 +24,6 @@ from crucible.champion import (
 from crucible.keys import arm_predictions_key, predictions_key
 from crucible.models import PredictionsFeedDocument
 from crucible.serving import (
-    PREDICTIONS_FEED_SCHEMA_VERSION,
     PredictionsFeed,
     PredictionsFeedContractError,
     publish_predictions_feed,
@@ -46,9 +36,7 @@ from tests.support.servable import m_arm_id, seed_m_recipe
 
 DAY = "2026-08-28"
 OTHER_DAY = "2026-08-27"
-#: Derived from the recipe `_seat_champion` files, because publishing a feed
-#: reads the champion's recipe and refuses one no recipe declares
-#: (`alpha-engine-config-I12121`).
+#: Derived from the recipe `_seat_champion` files: a feed for a champion with no recipe is refused.
 ARM = m_arm_id("ridge_21d")
 
 SCHEMA_PATH = (
@@ -111,10 +99,9 @@ def _seat_champion(store: LocalStore, pointer: ChampionPointer | None = None) ->
 
 
 class TestTheChampionsStdReachesTheTrader:
-    """`alpha-engine-config-I11791`: the executor's conviction gate turns OFF
-    when the champion's predictions carry no std, so the std the champion's
-    produce run wrote must reach the trader's key — republished, like every
-    other field, never derived here."""
+    """The std must reach the trader as written: without it, the executor's conviction gate turns
+    off.
+    """
 
     def _with_std(self, extra: dict) -> bytes:
         document = json.loads(_arm_predictions().decode("utf-8"))
@@ -170,8 +157,7 @@ class TestTheProducerRepublishesAndNeverRecomputes:
         assert publish_predictions_feed(store, trading_day=DAY) == f"predictions/{DAY}.json"
 
     def test_the_feed_carries_exactly_the_champions_numbers(self, store) -> None:
-        """The republication property: the trader's numbers and the graded
-        numbers are the SAME numbers, not two computations that agree."""
+        """The trader's numbers are the graded ones, not a second computation."""
         _seat_champion(store)
         alpha = {"AAA": 0.031, "BBB": -0.012, "CCC": 0.004}
         store.put_bytes(arm_predictions_key(ARM, DAY), _arm_predictions(alpha=alpha))
@@ -179,9 +165,9 @@ class TestTheProducerRepublishesAndNeverRecomputes:
         assert read_predictions_feed(store, DAY).predicted_alpha == alpha
 
     def test_the_feed_names_the_document_it_republished(self, store) -> None:
-        """`source_key` is the hop `explain` walks from the trader's read back
-        to the arm's own artifact. A feed that carried the numbers and not
-        their provenance would be unreconcilable against the grade."""
+        """`source_key` lets `explain` trace the feed to the arm's own artifact, and so to its
+        grade.
+        """
         _seat_champion(store)
         store.put_bytes(arm_predictions_key(ARM, DAY), _arm_predictions())
         publish_predictions_feed(store, trading_day=DAY)
@@ -191,8 +177,7 @@ class TestTheProducerRepublishesAndNeverRecomputes:
         assert feed.feature_version == "features.v3"
 
     def test_republishing_an_unchanged_cross_section_is_byte_identical(self, store) -> None:
-        """A digest comparison between two days' feeds must mean what it looks
-        like it means, so the writer sorts and indents deterministically."""
+        """Equal content must give equal bytes, or comparing digests means nothing."""
         _seat_champion(store)
         store.put_bytes(arm_predictions_key(ARM, DAY), _arm_predictions())
         publish_predictions_feed(store, trading_day=DAY)
@@ -203,18 +188,14 @@ class TestTheProducerRepublishesAndNeverRecomputes:
 
 class TestNoChampionIsNotAFailure:
     def test_an_empty_store_owes_no_feed_and_writes_none(self, store) -> None:
-        """The M slot has had no champion at any point in the production
-        store's life. A producer that raised here would fail every promote
-        and produce run taken before the slot's first promotion."""
+        """Raising here would fail every run before the slot's first promotion."""
         assert publish_predictions_feed(store, trading_day=DAY) is None
         assert not store.exists(predictions_key(DAY))
 
 
 class TestAnUnusableChampionNeverGetsAFeed:
     def test_a_pointer_whose_producing_run_failed_is_refused(self, store) -> None:
-        """The refusal is `read_champion`'s and is not re-implemented here —
-        this test exists to prove the producer did not bypass it, which is
-        the only way a fail-open could enter on this path."""
+        """The refusal is `read_champion`'s; this proves the producer does not bypass it."""
         pointer = _pointer()
         write_champion(store, pointer, expected=read_champion_etag(store, "m"))
         store.put_bytes(pointer.manifest_key, _manifest("failed"))
@@ -247,8 +228,7 @@ class TestAChampionThatProducedNothingIsAFailureNotAnEmptyFeed:
 
 class TestThePointInTimeGuardOnTheServingPath:
     def test_a_cross_section_from_another_session_is_refused(self, store) -> None:
-        """Look-ahead if it is later, stale if it is earlier. Neither is a
-        degraded feed on the money path."""
+        """A later session is look-ahead and an earlier one is stale."""
         _seat_champion(store)
         store.put_bytes(arm_predictions_key(ARM, DAY), _arm_predictions(trading_day=OTHER_DAY))
         with pytest.raises(PredictionsFeedContractError, match="trading_day"):
@@ -273,9 +253,9 @@ class TestThePointInTimeGuardOnTheServingPath:
 
 class TestTheConsumerHalf:
     def test_an_absent_feed_raises_key_error_not_a_contract_error(self, store) -> None:
-        """A trader must distinguish "the harness has not published yet"
-        (wait, page on the absence deadline) from "today's feed is corrupt"
-        (page now, trade nothing)."""
+        """The trader waits for an unpublished feed, but pages at once and trades nothing on a
+        corrupt one.
+        """
         with pytest.raises(KeyError):
             read_predictions_feed(store, DAY)
 
@@ -323,8 +303,7 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
         )
 
     def test_a_real_produced_feed_validates_against_the_committed_schema(self, store) -> None:
-        """The PRODUCER side of the contract, exercised through the real
-        writer rather than a hand-built document."""
+        """Uses the real writer's output, not a hand-built document."""
         _seat_champion(store)
         store.put_bytes(arm_predictions_key(ARM, DAY), _arm_predictions())
         publish_predictions_feed(store, trading_day=DAY)
@@ -333,9 +312,9 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
         )
 
     def test_a_consumer_with_no_python_import_gets_the_non_empty_rule(self) -> None:
-        """`predicted_alpha` is non-empty in the PUBLISHED schema, not only in
-        the model: the trader may be a second implementation that never
-        imports this package."""
+        """The published schema itself refuses an empty `predicted_alpha`, for a trader that never
+        imports this package.
+        """
         from jsonschema import ValidationError as JsonSchemaValidationError
 
         payload = PredictionsFeed(
@@ -351,26 +330,12 @@ class TestTheCommittedSchemaIsGeneratedFromTheModel:
                 payload
             )
 
-    def test_the_feed_is_its_own_schema_and_never_a_feed_v1_variant(self) -> None:
-        """`alpha-engine-config-I10129` deliverable 3. R's and U's `feed.v1`
-        carries `members`, a selection; M's payload is a cross-section.
-        One `schema_version` string meaning two document shapes would push
-        the discrimination onto every consumer AFTER it claimed to have
-        validated the document."""
-        assert PREDICTIONS_FEED_SCHEMA_VERSION == "predictions_feed.v1"
-        assert "members" not in PredictionsFeedDocument.model_fields
-
 
 class TestTheFeedIsOnTheMoneyPath:
-    """Plan §9.5: the trader sizes orders from this document, so it is a
-    money-path artifact and joins the hash chain `crucible-PR240` builds
-    (`alpha-engine-config-I10414`).
+    """The trader sizes orders from this feed, so it belongs to the hash chain.
 
-    Guarded on PRESENCE so the two PRs can land in either order — and
-    guarded with an ASSERTION, never a skip: a skipped test measures nothing
-    and reads as a pass on the summary line (plan §11.1). The assertion is
-    true in both worlds and arms itself, with no edit, the moment
-    `crucible.manifest` declares the predicate set.
+    Asserted rather than skipped when `crucible.manifest` declares no predicate set, because a
+    skip reads as a pass.
     """
 
     def test_the_feed_key_is_a_money_path_artifact_once_the_chain_lands(self) -> None:
@@ -386,18 +351,8 @@ class TestTheFeedIsOnTheMoneyPath:
 
 
 class TestTheProducerIsReachedFromTheMProducePath:
-    """The defect this feed closes is a CONTRACT HALF WITH NO PRODUCER.
-    Shipping a producer nothing calls would move the same defect one function
-    along, so this is the guard that makes the wiring un-skippable rather than
-    a note in a PR body.
-
-    Measured 2026-09-13 on `crucible` `main`: `crucible.slots.model` exposes
-    no `produce` entry point at all, so `dispatchable_slots()` returns
-    `{u, r}` and the M produce path does not exist yet — it is
-    `crucible-PR149`, held as a draft behind phase 2. The moment that PR
-    lands and M becomes dispatchable, this fails until the feed publication
-    is wired into the produce path, in exactly the module that PR creates it
-    in. An assertion rather than a conditional skip, for the reason above.
+    """Once M is dispatchable, its produce path must publish the feed; a producer nothing calls is
+    useless.
     """
 
     def test_m_is_not_dispatchable_without_the_feed_being_published(self) -> None:

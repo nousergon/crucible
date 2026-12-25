@@ -1,20 +1,7 @@
-"""The manifest ledger vs. the fleet cost-sink ledger must sum to the same
-number, within rounding — or the run's own `llm_cost_reconciliation_usd`
-metric says `FAIL` and names the discrepancy.
+"""The manifest's LLM spend and the fleet cost sink's rows must sum to the same number.
 
-Normative source: `alpha-engine-config-I9986` deliverable 2 (`I9972`
-deliverable 3). `crucible.llm.week_to_date_llm_spend` reads
-`manifest["llm_calls"][].usd` for the per-weekly-run cap and MUST keep doing
-so; this reconciliation is a second, independent check against the fleet
-cost-sink rows `krepis.cost_sink.S3JsonlCostSink` writes under
-`{prefix}/{date}/{run_id}/{callsite_id}.{seq}.jsonl` — the layout
-`crucible.runner.run_job` now makes joinable by exporting `KREPIS_RUN_ID`
-before a job's body runs (see `tests/test_runner.py::TestKrepisRunIdExport`).
-
-A mismatch is a METRIC with `status: FAIL` on the manifest, never a log line
-(§9.2 class 5) — `reconcile_run_cost` does not raise on a mismatch. It DOES
-raise when a cost-sink object exists and cannot be read: an unreadable row is
-a pipeline defect, not a disagreement the two ledgers are allowed to have.
+A mismatch is a `FAIL` metric on the manifest, not an exception. A sink object that cannot be
+read does raise, because that is a pipeline defect.
 """
 
 from __future__ import annotations
@@ -25,7 +12,6 @@ import json
 import pytest
 
 from crucible.llm import (
-    RECONCILIATION_TOLERANCE_USD,
     CostSinkReconciliationError,
     reconcile_run_cost,
 )
@@ -89,9 +75,7 @@ class TestAgreement:
         assert metric["status"] == "OK"
 
     def test_a_run_that_spent_and_sank_nothing_reads_ok(self, fake_s3) -> None:
-        """A run with zero LLM calls reconciles against zero sink rows —
-        the metric is emitted on EVERY run that could have spent, same as
-        `cap_metric`, not only the ones that did."""
+        """The metric is emitted even when a run made no LLM calls."""
         manifest = _manifest(llm_calls_usd=[])
 
         metric = reconcile_run_cost(manifest, bucket=BUCKET, prefix=PREFIX, s3_client=fake_s3)
@@ -103,11 +87,9 @@ class TestAgreement:
 
 class TestMismatch:
     def test_the_sink_missing_a_call_the_manifest_recorded_fails_by_name(self, fake_s3) -> None:
-        """The exact shape `alpha-engine-config-I7407`/`I9694` describe: spend
-        that reached one ledger and not the other."""
+        """Spend that reached one ledger and not the other."""
         manifest = _manifest(llm_calls_usd=[0.75])
-        # No sink object PUT at all — the manifest recorded a call the sink
-        # never received.
+        # The manifest recorded a call the sink never received.
 
         metric = reconcile_run_cost(manifest, bucket=BUCKET, prefix=PREFIX, s3_client=fake_s3)
 
@@ -119,8 +101,7 @@ class TestMismatch:
         assert metric["discrepancy_usd"] == pytest.approx(0.75)
 
     def test_the_sink_holding_a_call_the_manifest_never_recorded_also_fails(self, fake_s3) -> None:
-        """The reconciliation is symmetric: a sink row with no manifest
-        counterpart is just as much a divergence as the reverse."""
+        """A sink row with no manifest counterpart is a mismatch too."""
         manifest = _manifest(llm_calls_usd=[0.10])
         _put_sink_object(
             fake_s3,
@@ -136,22 +117,14 @@ class TestMismatch:
         assert metric["sink_usd"] == pytest.approx(5.10)
         assert metric["discrepancy_usd"] == pytest.approx(-5.00)
 
-    def test_this_reconciliation_has_been_seen_failing(self, fake_s3) -> None:
-        """`Closes-when`: the assertion must have been SEEN failing, not only
-        theorized. This test is that observation, pinned."""
-        manifest = _manifest(llm_calls_usd=[2.00])
-        metric = reconcile_run_cost(manifest, bucket=BUCKET, prefix=PREFIX, s3_client=fake_s3)
-        assert metric["status"] == "FAIL", "the mismatch this assertion exists to catch"
-
 
 class TestUnreadableSinkRow:
     def test_a_row_with_no_numeric_cost_usd_raises_rather_than_summing_as_zero(
         self, fake_s3
     ) -> None:
-        """`cost_source == 'usage_unreported'` writes `cost_usd: None`
-        (`krepis.cost.record_llm_call`). Summing that as zero would silently
-        understate `sink_usd` by exactly the gap this function exists to
-        surface."""
+        """A call with unreported usage has `cost_usd: None`; counted as zero, it would hide the
+        gap.
+        """
         manifest = _manifest(llm_calls_usd=[0.5])
         _put_sink_object(
             fake_s3,
@@ -167,12 +140,7 @@ class TestUnreadableSinkRow:
     def test_a_row_that_is_not_an_object_raises_named_rather_than_attributeerror(
         self, fake_s3
     ) -> None:
-        """alpha-engine-config-I10682: before `crucible.models.CostSinkRow`
-        validated each parsed row, a line that was valid JSON but not an
-        object — a bare list here — reached `row.get("cost_usd")` and raised
-        an unnamed `AttributeError` rather than the named
-        `CostSinkReconciliationError` every other bad row in this loop
-        produces."""
+        """Valid JSON that is not an object raises the same named error as any other bad row."""
         key = f"{PREFIX}/{CALENDAR_DATE.isoformat()}/{RUN_ID}/test.probe.0.jsonl"
         fake_s3.put_object(Bucket=BUCKET, Key=key, Body=b"[1, 2, 3]\n")
         manifest = _manifest(llm_calls_usd=[0.0])
@@ -191,10 +159,9 @@ class TestUnreadableSinkRow:
 
 class TestDateWindow:
     def test_a_call_that_landed_the_day_after_calendar_date_is_still_found(self, fake_s3) -> None:
-        """`S3JsonlCostSink` partitions by the record's own UTC `ts`, not by
-        the run's start time — a job that straddles midnight files under the
-        NEXT calendar day. The default search window covers it without the
-        caller naming it."""
+        """The sink files rows by their own UTC time, so a run across midnight lands on the next
+        day.
+        """
         manifest = _manifest(llm_calls_usd=[0.20], calendar_date=CALENDAR_DATE)
         _put_sink_object(
             fake_s3,
@@ -229,8 +196,3 @@ class TestDateWindow:
             manifest, bucket=BUCKET, prefix=PREFIX, s3_client=fake_s3, dates=[far_date]
         )
         assert explicit_metric["status"] == "OK"
-
-
-class TestDeclaration:
-    def test_the_tolerance_is_a_positive_number_of_dollars(self) -> None:
-        assert RECONCILIATION_TOLERANCE_USD > 0

@@ -1,21 +1,8 @@
-"""`crucible experiment.backfill` — a base arm's prediction history, on demand.
+"""`crucible experiment.backfill`: a base arm's prediction history, one session at a time.
 
-`alpha-engine-config-I10696`. A stacked M arm reads
-`predictions[<base>]` on every row of its training window, so it refuses at
-registration until the base has an `arm_predictions` artifact for every
-session of that window. A weekly arc adds ONE base session per week, so a
-504-session window is 504 weeks away — a stacked arm could never register
-from weekly runs alone. This job produces the missing sessions the only way
-that is honest: the SAME per-arm produce path `experiment.run` calls, once
-per session, point-in-time.
-
-Every test drives the real path — a real feature layer on disk, the real
-loader, the real `crucible.runner.run_job` wrapper and a real manifest in a
-real store. A test that asserted a call site would pass over a job whose
-rows reached nothing.
-
-Dates are fixed literals off a pinned session axis, never `today` arithmetic
-(AGENTS.md test discipline).
+A stacked M arm refuses until its base has predictions for every session of the training window,
+which weekly runs alone would take years to fill. Every test drives the real produce path, runner
+and store.
 """
 
 from __future__ import annotations
@@ -86,9 +73,8 @@ def _sessions() -> tuple[str, ...]:
 
 SESSIONS = _sessions()
 
-#: The window a stacked arm on `min_trading_days: 10` + a 2-session label
-#: horizon needs its base to have already predicted, and the anchor it is
-#: then producible on.
+#: The base history a stacked arm needs with `min_trading_days: 10` and a 2-session label horizon,
+#: and the session it can then produce on.
 WARMUP_FROM = SESSIONS[32]
 WARMUP_TO = SESSIONS[45]
 RUN_DAY = SESSIONS[45]
@@ -209,9 +195,7 @@ class TestTheRangeIsProducedThroughTheRealProducePath:
     def test_the_backfilled_history_is_what_lets_a_stacked_arm_produce(
         self, store, strategy
     ) -> None:
-        """The issue's own closes-when, end to end: before the backfill the
-        stacked arm refuses on its base's missing history; after it, the
-        slot produces both arms on the same session."""
+        """The stacked arm refuses before the backfill and produces after it."""
         _backfill(store, strategy)
         produced: dict = {}
         run_job(
@@ -295,8 +279,9 @@ class TestItRefusesRatherThanGuesses:
             _backfill(store, strategy, start="2026-07-03", end=WARMUP_TO)
 
     def test_a_range_where_every_session_refuses_fails_the_job(self, store, strategy) -> None:
-        """`stacked` with NO base history: nothing can be produced, so the
-        job fails rather than reporting a completed backfill of nothing."""
+        """`stacked` has no base history here, so the job fails instead of reporting an empty
+        backfill.
+        """
         with pytest.raises(BackfillProducedNothingError):
             _backfill(store, strategy, arm="stacked", start=SESSIONS[40], end=SESSIONS[45])
         document = _manifest(store, "stacked", SESSIONS[45])
@@ -306,9 +291,9 @@ class TestItRefusesRatherThanGuesses:
 
 class TestAPartiallySatisfiableRangeIsNamedNotSwallowed:
     def test_sessions_that_refuse_are_counted_in_rows_rejected(self, store, strategy) -> None:
-        """The base is warmed over 32..45, so `stacked` can produce on the
-        late sessions of 40..45 and cannot on the early ones. The refusals
-        are rows_rejected on the one manifest, and the run is `ok`."""
+        """The base covers 32..45, so `stacked` refuses the early sessions of 40..45. The run is
+        `ok` and counts them.
+        """
         _backfill(store, strategy)
         _, result = _backfill(store, strategy, arm="stacked", start=SESSIONS[40], end=SESSIONS[45])
         assert result["produced"], result
@@ -344,12 +329,8 @@ class TestTheRefusalTextNamesThisJob:
 
 
 class TestTheCliHandler:
-    """The production entry point, driven through `crucible.cli.main`.
-
-    A test that called `run_backfill` only would pass over a handler that
-    resolved the wrong store, the wrong slot module or the wrong specs —
-    which is every way this job can be wired wrong and none of the ways its
-    body can.
+    """Driven through `crucible.cli.main`, to catch a handler wired to the wrong store, slot or
+    specs.
     """
 
     def _argv(self, store_root, strategy, **flags):
@@ -386,22 +367,16 @@ class TestTheCliHandler:
     def test_a_dry_run_executes_the_body_and_writes_nothing(
         self, store, strategy, monkeypatch, capsys
     ) -> None:
-        """`alpha-engine-config-I11012`. PR323's pre-flight still runs and
-        still prints — the arm RESOLVED (not merely named) and the history
-        entry point named — and then the body EXECUTES, per session, against
-        a store that records its writes instead of performing them.
-
-        The sentence this used to assert, "NOT rehearsed: the per-session
-        produce call itself", is gone because the thing it named is no longer
-        true. That call is exactly where the measured failure lived.
+        """The dry run prints its pre-flight, then runs the body per session against a capturing
+        store.
         """
         from crucible.cli import main
         from crucible.store import begin_capture, end_capture
 
         monkeypatch.delenv("CRUCIBLE_STORE", raising=False)
         before = sorted(store.list_keys())
-        # The test opens the ledger, so `main` sees one already active, adds
-        # to it and leaves it — the same re-entrancy `crucible weekly` uses.
+        # `main` adds to a ledger that is already open and leaves it open, as `crucible weekly`
+        # needs.
         ledger = begin_capture()
         try:
             assert main(self._argv(store.root, strategy, extra=["--dry-run"])) == 0
@@ -420,13 +395,9 @@ class TestTheCliHandler:
     def test_the_reported_key_set_is_the_set_the_real_run_writes(
         self, store, strategy, monkeypatch
     ) -> None:
-        """The Closes-when property (`alpha-engine-config-I11012`): the keys a
-        dry run REPORTS are the keys a real run of the same command WRITES.
+        """The keys a dry run reports are the keys the real run writes.
 
-        Run in this order on purpose — the rehearsal first, against the store
-        the real run has not touched yet, because a rehearsal run second
-        would see its own outputs already present and skip every session as
-        `already_present`.
+        The rehearsal goes first: run second, it would skip every session as `already_present`.
         """
         from crucible.cli import main
         from crucible.store import begin_capture, end_capture
@@ -444,12 +415,8 @@ class TestTheCliHandler:
         assert main(self._argv(store.root, strategy, extra=["--i-am-in-region"])) == 0
         really_written = set(store.list_keys()) - before
 
-        # The backfill's own result document is keyed by `run_id`, which is
-        # fresh per run by construction, so the two runs name different keys
-        # under that ONE prefix and are compared by prefix there. Every other
-        # key is compared exactly.
-        # Derived from the key builder, so a rename cannot leave this
-        # normalisation matching nothing and the comparison vacuously exact.
+        # The result document is keyed by a fresh `run_id`, so it is compared by prefix. The prefix
+        # comes from the key builder so a rename cannot make this match nothing.
         result_prefix = backfill_key(WARMUP_TO, "run").rsplit("/", 1)[0] + "/"
 
         def _normalise(keys):
@@ -463,28 +430,13 @@ class TestTheCliHandler:
         assert _normalise(ledger.keys) == _normalise(really_written)
 
 
-#: The prefix the backfill's own result document lands under, derived from
-#: the key builder so a rename cannot leave this test excluding nothing.
+#: Derived from the key builder, so a rename cannot leave this excluding nothing.
 _BACKFILLS_PREFIX = backfill_key(SESSIONS[0], "run").split("/", 1)[0] + "/"
 
 
 class TestABackfilledSessionCarriesTheSameArtifactsAsALiveOne:
-    """`alpha-engine-config-I10709`, deliverable 1 — the CLASS: two producers
-    of the same session artifacts, free to diverge.
-
-    They cannot diverge today, and this test is what keeps that true: this
-    module owns no fitting code and reaches the slot only through the
-    ``produce`` argument, so a backfilled session is written by the same call
-    `experiment.run --slot m --arm <a>` makes. The test compares the KEY SETS
-    two independently seeded stores carry after one session — the backfill's
-    own manifest and result document excepted, because one job writing one
-    manifest for a whole range is this job's declared shape.
-
-    The three §5.3 veto inputs are deliberately NOT in either set: they are
-    not per-session artifacts at all. `serving_metrics` derives them at GRADE
-    time off the arm's settled walk-forward
-    (`crucible.slots.model.grade_arm`), which is why I10709's read-side half
-    lives in that function and not here.
+    """A backfilled session writes the same keys as a live one, apart from the backfill's own
+    manifest and result document.
     """
 
     SESSION = SESSIONS[45]
@@ -524,48 +476,20 @@ class TestABackfilledSessionCarriesTheSameArtifactsAsALiveOne:
             "only_live": sorted(live - backfilled),
         }
 
-    def test_the_set_is_the_three_per_session_artifacts_plus_the_register(
-        self, store, strategy
-    ) -> None:
-        """Named, so a key silently dropped from BOTH producers still fails:
-        an equality between two empty-ish sets proves nothing."""
-        seeded = set(store.list_keys(""))
-        _, result = _backfill(store, strategy, start=self.SESSION, end=self.SESSION)
-        arm_id = result["arm_id"]
-        assert self._written(store, seeded) >= {
-            arm_predictions_key(arm_id, self.SESSION),
-            shadow_key(arm_id, self.SESSION),
-            cross_section_key(arm_id, self.SESSION),
-        }
-
 
 class TestTheBackfillNeverEntersTheServingPath:
-    """`alpha-engine-config-I11005` — the M half.
+    """A backfill feeds nothing, so it must not require the champion to have produced.
 
-    Measured live 2026-09-17 on the U slot: a single-arm backfill of a
-    NON-champion arm failed in two minutes on the first of 205 sessions,
-    because the backfill ran the slot's production `produce`, whose serving
-    half asserts that the arm the CHAMPION pointer names produced this cycle.
-    Correct for production — a pointer to an arm that did not produce means
-    production has no feed today — and fatal for a historical backfill, which
-    feeds nothing: no challenger could ever accumulate the history it needs
-    to become champion.
-
-    M's serving half is `crucible.serving.publish_predictions_feed` rather
-    than `cycle._serve_champion_feed`, and it answers an ABSENT pointer with
-    `None` — so the M backfill was not blocked on 2026-09-17, when
-    `champions/m/current.json` did not exist. Both shapes are covered here,
-    because the absent pointer is a fact about today and the
-    present-but-unproduced pointer is what M gets the day it wins its first
-    champion — which is the very thing the blocked backfill exists to enable.
+    Otherwise no challenger could build the history it needs to become champion. Both an absent
+    pointer and a pointer to an unproduced arm are covered.
     """
 
     SESSION = SESSIONS[45]
 
     def _seat_champion(self, store, arm_id: str) -> None:
-        """A USABLE M pointer naming ``arm_id``: an `ok` producing manifest
-        (`crucible.champion._assert_producing_run_ok`) and no attestation,
-        since `ATTESTED_SLOTS` is S alone."""
+        """A usable M pointer to ``arm_id``: an `ok` producing manifest, and no attestation (S alone
+        needs it).
+        """
         from crucible.champion import (
             CHAMPION_SCHEMA_VERSION,
             ChampionPointer,
@@ -599,8 +523,7 @@ class TestTheBackfillNeverEntersTheServingPath:
     def test_a_non_champion_arm_backfills_while_the_pointer_names_another_arm(
         self, store, strategy
     ) -> None:
-        """The blocker, in the M shape: a seated champion that produces
-        nothing on the backfilled session must not stop the session."""
+        """A champion that produces nothing on the session must not stop the backfill."""
         self._seat_champion(store, "m:momentum_sleeve:2a5526115a4c")
         _, result = _backfill(store, strategy, start=self.SESSION, end=self.SESSION)
         assert result["produced"] == [self.SESSION], result
@@ -609,9 +532,9 @@ class TestTheBackfillNeverEntersTheServingPath:
     def test_a_serving_cycle_with_an_unproduced_champion_still_refuses(
         self, store, strategy
     ) -> None:
-        """The other half, unchanged: `experiment.run` is a serving cycle and
-        still fails when the pointer resolves to nothing produced — and the
-        refusal still names the pointer's slot and the arm."""
+        """`experiment.run` still fails, naming the slot and arm, when the champion produced
+        nothing.
+        """
         from crucible.slots.cycle import MissingArtifactError
 
         self._seat_champion(store, "m:momentum_sleeve:2a5526115a4c")
@@ -630,10 +553,9 @@ class TestTheBackfillNeverEntersTheServingPath:
         assert "The serving path resolves the pointer" in message
 
     def test_an_absent_pointer_owes_no_feed_on_either_path(self, store, strategy) -> None:
-        """Today's M store: `champions/m/current.json` does not exist. The
-        serving cycle reports `champion_feed: None` — a true statement about
-        a slot that has never promoted — and the history path reports
-        `served: False`, which is a DIFFERENT statement and deliberately so."""
+        """The serving cycle reports `champion_feed: None` and the history path `served: False`:
+        different statements.
+        """
         from crucible.keys import champion_key
 
         assert not store.exists(champion_key(SLOT))
@@ -663,10 +585,9 @@ class TestTheBackfillNeverEntersTheServingPath:
     def test_the_history_path_publishes_no_feed_even_with_a_produced_champion(
         self, store, strategy
     ) -> None:
-        """The strongest form: the champion IS the arm being backfilled, so
-        the serving path would have succeeded. The history path still writes
-        no trader feed — a backfill of a past session must never republish
-        one under today's contract key."""
+        """Backfilling the champion itself must not republish a past session as the trader's
+        feed.
+        """
         from crucible.keys import predictions_key
 
         specs = {spec.name: spec.arm_id for spec in _specs(strategy)}

@@ -1,10 +1,8 @@
-"""The QUEUED trader pin: a request anyone may write, applied only by a clean
-evening, only while it is still the one pending change, and only through the
-same gate a human pin goes through (alpha-engine-config-I11545).
+"""A queued trader pin is applied only after a clean evening, only while it is still the one pending
+change, and only through the gate a human pin goes through.
 
-Asserted by refusals: a bad sha, an unpublished sha, a stale request, a failed
-smoke, an unclean evening and a pin moved mid-apply each leave the pin where it
-was, and the run that refused says why.
+A bad, unpublished or stale request, a failed smoke, an unclean evening or a pin moved mid-apply
+each leaves the pin where it was, and the run says why.
 """
 
 from __future__ import annotations
@@ -40,7 +38,7 @@ from crucible.store import ETAG_ABSENT, LocalStore, PointerConflictError
 from tests.support.manifests import only_manifest
 
 SHA_C = "c" * 40
-#: Tuesday 2026-09-08 — the session every apply below binds to.
+#: Tuesday 2026-09-08: the session every apply below binds to.
 SESSION = dt.date(2026, 9, 8)
 #: 14:00 ET on the session: after the box's midday smoke slot.
 ON_SESSION_AFTERNOON = dt.datetime(2026, 9, 8, 14, 0, tzinfo=ET)
@@ -146,12 +144,12 @@ class TestTheReader:
 
 
 class _ListOnlyAbsenceStore(LocalStore):
-    """S3 as `trader-pin.yml`'s role sees it: a HEAD or GET on a key
-    that is NOT there is AccessDenied, not a 404, because the role holds no
-    unconditioned `s3:ListBucket`; a listing of an exact key it is granted
-    works. A HEAD or GET on a key that exists needs only `s3:GetObject`. A
-    conditional PUT is checked SERVER-side, so the backend's own version read
-    inside :meth:`compare_and_swap` is not the caller's HEAD and is not refused."""
+    """S3 as `trader-pin.yml`'s role sees it.
+
+    HEAD or GET on a missing key is AccessDenied, not 404, because the role has no unconditioned
+    `s3:ListBucket`; listing an exact granted key works. A conditional PUT is checked
+    server-side, so the version read inside :meth:`compare_and_swap` is not refused.
+    """
 
     _server_side = False
 
@@ -180,10 +178,9 @@ class _ListOnlyAbsenceStore(LocalStore):
 
 
 class TestTheNeverSetPinUnderAListOnlyGrant:
-    """The pin has never been set in production (`trader/release_pin` is
-    NoSuchKey, measured 2026-09-25), so the FIRST request and the FIRST apply
-    both read an absent pin, as an identity whose HEAD on it is a 403. Absence
-    must come from the exact-key listing, never from a HEAD."""
+    """The first request and the first apply read a pin that was never set. Its absence must come
+    from the exact-key listing, because this role's HEAD on it is a 403.
+    """
 
     def _store(self, tmp_path):
         seed = LocalStore(tmp_path)
@@ -224,12 +221,9 @@ class TestTheNeverSetPinUnderAListOnlyGrant:
     def test_an_unpublished_sha_is_refused_as_never_published_not_as_a_bare_403(
         self, tmp_path
     ) -> None:
-        """alpha-engine-config-I11917: `trader-pin.yml` run 39178022107 queued a
-        sha that was never published, and the operator got a bare `403
-        Forbidden` from the HEAD on its `release.json`, which reads as an IAM
-        defect. The role reads `releases/current` under the SAME
-        `releases/*` `s3:GetObject` grant, so a refused HEAD on the record
-        while the pointer reads is S3's answer for an absent key."""
+        """A bare 403 reads as an IAM defect. `releases/current` is under the same grant, so if it
+        reads, a refused HEAD on the record means the key is absent.
+        """
         store = self._store(tmp_path)
         LocalStore(tmp_path).put_bytes(release.POINTER_KEY, json.dumps({"sha": SHA_A}).encode())
         with pytest.raises(StaleReleasePointerError, match="never published") as refused:
@@ -263,10 +257,9 @@ class TestTheNeverSetPinUnderAListOnlyGrant:
             _request(store, SHA_C)
 
     def test_a_refusal_with_no_readable_control_stays_a_permission_failure(self, tmp_path) -> None:
-        """With `releases/current` unreadable too, nothing shows the grant
-        works, so the refusal is NOT relabelled as an absence: it may be the
-        grant itself that is gone, and "never published" would send the
-        operator to the wrong place."""
+        """With `releases/current` unreadable too, the grant itself may be gone, and "never
+        published" would mislead the operator.
+        """
         store = self._store(tmp_path)
         with pytest.raises(PermissionError, match="AccessDenied"):
             _request(store, SHA_C)
@@ -501,10 +494,8 @@ class TestApply:
         assert pending_trader_pin(store).state == "noop"
 
     def test_the_apply_still_honours_the_market_hours_blackout(self, tmp_path, monkeypatch) -> None:
-        # A scheduled run GitHub delivered inside the blackout (2026-11-12 and
-        # 11-13: the 02:45Z cron ran at 10:21Z and 10:00Z): the pin is refused
-        # exactly as before, the request stays queued, and the run says so as
-        # a WATCH instead of failing.
+        # A scheduled run that GitHub delivers late, inside the blackout: the pin is refused, the
+        # request stays queued, and the run reports a WATCH instead of failing.
         store = self._store(tmp_path)
         _request(store, SHA_B)
         _trader_smoke_manifest(store, SHA_B, finished_hour=19)

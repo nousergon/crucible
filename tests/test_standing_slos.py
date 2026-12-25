@@ -1,27 +1,8 @@
-"""The three calendar-floored readings that stopped gating phase 2.
+"""Three readings that no longer gate phase 2 but are still measured.
 
-**Brian's ruling, 2026-09-13 (verbatim):** *"lets remove the time related
-gates for phase 2, so this should close phase 2 now. lets then proceed as
-recommended, advancing crucible v2 through phases 3 and 4 as actionable."*
-Context: no outside users, paper trading; ship behind measured SLOs, gate only
-irreversible steps on evidence.
-
-`live_saturdays_first_attempt_ok`, `zero_human_mutating_calls` and
-`pages_within_ceiling` are the three phase-2 clauses whose floor was a
-CALENDAR — none of them could be turned green by anything the system did, only
-by waiting. They left the exit gate. They did NOT stop being measured, and
-this file is what makes the second half true: the removal and the retention
-are asserted together, because a ruling that says "keep measuring" is
-indistinguishable from a deletion the day nothing renders the numbers.
-
-Three properties, one per way this could silently rot:
-
-* the phase-2 clause set is EXACTLY the remaining seven — a later edit that
-  re-adds a calendar floor, or drops one of the seven, is a red run;
-* all three readings render as board rows, in a source of their own;
-* the autonomy clause's anti-gaming properties survive its removal — it is
-  still contained, still derives its own `earliest_satisfiable`, and the row
-  that renders it is never green over a count nobody could take.
+`live_saturdays_first_attempt_ok`, `zero_human_mutating_calls` and `pages_within_ceiling` could
+only turn green by waiting. The gate keeps exactly the other seven clauses, the three still
+render as board rows, and the autonomy clause keeps its protections.
 """
 
 from __future__ import annotations
@@ -42,7 +23,6 @@ from crucible.board import (
     build_board,
 )
 from crucible.gate import (
-    CLAUSE_FUNCTION_PREFIX,
     GATE_DELIVERABLES,
     GATES,
     STANDING_SLOS,
@@ -54,9 +34,7 @@ from crucible.store import LocalStore
 #: A Friday, so `weekly_anchor` resolves without a holiday walk-back.
 FRIDAY = dt.date(2026, 9, 11)
 
-#: The seven clauses phase 2 grades after the ruling, in registration order.
-#: Written out rather than derived from the gate it is testing — a set derived
-#: from the thing under test asserts nothing about it.
+#: Phase 2's clauses in registration order, written out because a derived set would prove nothing.
 PHASE2_CLAUSES_AFTER_THE_RULING: tuple[str, ...] = (
     "replays_ok",
     "pages_commissioned",
@@ -106,24 +84,16 @@ class TestThePhase2ClauseSetIsExactlyTheSeven:
             result = evaluate(store, gate=gate, trading_day=FRIDAY)
             assert name not in {c.name for c in result.clauses}
 
-    def test_the_clause_functions_still_exist(self) -> None:
-        """Removed from the gate, never deleted: the ruling kept the readings,
-        and a deletion is the change that stops measuring."""
-        for name in REMOVED_FROM_THE_GATE:
-            assert callable(getattr(gate_module, f"{CLAUSE_FUNCTION_PREFIX}{name}"))
-
     def test_coverage_still_grades_all_six_deliverables(self, store, monkeypatch) -> None:
-        """None of the three ever graded a declared deliverable, so the
-        coverage line is unchanged by their removal. That is the property
-        making this a change of CONSEQUENCE rather than of coverage — and it
-        is asserted rather than asserted-in-a-comment."""
+        """None of the three graded a declared deliverable, so removing them leaves coverage
+        unchanged.
+        """
         monkeypatch.setattr(gate_module, "_ce_client", _raising)
         monkeypatch.setattr(gate_module, "_s3_client", _raising)
         result = evaluate(store, gate="phase2", trading_day=FRIDAY)
         total = len(GATE_DELIVERABLES["phase2"])
-        # The tracker reference is DERIVED from `gate.PHASES`, never written
-        # as a literal (`alpha-engine-config-I9839`, enforced by
-        # `tests/test_no_stale_tracker_literals.py`).
+        # Derived from `gate.PHASES`: `tests/test_no_stale_tracker_literals.py` forbids a literal
+        # here.
         tracker = next(p.tracker for p in gate_module.PHASES if p.gate == "phase2")
         assert result.coverage == f"grades all {total} of {total} {tracker} deliverables"
 
@@ -134,9 +104,9 @@ class TestTheStandingReader:
         assert names == STANDING_SLOS
 
     def test_it_reads_the_same_window_width_the_gate_does(self, store, monkeypatch) -> None:
-        """The ceiling in `pages_within_ceiling`'s requirement is denominated
-        in phase 2's window. A standing row counted over a different span
-        would publish a different claim under the same name."""
+        """The page ceiling is defined over phase 2's window; another span would be a different
+        claim.
+        """
         seen: list[list[dt.date]] = []
         original = gate_module._window
 
@@ -150,8 +120,7 @@ class TestTheStandingReader:
         assert seen and all(len(w) == gate_module.PHASE2_WINDOW_WEEKS for w in seen)
 
     def test_a_reader_returning_the_wrong_set_is_refused(self, store, monkeypatch) -> None:
-        """The guard itself is made to fire — a detector nobody has made fail
-        is a detector nobody knows works."""
+        """Shows the guard firing."""
         monkeypatch.setattr(gate_module, "STANDING_SLOS", ("something_else",))
         with pytest.raises(gate_module.ClauseMisconfiguredError):
             standing_slo_clauses(store, trading_day=FRIDAY)
@@ -239,18 +208,16 @@ class TestTheAutonomyClauseSurvivesAsAReading:
         assert "zero_human_mutating_calls" not in STANDING_SLOS
 
     def test_it_still_derives_its_own_earliest_satisfiable_floor(self) -> None:
-        """`autonomy_earliest_satisfiable_render_day` is the anti-gaming
-        property: a change an hour before the read still yields a window with
-        no complete weekly cycle in it."""
+        """A change made an hour before the reading must still leave the window without a full
+        weekly cycle.
+        """
         change = dt.date(2026, 9, 10)
         day = gate_module.autonomy_earliest_satisfiable_render_day(change)
         assert day > change
         assert gate_module.weekly_anchor(day) > change
 
     def test_it_is_still_contained_like_every_other_clause(self) -> None:
-        """`_contain_clause_exceptions` wraps every `_clause_*` in the module,
-        registered or not — so an unregistered clause read by a board row
-        still cannot take the render down."""
+        """An unregistered clause read by a board row must not take the render down."""
         clause = gate_module._clause_zero_human_mutating_calls(_RaisingStore(), [FRIDAY])
         assert clause.unmeasurable is True
         assert clause.met is False

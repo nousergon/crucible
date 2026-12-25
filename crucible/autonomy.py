@@ -1,82 +1,23 @@
-"""How many human-originated mutating calls touched v2 over a window.
+"""How many human-originated mutating calls touched v2 over a window (plan §2 row 1, §11 risk 8).
 
-Normative source: plan §2 row 1 ("runs autonomously, minimal input") and
-§11 risk 8, which is the whole reason this module is not three lines of
-`aws cloudtrail lookup-events`:
+**Reads the CloudTrail S3 archive, never `lookup-events`.** The lookup API silently truncates
+to about two days, so a multi-week gate built on it reads zero because it could not see the
+week. `tests/test_autonomy.py` asserts this module never imports or calls it.
 
-    The "0 human mutating calls" gate is measured by CloudTrail, whose
-    username lookup silently truncates to ~2 days. The gate reads clean
-    because the query could not see the week.
+**Unknown principals count as HUMAN.** The machine allowlist is :func:`machine_principals`;
+everything else that mutates counts, so a new role cannot make the gate read clean.
 
-`lookup-events` returns a plausible short answer instead of an error, so a
-multi-week gate built on it reports zero because it looked at two days. This
-module reads the **CloudTrail S3 archive** — the gzipped JSON objects a trail
-delivers — over the whole window, and `tests/test_autonomy.py` asserts the
-module never imports or calls the lookup API at all. That assertion is the
-point: the correct implementation and the wrong one produce the same shape of
-output, and only the wrong one is easy.
+**The allowlist is DERIVED from the stack's own `AWS::IAM::Role` resources**
+(`alpha-engine-config-I10307`). A hand-kept list went stale as the stack grew and scored nine
+machine roles as human. Deriving it also means it widens only by a reviewed template change,
+never by setting a variable. It uses `cloudformation:ListStackResources` because one call
+returns every role; IAM tags would need a second permission and a call per role.
 
-**Unknown principals count as HUMAN.** A classifier whose fall-through was
-"probably automation" would make the autonomy gate read clean the day a new
-role appears, which is exactly when it should not. The machine allowlist is
-:func:`machine_principals`, and everything else that mutates counts.
+**No archive is UNMEASURABLE, never zero** (principle 7).
 
-**The allowlist is DERIVED from the `crucible-v2` stack's own IAM::Role
-resources, never hand-kept (`alpha-engine-config-I10307`).** It was a
-five-literal tuple until `alpha-engine-config-I10156` (2026-09-07) made role
-names unpublishable in this now-public tree and moved it to
-`CRUCIBLE_MACHINE_PRINCIPALS`, a hand-kept comma-separated environment
-variable. That variable went stale the moment the stack grew past the five
-roles it was extracted from: measured 2026-09-09, the stack creates fourteen
-roles, and nine machine identities — including `gate-close`, which writes
-phase closing records, and `strategy-publish`, `morning-report` and `review`,
-which all write — scored as human touches on the one clause that must read
-zero. This is the bug class recorded 2026-09-06 (`ops-PR1087`,
-`alpha-engine-config-I10121`): a checker needing a hand-written twin of a
-source it could read. Nothing failed loud when the twin drifted; it produced
-a false UNMET nobody could see the cause of. `crucible-v2.yaml`'s own
-`system=crucible-v2` tag is asserted exhaustive over the stack's resources by
-phase 0's `v2_resources_tagged_and_versioned` clause, so
-`cloudformation:ListStackResources` is an equally exhaustive source and one
-this module can read directly rather than trust an operator to keep in sync.
-
-**Deriving from the stack does not weaken the "grows only by PR" invariant —
-it makes the PR mandatory instead of advisory.** The prior docstring's
-concern was that "an allowlist that can be widened at read time eventually
-contains whoever ran the query." An environment variable is exactly that: an
-operator sets it with one `gh variable set` command, no review, no template
-change. Widening a stack-derived allowlist requires creating a role in
-`nous-ergon-ops/infrastructure/cloudformation/crucible-v2.yaml` — a template
-PR plus an operator-gated `aws cloudformation deploy` — which is strictly
-stronger than the mechanism it replaces, not weaker. Leaving the old
-rationale in place beside the new mechanism is how a carve-out outlives its
-justification; `tests/test_no_infra_literals.py`'s preamble records that
-exact failure happening in this repo once already, over the `tests/`
-exemption.
-
-**Why `list_stack_resources` rather than `iam:list-role-tags`
-(`system=crucible-v2`) directly**, though phase 0 asserts the two sets equal:
-one CloudFormation call already returns every resource's logical id, type and
-physical id in one paginated read, `crucible.tags._stack_resources` already
-implements exactly that read with the "stack does not exist" / "stack has no
-resources" refusals this module needs verbatim, and IAM tag reads are a
-second API surface, a second permission
-(`iam:ListRoleTags`, distinct from `cloudformation:ListStackResources`) and a
-second network round trip per role for no additional exhaustiveness — the tag
-audit exists to prove the two answers agree, not because either is more
-authoritative. Filtering the stack's own `AWS::IAM::Role` resources is the
-narrower, single-call read.
-
-**No archive is UNMEASURABLE, never zero.** A missing trail is the loudest
-possible way to have no human calls, and rendering it as `0` would be *no
-data* painted green (principle 7).
-
-**The region partition is discovered, never configured.** The archive URI is
-the one `fleet-cloudtrail.yaml` exports, which stops above CloudTrail's
-`{region}/` level. Pinning a region there would narrow a zero-assertion gate
-by configuration — it would stop counting the day the trail delivered a second
-region, in the direction that reads clean. :func:`date_partitions` lists that
-level instead, and still honours a prefix that already names one region.
+**The region partition is discovered, never configured.** A pinned region would stop counting
+the day the trail delivered a second one, in the direction that reads clean. See
+:func:`date_partitions`.
 """
 
 from __future__ import annotations
@@ -118,32 +59,21 @@ __all__ = [
     "trailing_calendar_month",
 ]
 
-#: How many archive objects are fetched at once within one calendar day. Each
-#: is one S3 round-trip and a gzip decode, so the work is latency, not CPU.
-#: Measured 2026-09-03 at ~1,123 objects / ~36 MB a day (~150 s sequentially);
-#: restated 2026-09-23 (`alpha-engine-config-I11448`): 09-14..09-22 ran
-#: ~1,750 objects/day (1,207–2,436), 74–98 MB/day compressed and ~465k
-#: records/day, and one day through :func:`iter_archive_records` took 28.5 s
-#: wall at this concurrency. Past the fetch, the floor is `json.loads` —
-#: ~12 s/day and GIL-bound, so more workers do not buy it back; the ``needle``
-#: pre-filter is what does. Bounded rather than unbounded: a day with tens of
-#: thousands of objects must not open a socket per object.
+#: How many archive objects are fetched at once within one calendar day. The work is S3 latency,
+#: so concurrency pays; past that the floor is `json.loads`, which holds the GIL and which only
+#: the ``needle`` pre-filter reduces. Measured 2026-09-23: about 1,750 objects and 465k records a
+#: day, 28.5 s for one day. Bounded, so a large day does not open a socket per object.
 _ARCHIVE_WORKERS = 32
 
 #: A date partition's first level. CloudTrail's key layout is
-#: ``AWSLogs/{account}/CloudTrail/{region}/{YYYY}/{MM}/{DD}/``, so the only
-#: thing distinguishing "this prefix already names a region" from "this prefix
-#: is the region LEVEL" is whether its immediate children are years.
+#: ``AWSLogs/{account}/CloudTrail/{region}/{YYYY}/{MM}/{DD}/``, so a prefix already names a region
+#: exactly when its immediate children are years.
 _YEAR = re.compile(r"^\d{4}$")
 
 
 def _cfn_client() -> Any:
-    """A CloudFormation client for the stack-resource read.
-
-    A module-level function, lazy and substitutable, for the same reason
-    `crucible.gate._s3_client` is: importing this module must not require an
-    AWS SDK, and a test replaces this rather than reaching for a credential
-    chain.
+    """A CloudFormation client for the stack-resource read. Lazy, so importing this module needs no
+    AWS SDK, and substitutable in tests.
     """
     import boto3  # noqa: PLC0415 - lazy on purpose
 
@@ -151,39 +81,21 @@ def _cfn_client() -> Any:
 
 
 class StackUnmeasurableError(RuntimeError):
-    """The `crucible-v2` stack could not be described, or names no role.
+    """The stack could not be described, or names no role.
 
-    Raised rather than returning an empty tuple. A stack that does not exist,
-    cannot be reached, or (having been edited some other way) genuinely lists
-    no `AWS::IAM::Role` resource is the loudest possible way to have no
-    machine principals — and grading against an empty allowlist would score
-    every machine action as a human touch, rendering a fully autonomous month
-    as a fully manual one. That is the same UNMEASURABLE-never-zero shape
-    :class:`ArchiveMissingError` enforces for the archive read this allowlist
-    feeds; the two are kept as separate exception types because the caller
-    (`crucible.gate._clause_zero_human_mutating_calls`) needs one story
-    either way — both are caught by its existing broad `except Exception`
-    and rendered UNMEASURABLE with the exception's own detail.
+    Raised rather than returning an empty allowlist, which would score every machine action as a
+    human touch. The caller (`crucible.gate._clause_zero_human_mutating_calls`) renders it
+    UNMEASURABLE, as it does :class:`ArchiveMissingError`.
     """
 
 
 def machine_principals(cfn: Any | None = None, *, stack: str | None = None) -> tuple[str, ...]:
-    """The exhaustive machine allowlist, derived from the `crucible-v2`
-    stack's own `AWS::IAM::Role` resources.
+    """The machine allowlist, derived from the stack's own `AWS::IAM::Role` resources (see the
+    module docstring).
 
-    See the module docstring ("The allowlist is DERIVED...") for why this
-    reads the stack rather than a hand-kept environment variable, and why
-    `cloudformation:ListStackResources` rather than an IAM tag read.
-
-    ``cfn`` defaults to a lazily-constructed boto3 client (substituted in
-    tests); ``stack`` defaults to `crucible.config.settings().stack_name` —
-    the same `CRUCIBLE_STACK`-resolved name `crucible.tags.audit_stack_tags`
-    reads, so a second account or a renamed stack is one variable, not two.
-
-    Matched against the role NAME (CloudFormation's `PhysicalResourceId` for
-    an `AWS::IAM::Role`), not an ARN, because the account id is environment
-    and would make the allowlist wrong in a second account — the same
-    invariant the prior environment-variable form stated.
+    ``cfn`` defaults to a lazy boto3 client and ``stack`` to
+    `crucible.config.settings().stack_name`. Returns role NAMES, not ARNs, because the account id
+    is environment.
     """
     from crucible.config import settings  # noqa: PLC0415 - avoid an import cycle at module load
     from crucible.tags import StackNotAppliedError, _stack_resources  # noqa: PLC0415
@@ -211,11 +123,10 @@ def machine_principals(cfn: Any | None = None, *, stack: str | None = None) -> t
 
 
 class ArchiveMissingError(RuntimeError):
-    """The CloudTrail archive this gate reads does not exist.
+    """The CloudTrail archive this gate reads does not exist, or does not cover the window.
 
-    Raised rather than returning zero. A trail that was never created, or was
-    deleted, produces exactly the artifact set a perfectly autonomous month
-    produces — no objects — and the two must not be the same answer.
+    Raised rather than returning zero: a deleted trail and a perfectly autonomous month both
+    leave no objects, and must not be the same answer.
     """
 
 
@@ -245,28 +156,21 @@ class OperatorAction:
 class ArchiveRead:
     """What one pass over the archive read, and what it FAILED to read.
 
-    ``objects_by_day`` carries a key for every calendar day asked for, holding
-    zero where the trail delivered nothing. A single total cannot distinguish
-    "eight covered days, no human touched anything" from "two covered days and
-    six the trail did not exist for", and those are the two answers §11 risk 8
-    exists to keep apart.
+    ``objects_by_day`` carries a key for every calendar day asked for, zero where the trail
+    delivered nothing, so a caller can tell a quiet window from an uncovered one.
     """
 
     records: list[dict[str, Any]]
     objects_by_day: dict[dt.date, int]
     records_scanned: int
-    #: Objects a ``needle`` ruled out before decode (`alpha-engine-config-I11448`).
-    #: Counted in ``objects_by_day``; their records are not in ``records_scanned``.
+    #: Objects a ``needle`` ruled out before decode. Counted in ``objects_by_day``; their records
+    #: are not in ``records_scanned``.
     objects_prefiltered: int = 0
-    #: Covered days whose kept records came from the per-day result cache
-    #: rather than a download (`alpha-engine-config-I11792`). Their objects
-    #: are still counted in ``objects_by_day`` — the listing that proves
-    #: coverage is never cached — and their scanned/prefiltered counts are the
-    #: ones recorded when the day was first read.
+    #: Covered days whose kept records came from the per-day cache. Their objects are still
+    #: counted in ``objects_by_day``, because the listing that proves coverage is never cached;
+    #: their scanned and prefiltered counts are those recorded when the day was first read.
     days_from_cache: int = 0
-    #: One line per cache read or write that failed. A failed cache is never
-    #: fatal — the day is scanned, which is the uncached behaviour exactly —
-    #: but it is reported rather than swallowed.
+    #: One line per cache read or write that failed. Never fatal: the day is scanned instead.
     cache_failures: tuple[str, ...] = ()
 
     @property
@@ -307,15 +211,8 @@ class OperatorActionCount:
 def _principal(record: CloudTrailRecord) -> tuple[str, str]:
     """The acting principal's NAME and CloudTrail identity type.
 
-    The name is taken from `sessionIssuer.userName` for an assumed role — the
-    role, not the session — because the session name is the caller's and
-    would make every automation run look like a different principal.
-
-    `alpha-engine-config-I10045` row 12: `record` is now a validated
-    `crucible.models.CloudTrailRecord` rather than a raw dict walked three
-    levels deep by hand with `.get(..., {})` at each level — a typo'd key
-    at any level used to resolve silently to "no issuer" instead of
-    surfacing.
+    For an assumed role the name is `sessionIssuer.userName` (the role), because the session name
+    is the caller's and would make every automation run look like a different principal.
     """
     identity = record.userIdentity
     issuer = identity.sessionContext.sessionIssuer if identity.sessionContext else None
@@ -326,12 +223,8 @@ def _principal(record: CloudTrailRecord) -> tuple[str, str]:
 def _touches(record: dict[str, Any], marker: str) -> bool:
     """Whether the record names a v2 resource anywhere in its body.
 
-    A substring scan over the serialized record, deliberately, rather than
-    only `resources[].ARN`: CloudTrail populates `resources` for some services
-    and not others, so an ARN-only filter would silently miss the services it
-    does not populate. Over-counting is the safe direction for a gate that
-    asserts a count of ZERO — a false positive is investigated, a false
-    negative is a gate that reads clean because it could not see.
+    A substring scan, because CloudTrail populates `resources` for some services only.
+    Over-counting is the safe direction for a gate that asserts ZERO.
     """
     return marker in json.dumps(record, separators=(",", ":"))
 
@@ -339,24 +232,13 @@ def _touches(record: dict[str, Any], marker: str) -> bool:
 def date_partitions(client: Any, *, bucket: str, prefix: str) -> tuple[str, ...]:
     """The prefixes a day's objects hang from, one per delivered region.
 
-    CloudTrail's layout is `.../CloudTrail/{region}/{YYYY}/{MM}/{DD}/`, and the
-    archive URI this module is pointed at deliberately stops ABOVE the region:
-    a multi-region trail delivers one region directory per region it sees, and
-    a configured region would make the gate stop counting the day a second one
-    appears — silently, and in the direction that reads clean. **A gate that
-    asserts a count of ZERO must never be narrowed by configuration.** So the
-    region level is DISCOVERED, once, by listing one level with a delimiter.
+    CloudTrail's layout is `.../CloudTrail/{region}/{YYYY}/{MM}/{DD}/`, and the configured
+    archive URI stops above the region, so that level is discovered by one delimited listing. A
+    gate that asserts ZERO must never be narrowed by configuration. A prefix whose children are
+    years already names a region and is used as given.
 
-    A prefix that already names a region is honoured as given: its immediate
-    children are years, and the whole archive is then that single partition.
-    That is the shape `tests/test_autonomy.py` fixtures use and the shape a
-    single-region trail would be configured with, and neither should have to
-    change to be read correctly.
-
-    An unlistable or empty level yields the prefix itself, so the caller's
-    "no objects" branch — not this one — is what raises
-    :class:`ArchiveMissingError`. Deciding "there is no trail" from a listing
-    that returned no common prefixes would put that judgement in two places.
+    An empty level yields the prefix itself, so the caller's "no objects" branch is the one place
+    that raises :class:`ArchiveMissingError`.
     """
     base = prefix.rstrip("/")
     children: list[str] = []
@@ -369,16 +251,12 @@ def date_partitions(client: Any, *, bucket: str, prefix: str) -> tuple[str, ...]
 
 
 def literal_needle(value: str) -> bytes | None:
-    """``value`` as a byte needle for :func:`iter_archive_records`, or `None`
-    when its raw-JSON spelling cannot be proven to contain it literally.
+    r"""``value`` as a byte needle for :func:`iter_archive_records`, or `None` when its raw-JSON
+    spelling cannot be proven to contain it literally.
 
-    A JSON encoder is free to escape any character as ``\\uXXXX``, must
-    escape ``"``, ``\\`` and control characters, and may escape ``/`` as
-    ``\\/``. :func:`_needle_rules_out` falls through on ``\\u`` and — for a
-    needle holding ``/`` — on ``\\/``, so the only characters left that could
-    hide a match are the ones that MUST be escaped. A value carrying one of
-    those, or anything outside printable ASCII, gets no needle: an unfiltered
-    read is slower, never wrong (`alpha-engine-config-I11448`).
+    :func:`_needle_rules_out` already falls through on ``\u`` and ``\/``, so only a character
+    JSON MUST escape could hide a match. A value with one of those, or anything outside printable
+    ASCII, gets no needle: an unfiltered read is slower, never wrong.
     """
     if not value or not value.isascii() or not value.isprintable():
         return None
@@ -388,17 +266,12 @@ def literal_needle(value: str) -> bytes | None:
 
 
 def _needle_rules_out(raw: bytes, needle: bytes) -> bool:
-    """Whether NO record in the decompressed object ``raw`` can carry a JSON
-    string whose decoded value contains ``needle``.
+    r"""Whether NO record in the decompressed object ``raw`` can carry a JSON string whose decoded
+    value contains ``needle``.
 
-    A strict NECESSARY condition, never a heuristic, because the readers it
-    serves assert a count of zero and a false skip is a gate reading clean
-    because it could not see. A decoded string holding ``needle`` is spelled
-    in the raw text either literally or with at least one escape; every escape
-    that can spell a :func:`literal_needle` character is ``\\u`` or, for
-    ``/``, ``\\/``. So an object is ruled out only when the needle is absent
-    AND neither escape is present. A stray ``\\\\u`` (an escaped backslash
-    before a ``u``) also falls through — the conservative direction.
+    A strict necessary condition, because a false skip is a zero-asserting gate that reads clean.
+    An object is ruled out only when the needle is absent AND no escape that could spell one of
+    its characters is present: ``\u``, or ``\/`` for a needle holding ``/``.
     """
     if needle in raw:
         return False
@@ -410,14 +283,11 @@ def _needle_rules_out(raw: bytes, needle: bytes) -> bool:
 def _fetch_records(
     client: Any, *, bucket: str, key: str, needle: bytes | None = None
 ) -> list[dict[str, Any]] | None:
-    """One archive object's records. The unit of work a worker thread does.
+    """One archive object's records: the unit of work a worker thread does.
 
-    With ``needle``, an object :func:`_needle_rules_out` excludes returns
-    `None` before `json.loads` — the per-day floor measured 2026-09-23 at
-    ~12 s of GIL-bound decode over ~465k records (`alpha-engine-config-I11448`).
-    The bytes are still gunzipped (CRC-checked) and UTF-8 decoded first, so a
-    truncated or mis-encoded object still raises rather than being skipped;
-    only an object that decodes cleanly and cannot hold a match is.
+    With ``needle``, an object :func:`_needle_rules_out` excludes returns `None` before the
+    costly `json.loads`. It is still gunzipped and UTF-8 decoded first, so a truncated object
+    raises rather than being skipped.
     """
     body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
     raw = gzip.decompress(body)
@@ -428,31 +298,18 @@ def _fetch_records(
     return list(payload.get("Records") or [])
 
 
-# ── alpha-engine-config-I11792: a per-calendar-day result cache ────────────
-# Every month-to-date board render re-downloaded every closed day of the
-# month — ~95 MB compressed per day, measured 2026-10-05 over 09-20..10-04
-# (86–106 MB/day, 831–3,244 objects/day) — so a late-month render pulled
-# 2–3 GB of archive to re-derive answers that cannot have changed. That is
-# billed S3 internet egress from a GitHub-hosted runner. A CLOSED day's kept
-# records are a pure function of (the day's object set, the keep predicate,
-# the needle), so they are read once and stored as one small JSON document.
+# ── A per-calendar-day result cache (alpha-engine-config-I11792) ────────────
+# A CLOSED day's kept records depend only on the day's object set, the keep predicate and the
+# needle. Without a cache every month-to-date render re-downloaded every closed day, about 95 MB
+# each, as billed S3 egress.
 
-#: A day is cacheable only once it is at least this many days before TODAY
-#: (UTC): ``day <= today - CACHE_CLOSED_AFTER_DAYS``. CloudTrail files each
-#: object under the UTC date it was DELIVERED, so no new object lands in a
-#: day's folder once that day has ended — measured 2026-10-05, the latest PUT
-#: into each of 09-28..10-04 was between 23:55:54 and 23:59:31 of the same
-#: day. Delivery is documented as typically ~5 minutes and NOT guaranteed, so
-#: the margin is a whole day of slack past "the day has ended" (today-1 would
-#: cache yesterday minutes after midnight, while S3 PUTs for 23:5x deliveries
-#: may still be landing), never a tolerance being leaned on. It is also not
-#: the only guard: every read re-lists the day and a cached entry is used only
-#: when the listed key set matches the one it was computed from, so an object
-#: that does arrive late invalidates the entry instead of being missed.
+#: A day is cacheable once ``day <= today - CACHE_CLOSED_AFTER_DAYS`` (UTC). CloudTrail files an
+#: object under the UTC date it was DELIVERED, so no new object should land once a day has ended;
+#: the extra day is slack. Every read also re-lists the day and uses an entry only when the key set
+#: matches, so a late object invalidates the entry instead of being missed.
 CACHE_CLOSED_AFTER_DAYS = 2
 
-#: Bumped whenever the cached document's shape or meaning changes; a reader
-#: ignores every document carrying any other value.
+#: Bump whenever the cached document's shape or meaning changes; a reader ignores every other value.
 _CACHE_SCHEMA = 1
 
 
@@ -464,9 +321,8 @@ class DayCache(Protocol):
     def put(self, scope: str, day: dt.date, document: dict[str, Any]) -> None: ...
 
 
-#: The two bytes every gzip member starts with (RFC 1952). A JSON document
-#: cannot begin with them, so :meth:`S3DayCache.get` reads both the gzipped
-#: documents :meth:`S3DayCache.put` writes and the plain ones written before.
+#: The first two bytes of every gzip member (RFC 1952). No JSON document can begin with them, so
+#: :meth:`S3DayCache.get` can read both gzipped documents and older plain ones.
 _GZIP_MAGIC = b"\x1f\x8b"
 
 
@@ -479,10 +335,8 @@ class S3DayCache:
     """A :class:`DayCache` over ``s3://{bucket}/{prefix}``.
 
     One object per (scope, day):
-    ``{prefix}/v{schema}/{sha256(scope)[:24]}/{YYYY}/{MM}/{DD}.json``. The
-    scope is hashed into the key so a scope carrying a bucket or object key
-    never shapes a path, and is stored verbatim in the document so a reader
-    can refuse a collision rather than trust the hash.
+    ``{prefix}/v{schema}/{sha256(scope)[:24]}/{YYYY}/{MM}/{DD}.json``. The scope is hashed so it
+    never shapes a path, and stored verbatim so a reader can refuse a collision.
     """
 
     client: Any
@@ -508,15 +362,9 @@ class S3DayCache:
         return document if isinstance(document, dict) else None
 
     def put(self, scope: str, day: dt.date, document: dict[str, Any]) -> None:
-        # Gzipped (`alpha-engine-config-I12793`): the board role reads every
-        # closed day of the month back on every render, from a GitHub-hosted
-        # runner, so each stored byte is billed internet egress twice a day.
-        # A cached day is hundreds to thousands of near-identical CloudTrail
-        # records; measured 2026-10-28 on the 2026-10-25 document, 2,454,132
-        # bytes of JSON gzip to 201,608. `mtime=0` keeps the body a pure
-        # function of the document. The key keeps its `.json` name so the
-        # plain documents already stored stay readable: `get` tells the two
-        # apart by the gzip magic, which no JSON text can begin with.
+        # Gzipped because each stored byte is billed egress on every render, and it shrinks about
+        # twelvefold. `mtime=0` keeps the body a pure function of the document. The key keeps its
+        # `.json` name so plain documents already stored stay readable.
         payload = json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
         self.client.put_object(
             Bucket=self.bucket,
@@ -536,13 +384,10 @@ def _is_missing_key(exc: Exception) -> bool:
 
 
 def configured_day_cache(client: Any) -> S3DayCache | None:
-    """The day cache ``CRUCIBLE_CLOUDTRAIL_DAY_CACHE`` names, or `None`.
+    """The day cache ``CRUCIBLE_CLOUDTRAIL_DAY_CACHE`` names, or `None` for no cache.
 
-    Unset means no cache — the uncached read, exactly as before. It is a
-    per-workflow setting, never a default, because each scheduled identity
-    may write only its OWN prefix: the board role caches under the
-    ``board/`` prefix it already owns. A cache one identity writes and
-    another grades from would let the writer shape the reader's answer.
+    Set per workflow, never by default: each scheduled identity caches only under its OWN prefix.
+    A cache one identity writes and another grades from would let the writer shape the answer.
     """
     from crucible.config import settings  # noqa: PLC0415 - avoid an import cycle at module load
 
@@ -564,10 +409,8 @@ def _cached_day(
 ) -> tuple[list[dict[str, Any]], int, int] | None:
     """A cached day's (records, scanned, prefiltered), or `None` to rescan.
 
-    Every field is checked against what THIS read just listed. The coverage
-    decision is never taken from the cache — ``objects_by_day`` comes from the
-    live listing — and a document computed over a different object set (a
-    late delivery, a different region set) is a miss, not a hit.
+    Every field is checked against what THIS read just listed; a document computed over a
+    different object set is a miss.
     """
     if not isinstance(document, dict):
         return None
@@ -618,69 +461,35 @@ def iter_archive_records(
 ) -> ArchiveRead:
     """Every CloudTrail record delivered for the calendar days in the window.
 
-    The archive's layout is `.../CloudTrail/{region}/{YYYY}/{MM}/{DD}/*.json.gz`,
-    so the region partitions are resolved once (:func:`date_partitions`) and the
-    window is then walked one calendar day at a time, each day's objects listed
-    under their own prefix. Listing the whole trail and filtering client-side
-    would work and would also read years of objects to answer a question about
-    a handful of weeks.
+    The region partitions are resolved once (:func:`date_partitions`), then each day is listed
+    under its own prefix and its objects fetched concurrently. Calendar days, not trading days (a
+    §4.12 exception): a gate that skipped weekends would skip the hours when a Saturday run is
+    repaired by hand.
 
-    Calendar days, not trading days — one of §4.12's exhaustive exceptions.
-    CloudTrail delivers on wall-clock time, and a gate that skipped weekends
-    would skip precisely the hours when a Saturday run is repaired by hand.
+    **Coverage is reported PER DAY.** :attr:`ArchiveRead.objects_by_day` has a key for every day
+    in the window, including the empty ones, and the caller decides what a hole means.
 
-    **Coverage is reported PER DAY, and that is the point.** A single count
-    over the whole window cannot tell "the trail covered every day and nobody
-    touched anything" from "the trail started on Tuesday". Only the caller can
-    decide what a hole means, but it cannot decide what it never sees, so
-    :attr:`ArchiveRead.objects_by_day` carries a key for every calendar day in
-    the window — including the ones that yielded nothing.
+    **``keep`` filters as each object is decoded**, so peak memory is the size of the answer; a
+    fortnight is about 6.5M records. ``records_scanned`` still counts everything decoded.
 
-    **``keep`` filters per object, before anything accumulates.** Measured
-    2026-09-03 against the production archive at ~1,123 objects and ~181k
-    records a day; restated 2026-09-23 (`alpha-engine-config-I11448`) at
-    ~1,750 objects, 74–98 MB compressed and ~465k records a day, so a
-    fortnight is ~6.5M records and far more resident dicts than a runner
-    holds if every record is kept. The gate wants the mutating records that
-    name a v2 resource — a handful — so the predicate is applied as each
-    object is decoded and peak memory is the size of the ANSWER rather than
-    the size of the archive. ``records_scanned`` still counts everything read,
-    because "how much was looked at" is half of what makes the count credible.
+    **``needle`` skips whole objects before `json.loads`.** It is an ASCII byte string (build it
+    with :func:`literal_needle`) that every record ``keep`` accepts is PROVEN to carry literally
+    in its raw JSON. The proof is the caller's: a needle ``keep`` does not imply makes a
+    zero-asserting read blind. A skipped object counts in ``objects_by_day`` and
+    :attr:`ArchiveRead.objects_prefiltered`, not in ``records_scanned``.
 
-    Objects within one day are fetched concurrently: the work is a few hundred
-    milliseconds of S3 round-trip each and nothing else, and sequentially a
-    fortnight took ~20 minutes — past the board job's timeout, which is a
-    measurement failing for a reason that has nothing to do with what is being
-    measured.
+    **``cache`` + ``cache_scope`` reuse a CLOSED day's kept records.** ``cache_scope`` names
+    exactly what ``keep`` and ``needle`` select: two predicates never share a scope, and a
+    predicate whose meaning changes must change its scope. ``keep`` is required with a cache.
+    Three properties hold:
 
-    **``needle`` skips whole objects before `json.loads`** — an ASCII byte
-    string (build it with :func:`literal_needle`) that every record ``keep``
-    accepts is PROVEN to carry literally in its raw JSON. It is the caller's
-    proof, not this function's: a needle ``keep`` does not imply turns a
-    zero-asserting read into one that cannot see. An object it rules out
-    still counts in ``objects_by_day`` (it was delivered and read) and in
-    :attr:`ArchiveRead.objects_prefiltered`, but its records are never
-    decoded, so ``records_scanned`` counts only the records of objects that
-    were.
-
-    **``cache`` + ``cache_scope`` reuse a CLOSED day's kept records**
-    (`alpha-engine-config-I11792`). ``cache_scope`` is the caller's name for
-    exactly what ``keep`` and ``needle`` select — two different predicates
-    must never share a scope, and a predicate whose meaning changes must
-    change its scope. Both are required, and ``keep`` must be given: caching
-    an unfiltered day would store the whole archive. Three properties hold:
-
-    * the day is ALWAYS listed, and ``objects_by_day`` always comes from that
-      listing, so a cached day can never turn an uncovered day into a covered
-      one — a day with no delivered objects is never looked up or stored;
-    * a cached day is used only when its stored key set matches the listing
-      (count and digest), so a late delivery is a miss, never a stale hit;
-    * only a day ``<= today - CACHE_CLOSED_AFTER_DAYS`` (UTC) is ever read
-      from or written to the cache — today and yesterday are always scanned.
+    * the day is ALWAYS listed, so a cached day can never cover for an uncovered one;
+    * a cached day is used only when its stored key set matches the listing (count and digest);
+    * only a day ``<= today - CACHE_CLOSED_AFTER_DAYS`` (UTC) is read from or written to the
+      cache.
 
     A failed cache read or write falls back to the scan and is reported in
-    :attr:`ArchiveRead.cache_failures`; a cache can make a read cheaper, never
-    different.
+    :attr:`ArchiveRead.cache_failures`.
     """
     use_cache = cache is not None and bool(cache_scope) and keep is not None
     if cache is not None and not use_cache:
@@ -774,19 +583,10 @@ def iter_archive_records(
 
 
 def trailing_calendar_month(render_day: dt.date) -> tuple[dt.date, dt.date]:
-    """The trailing calendar month for ``render_day``: month-to-date.
+    """``[first day of render_day's month, render_day]``, inclusive: month-to-date.
 
-    `alpha-engine-config-I10416`: the standing monthly reading is a
-    CALENDAR window (one of §4.12's exhaustive trading-days exceptions —
-    CloudTrail windows), not a trading-day one, for the same reason
-    :func:`iter_archive_records` walks calendar days: the archive delivers on
-    wall-clock time and an operator apply on a Saturday must count.
-
-    ``[first day of render_day's month, render_day]``, inclusive of both
-    ends — month-to-date rather than the PRIOR completed month, so the board
-    reads today's accumulation rather than a number that is up to a month
-    stale. A caller wanting the fully-closed prior month passes the last day
-    of that month as ``render_day``.
+    A CALENDAR window (a §4.12 exception), because the archive delivers on wall-clock time. For a
+    closed month pass its last day as ``render_day``.
     """
     return render_day.replace(day=1), render_day
 
@@ -806,46 +606,19 @@ def count_operator_actions(
 ) -> OperatorActionCount:
     """Count human-originated mutating calls against v2 over the window.
 
-    ``client`` is an S3 client. There is no CloudTrail client here and there
-    is not meant to be one: the API this gate is forbidden to use is the only
-    thing a CloudTrail client would be for. ``cfn`` is a SEPARATE, optional
-    CloudFormation client — forwarded to :func:`machine_principals` for the
-    allowlist derivation, substitutable in tests the same way ``client`` is;
-    it defaults to `machine_principals`'s own lazily-constructed client, so a
-    production caller (`crucible.gate._clause_zero_human_mutating_calls`)
-    passes none.
+    ``client`` is an S3 client; there is deliberately no CloudTrail client (see the module
+    docstring). ``cfn`` is an optional CloudFormation client for :func:`machine_principals`.
 
-    ``reserved`` is `alpha-engine-config-I10416`'s §11 row 9 exclusion list —
-    CloudTrail `eventName`s that are human-originated and mutating and are
-    excluded anyway: IB Gateway paper re-auth, privileged SSO actions,
-    rulings on holdout unseal and trader release pin. It is CONFIG
-    (`crucible.config.Settings.autonomy_reserved_events`), never hardcoded
-    here — this function only applies whatever set a caller hands it, and
-    the default is empty, so a caller that passes nothing gets the prior,
-    unreserved behaviour exactly. Applied AFTER the machine-principal
-    allowlist, on the event's OWN `eventName` regardless of who the
-    principal was, so a reserved action never has to also be a registered
-    machine principal to be excluded.
+    ``reserved`` holds CloudTrail `eventName`s that are excluded although human and mutating (§11
+    row 9). It is config (`crucible.config.Settings.autonomy_reserved_events`), applied on the
+    event's own name after the machine allowlist, and empty by default.
 
-    **Coverage is asserted PER CALENDAR DAY.** A window total greater than
-    zero says only that the trail existed for SOME of it, and a count read
-    from a covered fraction reads exactly like a count read from the whole —
-    the §11 risk 8 failure with a different cause. Measured 2026-09-03: the
-    fleet trail was created 2026-09-01, so a phase-2 window of
-    2026-08-26..2026-09-02 had six of eight days with nothing delivered, and
-    the count taken over it would have been presented as a full-window figure.
-    Any uncovered day therefore raises :class:`ArchiveMissingError` NAMING the
-    days, which the gate renders as UNMEASURABLE — the honest answer until the
-    trail has the window's worth of history.
+    **Coverage is asserted PER CALENDAR DAY.** Any uncovered day raises
+    :class:`ArchiveMissingError` naming it, because a count over part of a window reads exactly
+    like a count over all of it.
 
-    **``cache`` stores the RAW candidates, never the count**
-    (`alpha-engine-config-I11792`). What a closed day caches is the
-    mutating, ``marker``-naming records :func:`iter_archive_records` kept —
-    before the machine-principal allowlist and ``reserved`` are applied. Both
-    of those are per-caller and change with config (a role added to the
-    stack, an operator-declared reservation), so they are applied fresh to
-    every read, cached day or not; a cached filtered count would silently
-    keep yesterday's answer to a question whose terms changed.
+    **``cache`` stores the RAW candidates, never the count.** The machine allowlist and
+    ``reserved`` change with config, so they are applied fresh on every read.
     """
     if not bucket:
         raise ArchiveMissingError(
@@ -856,9 +629,7 @@ def count_operator_actions(
         )
 
     def _is_candidate(record: dict[str, Any]) -> bool:
-        # An ABSENT `readOnly` counts as mutating. CloudTrail omits the field
-        # for some services, and defaulting the unknown to read-only would
-        # drop exactly the events nobody has classified yet.
+        # An ABSENT `readOnly` counts as mutating: CloudTrail omits the field for some services.
         return record.get("readOnly") is not True and _touches(record, marker)
 
     read = iter_archive_records(
@@ -869,8 +640,8 @@ def count_operator_actions(
         end=end,
         keep=_is_candidate,
         cache=cache,
-        # Names `_is_candidate` exactly: its only parameter is ``marker``.
-        # Bump the version whenever `_is_candidate` or `_touches` changes.
+        # Names `_is_candidate` exactly. Bump the version whenever `_is_candidate` or `_touches`
+        # changes.
         cache_scope=f"operator-candidates/v1/marker={marker}",
         today=today,
     )
@@ -887,19 +658,13 @@ def count_operator_actions(
             "would report a fraction of the window as if it were the whole. "
             "UNMEASURABLE, not zero."
         )
-    # Derived ONCE per call, after the archive-coverage checks above rather
-    # than per candidate record: a bad bucket or an uncovered window must
-    # raise on the archive alone, with no CloudFormation call in between, and
-    # the read.records this loop walks is already the "a handful" set
-    # `_is_candidate` filtered down to — one stack read for all of them.
+    # Derived ONCE per call, after the coverage checks, so a bad bucket or an uncovered window
+    # raises with no CloudFormation call in between.
     principals = machine_principals(cfn)
     actions: list[OperatorAction] = []
     for raw_record in read.records:
-        # `alpha-engine-config-I10045` row 12: validated only HERE, on the
-        # already-filtered KEPT records (a handful) — not on every scanned
-        # record, which stays a raw dict on the memory/throughput-critical
-        # hot path `_is_candidate`/`_touches` walk (`CloudTrailRecord`'s
-        # own docstring names the measured cost of doing otherwise).
+        # Validated only here, on the few kept records: validating every scanned record would be too
+        # slow (`CloudTrailRecord`'s docstring has the measured cost).
         record = CloudTrailRecord.model_validate(raw_record)
         name, kind = _principal(record)
         if name in principals:
@@ -925,31 +690,18 @@ def count_operator_actions(
     )
 
 
-# ── alpha-engine-config-I10608: which pointer flips were HUMAN ─────────────
-# Brian's ruling 2026-09-12 (option (a)): the autonomy window restarts on a
-# human-originated change only. A release-pointer flip written by a stack
-# machine principal — `deploy.yml` under `DeployRole` — IS the autonomy the
-# phase certifies, not an interruption of it, so it must not restart the
-# window. Only the pointer's OWN writer can settle that, and the pointer
-# document carries no writer: `releases/current` is a deterministic
-# `release.json` reference (`alpha-engine-config-I9786`), identical whoever
-# put it there. So the writer is read from the same CloudTrail S3 archive
-# this module already walks, never inferred from the document.
+# ── Which pointer flips were HUMAN (alpha-engine-config-I10608) ─────────────
+# The autonomy window restarts on a human-originated change only: a release-pointer flip written
+# by a stack machine principal IS the autonomy the phase certifies. The pointer document names no
+# writer, so the writer is read from the CloudTrail archive.
 
-#: The S3 API calls that can move `releases/current`. `PutObject` is what
-#: `crucible.release` issues; the other two are included because a gate whose
-#: attribution set is narrower than the API surface fails in the direction
-#: that reads clean — a flip written by a call this set does not name would
-#: be UNATTRIBUTABLE, which is handled, rather than silently absent.
+#: The S3 calls that can move `releases/current`. `crucible.release` issues `PutObject`; the others
+#: are here because an attribution set narrower than the API would let a flip go unseen.
 _POINTER_WRITE_EVENTS = frozenset({"PutObject", "CopyObject", "CompleteMultipartUpload"})
 
-#: How far apart the pointer object's `LastModified` and the CloudTrail
-#: `eventTime` for the same write may sit and still be the same event. Both
-#: are second-granularity and stamped by the same service within one request,
-#: so seconds is the real distance; five minutes is slack, not a tolerance
-#: being leaned on. Its ONLY use is deciding whether the flip we can see
-#: (`HeadObject`) is the flip we attributed — a flip with no matching record
-#: is treated as human by the caller.
+#: How far apart the pointer's `LastModified` and the CloudTrail `eventTime` may sit and still be
+#: the same write. The real distance is seconds. Only decides whether the flip we see is the flip we
+#: attributed; one with no matching record is treated as human by the caller.
 POINTER_ATTRIBUTION_TOLERANCE = dt.timedelta(minutes=5)
 
 
@@ -968,15 +720,9 @@ class PointerWrite:
 class PointerAttribution:
     """What the archive could say about who has moved the pointer.
 
-    ``unattributable`` is a REASON string when the archive could not settle
-    the question and `None` when it could. It is never an empty answer
-    dressed as a clean one: the caller
-    (`crucible.gate._last_system_change`) turns any reason at all into
-    "treat the flip as human", which restarts the window and keeps the
-    clause UNMET for longer. Over-counting human changes is the safe
-    direction for a clause asserting a count of zero — the same direction
-    :func:`_touches` chose, and the inverse of a gate that reads clean
-    because it could not see.
+    ``unattributable`` is a REASON string when the archive could not settle it, else `None`. The
+    caller (`crucible.gate._last_system_change`) treats any reason as "human", which restarts the
+    window: the safe direction for a clause asserting zero.
     """
 
     writes: tuple[PointerWrite, ...]
@@ -1001,26 +747,16 @@ def attribute_pointer_writes(
 ) -> PointerAttribution:
     """Who wrote ``object_key`` in ``(since, until]``, from the archive.
 
-    ``bucket``/``prefix`` locate the CloudTrail archive;
-    ``object_bucket``/``object_key`` are the v2 store's bucket and the
-    pointer's FULL key (`S3Store._s3_key(POINTER_KEY)`), matched against the
-    record's own `requestParameters` rather than by substring — this is the
-    one read in this module asking about a single named object, and
-    :func:`_touches`'s deliberately broad substring scan would match any
-    record that merely mentions the key.
+    ``bucket``/``prefix`` locate the archive; ``object_bucket``/``object_key`` are the store's
+    bucket and the pointer's FULL key, matched against the record's `requestParameters` rather
+    than by substring.
 
-    ``since`` is the floor the answer has to beat: the stack's last apply,
-    which is human today and already starts the window. A pointer write at or
-    before it cannot move the start, so the scan walks calendar days BACKWARD
-    from ``until`` and stops at the first day carrying a human write — the
-    latest human write is on the newest day that has one, and nothing older
-    can change the answer. On a system flipping the pointer daily that is one
-    day of archive, not the whole span.
+    ``since`` is the stack's last apply, which already starts the window. The scan walks BACKWARD
+    from ``until`` and stops at the first day with a human write, because nothing older can
+    change the answer.
 
-    A day the trail delivered nothing for is `unattributable`, not "no writes
-    that day": a trail always delivers, so an empty day means the trail does
-    not cover it, and counting a gap as silence is the §11 risk 8 failure
-    with a different cause.
+    A day the trail delivered nothing for is `unattributable`, not "no writes that day": a trail
+    always delivers, so an empty day is uncovered.
     """
     if not bucket:
         raise ArchiveMissingError(
@@ -1038,17 +774,12 @@ def attribute_pointer_writes(
             return False
         return str(params.get("key") or "").lstrip("/") == object_key
 
-    # `alpha-engine-config-I11448`: ``_is_pointer_write`` accepts a record
-    # only when ``str(requestParameters.key).lstrip("/") == object_key``. The
-    # key is a letter-bearing path, so no JSON number, bool, null, list or
-    # object stringifies to it: the value is a JSON STRING whose decoded text
-    # ends with ``object_key``, which :func:`literal_needle` then proves is
-    # spelled literally in the raw bytes unless an escape (which
-    # `_needle_rules_out` falls through on) is present. `None` — unfiltered
-    # — for a key that proof does not cover.
+    # ``_is_pointer_write`` accepts a record only when its key's decoded text ends with
+    # ``object_key``. A letter-bearing path can only be a JSON string, so :func:`literal_needle`
+    # proves the raw bytes carry it. `None` (unfiltered) when that proof does not cover the key.
     needle = literal_needle(object_key)
-    # Names `_is_pointer_write` and the needle exactly (I11792). The machine
-    # allowlist is applied below, on every read, never cached.
+    # Names `_is_pointer_write` and the needle exactly. The machine allowlist is applied below on
+    # every read, never cached.
     scope = (
         f"pointer-writes/v1/events={','.join(sorted(_POINTER_WRITE_EVENTS))}"
         f"/bucket={object_bucket}/key={object_key}/needle={needle!r}"
@@ -1104,8 +835,8 @@ def attribute_pointer_writes(
                     records_scanned=records_scanned,
                 )
             if principals is None:
-                # Derived lazily and ONCE: a span with no pointer write at all
-                # must not require a CloudFormation call to answer.
+                # Derived lazily and ONCE: a span with no pointer write needs no CloudFormation
+                # call.
                 principals = machine_principals(cfn)
             name, kind = _principal(record)
             write = PointerWrite(
@@ -1143,9 +874,9 @@ def attribute_pointer_writes(
 
 
 def _pointer_event_instant(event_time: str) -> dt.datetime | None:
-    """A CloudTrail `eventTime` as a UTC instant, or `None` if it will not
-    parse. Mirrors `crucible.gate._event_instant` rather than importing it —
-    that module imports this one, not the other way round."""
+    """A CloudTrail `eventTime` as a UTC instant, or `None` if it will not parse. Mirrors
+    `crucible.gate._event_instant`, which cannot be imported: that module imports this one.
+    """
     try:
         parsed = dt.datetime.fromisoformat(event_time.replace("Z", "+00:00"))
     except (ValueError, AttributeError):
@@ -1155,31 +886,15 @@ def _pointer_event_instant(event_time: str) -> dt.datetime | None:
     return parsed.astimezone(dt.UTC)
 
 
-# ── alpha-engine-config-I10609: which stack applies were HUMAN ─────────────
-# Brian ruled option (a) on `alpha-engine-config-I10609`: the `crucible-v2`
-# CloudFormation apply is automated on merge under a least-privilege machine
-# role, as five sibling stacks in `nous-ergon-ops` already are. That makes
-# "who applied the stack" exactly the question :func:`attribute_pointer_writes`
-# answers for the release pointer, and it has to be answered the same way —
-# from the archive — because `DescribeStacks` reports WHEN the stack last
-# changed and never WHO changed it. A stack carries no writer any more than
-# the pointer document does.
-#
-# The machine allowlist needs no extension to cover the new role: it is
-# DERIVED from the stack's own `AWS::IAM::Role` resources
-# (:func:`machine_principals`), and the apply role is declared IN that
-# template, so it joins the allowlist the moment the stack is applied. No
-# role name is written into this public tree, here or anywhere else.
+# ── Which stack applies were HUMAN (alpha-engine-config-I10609) ─────────────
+# The stack apply runs on merge under a machine role. `DescribeStacks` reports WHEN the stack last
+# changed and never WHO changed it, so the answer comes from the archive, as it does for the release
+# pointer. The apply role is declared in the stack's own template, so :func:`machine_principals`
+# already covers it.
 
-#: The CloudFormation calls that can change a stack. Broad on purpose, for
-#: the same reason `_POINTER_WRITE_EVENTS` is: an attribution set narrower
-#: than the API surface fails in the direction that reads clean, and an apply
-#: performed by a call this set does not name is UNATTRIBUTABLE — handled by
-#: the caller as HUMAN — rather than silently absent. `CreateChangeSet` is
-#: included although it changes nothing by itself: it is mutating, it names
-#: the stack, and `count_operator_actions` already counts it as a human
-#: action, so excluding it here would make the two readings disagree about
-#: the same event.
+#: The CloudFormation calls that can change a stack. Broad for the same reason as
+#: `_POINTER_WRITE_EVENTS`. `CreateChangeSet` changes nothing by itself, but
+#: `count_operator_actions` counts it as a human action and the two readings must agree.
 _STACK_APPLY_EVENTS = frozenset(
     {"CreateStack", "UpdateStack", "ExecuteChangeSet", "CreateChangeSet", "DeleteStack"}
 )
@@ -1187,27 +902,15 @@ _STACK_APPLY_EVENTS = frozenset(
 #: The service the calls above are recorded under.
 _CLOUDFORMATION_SOURCE = "cloudformation.amazonaws.com"
 
-#: How far apart the stack's own change instant and the CloudTrail
-#: `eventTime` for the call that caused it may sit and still be the same
-#: event. Wider than `POINTER_ATTRIBUTION_TOLERANCE` and for a measured
-#: reason: the stack instant `crucible.gate._stack_last_updated` reports is
-#: the newest RESOURCE settle time, which trails `ExecuteChangeSet` by the
-#: length of the apply — 2-4 minutes for this template, and
-#: `nous-ergon-ops`'s own stack detector calls an apply STUCK rather than in
-#: flight at ten. Fifteen minutes is past the longest apply the fleet treats
-#: as healthy; it is slack, not a tolerance being leaned on.
+#: How far apart the stack's change instant and the CloudTrail `eventTime` that caused it may sit.
+#: Wider than `POINTER_ATTRIBUTION_TOLERANCE` because `crucible.gate._stack_last_updated` reports
+#: the newest RESOURCE settle time, which trails `ExecuteChangeSet` by the length of the apply (2-4
+#: minutes here; over ten is treated as stuck).
 STACK_APPLY_ATTRIBUTION_TOLERANCE = dt.timedelta(minutes=15)
 
-#: How many calendar days back the apply attribution will walk before giving
-#: up and answering UNATTRIBUTABLE. The pointer read needs no such bound —
-#: its floor is the stack apply, which is by construction recent. This read's
-#: floor is the stack's CREATION, which recedes without limit as machine
-#: applies accumulate, so an unbounded walk would read months of archive
-#: inside the board job's timeout (one production day measured 2026-09-23 at
-#: ~1,750 objects and 28.5 s wall unfiltered at `_ARCHIVE_WORKERS`
-#: concurrency, `alpha-engine-config-I11448`). Reaching the bound resolves
-#: to UNATTRIBUTABLE, which the caller reads as HUMAN — the strict direction,
-#: never "no human applied it".
+#: How many calendar days back the apply attribution walks before answering UNATTRIBUTABLE, which
+#: the caller reads as HUMAN. Needed because this walk's floor is the stack's CREATION, so it would
+#: otherwise read months of archive inside the board job's timeout.
 _STACK_ATTRIBUTION_MAX_DAYS = 45
 
 
@@ -1224,15 +927,8 @@ class StackApply:
 
 @dataclass(frozen=True)
 class StackApplyAttribution:
-    """What the archive could say about who has applied the stack.
-
-    ``unattributable`` is a REASON string when the archive could not settle
-    the question and `None` when it could — the same contract
-    :class:`PointerAttribution` carries, and for the same reason: the caller
-    (`crucible.gate._human_stack_apply`) turns any reason at all into "treat
-    the apply as human", which restarts the autonomy window and keeps the
-    clause UNMET for longer. Over-counting human changes is the safe
-    direction for a clause asserting a count of zero.
+    """What the archive could say about who has applied the stack. ``unattributable`` works as in
+    :class:`PointerAttribution`; the caller is `crucible.gate._human_stack_apply`.
     """
 
     applies: tuple[StackApply, ...]
@@ -1245,12 +941,9 @@ class StackApplyAttribution:
 def _names_stack(record: dict[str, Any], stack_name: str) -> bool:
     """Whether ``record``'s `requestParameters` name ``stack_name``.
 
-    Matched on the parameter rather than by substring — `_touches`'s
-    deliberately broad scan would match any record merely mentioning the
-    stack — and accepting both spellings, because `ExecuteChangeSet` names
-    the stack by ARN where `UpdateStack` names it bare. A matcher that
-    compared only the bare name would attribute nothing on the one call that
-    actually applies a template.
+    Accepts both spellings, because `ExecuteChangeSet` names the stack by ARN where `UpdateStack`
+    names it bare. Matched on the parameter, not by substring, which would match any mention of
+    the stack.
     """
     params = record.get("requestParameters")
     if not isinstance(params, dict):
@@ -1273,18 +966,11 @@ def attribute_stack_applies(
 ) -> StackApplyAttribution:
     """Who applied ``stack_name`` in ``(since, until]``, from the archive.
 
-    ``bucket``/``prefix`` locate the CloudTrail archive. ``since`` is the
-    floor the answer has to beat — the stack's CREATION, whose own apply was
-    the operator bootstrap and is human by construction. The walk goes
-    BACKWARD from ``until`` and stops at the first day carrying a human
-    apply: the latest human apply is on the newest day that has one, and
-    nothing older can change the answer.
+    ``bucket``/``prefix`` locate the archive. ``since`` is the stack's CREATION, whose apply was
+    human. The walk goes BACKWARD from ``until`` and stops at the first day with a human apply.
 
-    A day the trail delivered nothing for is `unattributable`, not "nobody
-    applied the stack that day": a trail always delivers, so an empty day
-    means the trail does not cover it, and counting a gap as silence is the
-    §11 risk 8 failure with a different cause. So is running out of
-    :data:`_STACK_ATTRIBUTION_MAX_DAYS` without reaching ``since``.
+    Unattributable when a day was not delivered (the trail does not cover it) or when
+    :data:`_STACK_ATTRIBUTION_MAX_DAYS` runs out before ``since``.
     """
     if not bucket:
         raise ArchiveMissingError(
@@ -1299,17 +985,12 @@ def attribute_stack_applies(
             return False
         return _names_stack(record, stack_name)
 
-    # `alpha-engine-config-I11448`: ``_is_stack_apply`` accepts a record only
-    # when ``eventSource == _CLOUDFORMATION_SOURCE`` — a JSON STRING (no other
-    # JSON value compares equal to a str) whose decoded text IS the needle.
-    # The constant is printable ASCII with no character JSON must escape, so
-    # the raw bytes carry it literally unless a ``\u`` escape is present.
-    # The stack name would be an equally sound needle (`_names_stack` requires
-    # it as a substring of `stackName`), but measured 2026-09-21 it matched
-    # 216 of ~1,664 objects against this one's 116, and one needle suffices.
+    # ``_is_stack_apply`` accepts a record only when ``eventSource == _CLOUDFORMATION_SOURCE``. The
+    # constant has no character JSON must escape, so the raw bytes carry it literally unless a
+    # ``\u`` escape is present.
     needle = literal_needle(_CLOUDFORMATION_SOURCE)
-    # Names `_is_stack_apply` and the needle exactly (I11792). The machine
-    # allowlist is applied below, on every read, never cached.
+    # Names `_is_stack_apply` and the needle exactly. The machine allowlist is applied below on
+    # every read, never cached.
     scope = (
         f"stack-applies/v1/source={_CLOUDFORMATION_SOURCE}"
         f"/events={','.join(sorted(_STACK_APPLY_EVENTS))}/stack={stack_name}/needle={needle!r}"
@@ -1380,9 +1061,7 @@ def attribute_stack_applies(
                     records_scanned=records_scanned,
                 )
             if principals is None:
-                # Derived lazily and ONCE, exactly as the pointer read does: a
-                # span with no apply at all must not require a CloudFormation
-                # call to answer.
+                # Derived lazily and ONCE: a span with no apply needs no CloudFormation call.
                 principals = machine_principals(cfn)
             name, kind = _principal(record)
             applied = StackApply(

@@ -1,16 +1,5 @@
-"""The runner's one guarantee: a job that dies still writes its manifest.
-
-Normative source: plan §4.2, §9.2 ("A dying job flushes run.json with
-`status: failed`, its spend and cause before exit; a trap in the runner
-guarantees it") and §4.6 (a `failed` manifest is one of exactly two page
-conditions).
-
-Written before `crucible/runner.py` and seen failing.
-
-The failure path is the subject here, not the success path. "Works flawlessly
-from day 1" is proven on the failure path — a harness whose telemetry only
-appears when nothing went wrong is a harness with no telemetry at the moment
-it is needed.
+"""The runner's one guarantee: a job that dies still writes its manifest, with `status: failed`,
+its spend and its cause. The failure path is the main subject.
 """
 
 from __future__ import annotations
@@ -54,8 +43,7 @@ class TestSuccessPath:
         assert doc["outputs"][0]["key"] == "signals/2026-08-28/signals.json"
 
     def test_the_manifest_is_keyed_by_trading_day_not_calendar_date(self, tmp_path) -> None:
-        """A Saturday run writes Friday's key and records Saturday only as
-        provenance (§4.12)."""
+        """A Saturday run writes Friday's key and records Saturday only as provenance."""
         store = LocalStore(tmp_path)
         saturday = dt.datetime(2026, 8, 29, 10, 0)
 
@@ -68,9 +56,9 @@ class TestSuccessPath:
         assert not store.exists("runs/data.weekly/2026-08-29/run.json")
 
     def test_run_id_is_the_same_on_the_manifest_and_the_context(self, tmp_path) -> None:
-        """§9.2: one run_id on every log line, manifest, alert and cost row.
-        A context whose id differs from the manifest's makes the correlation
-        identity useless in exactly the case it is needed."""
+        """Logs, alerts and cost rows carry the context's run_id, so a mismatch breaks the
+        correlation.
+        """
         store = LocalStore(tmp_path)
         seen: list[str] = []
 
@@ -80,19 +68,14 @@ class TestSuccessPath:
 
 
 class TestResourceBlockIsMeasured:
-    """`alpha-engine-config-I10328`, second half. Before this,
-    `resource.spot` came from an unconditionally exported
-    `CRUCIBLE_SPOT=true` and `resource.escalated_to_on_demand` was a bare
-    `False` default -- both were the same value on every manifest ever
-    written, spot or on-demand, escalated or not. `mem_peak_mb`/
-    `disk_free_mb` were an unconditional `0.0`. None of the four is
-    permitted to be a constant any more; each must vary with what this
-    specific run actually did."""
+    """`spot`, `escalated_to_on_demand`, `mem_peak_mb` and `disk_free_mb` must be measured from this
+    run, never constants.
+    """
 
     def test_no_field_is_the_old_unconditional_constant(self, tmp_path, monkeypatch) -> None:
-        """The literal defect this fixes: run the SAME job twice, once as a
-        measured spot launch and once as a measured on-demand escalation,
-        and every `resource` field that used to be a constant differs."""
+        """The same job run on spot and then on on-demand must report different `resource`
+        values.
+        """
         store = LocalStore(tmp_path)
 
         monkeypatch.setenv("CRUCIBLE_LIFECYCLE", "spot")
@@ -107,8 +90,7 @@ class TestResourceBlockIsMeasured:
         assert spot_doc["resource"]["escalated_to_on_demand"] is False
         assert escalated_doc["resource"]["spot"] is False
         assert escalated_doc["resource"]["escalated_to_on_demand"] is True
-        # Not the old CRUCIBLE_SPOT=true / False constants regardless of
-        # which run: the two runs must actually disagree.
+        # A constant would make the two runs agree.
         assert spot_doc["resource"]["spot"] != escalated_doc["resource"]["spot"]
         assert (
             spot_doc["resource"]["escalated_to_on_demand"]
@@ -132,12 +114,9 @@ class TestResourceBlockIsMeasured:
     def test_an_unreadable_lifecycle_fails_the_run_rather_than_defaulting(
         self, tmp_path, monkeypatch
     ) -> None:
-        """`unknown` (the box shell's own IMDS curl failed) is not a value
-        crucible.runner may turn into `False` -- that would be exactly the
-        fabricated-measurement defect this fixes, wearing a new name. The
-        run fails and writes NO manifest, per repo rule 5 and rule 1: there
-        is no `resource.spot`/`escalated_to_on_demand` that isn't either
-        real or absent, and these two fields cannot be schema-omitted."""
+        """`unknown` means the box could not read its own lifecycle. The schema requires both
+        fields, so the run fails with no manifest instead of recording a made-up `False`.
+        """
         store = LocalStore(tmp_path)
         monkeypatch.setenv("CRUCIBLE_LIFECYCLE", "unknown")
 
@@ -147,9 +126,9 @@ class TestResourceBlockIsMeasured:
         assert not store.exists(manifest_key("smoke", TRADING_DAY.isoformat()))
 
     def test_mem_and_disk_are_real_measurements_not_zero(self, tmp_path, monkeypatch) -> None:
-        """Every real machine this runs on has nonzero peak RSS and nonzero
-        free disk; `0.0` on both, on every manifest ever inspected, was the
-        signature of an unconditional constant rather than a reading."""
+        """A real machine always has nonzero peak memory and free disk, so `0.0` means nothing was
+        read.
+        """
         store = LocalStore(tmp_path)
         monkeypatch.delenv("CRUCIBLE_LIFECYCLE", raising=False)
 
@@ -161,18 +140,12 @@ class TestResourceBlockIsMeasured:
 
 
 class TestCodeShaIsMeasuredNotPlaceholder:
-    """`alpha-engine-config-I10454`: every v2 manifest wrote `code_sha` as
-    forty zeros on a dispatched box — a value that validated and answered
-    nothing, half of `explain`'s answer to 'why did it do that' silently
-    absent. `resolve_code_sha` refuses rather than defaults; these tests
-    show the refusal firing, mirroring `TestResourceBlockIsMeasured`'s
-    `CRUCIBLE_LIFECYCLE=unknown` shape above.
+    """`resolve_code_sha` refuses instead of defaulting: an all-zero `code_sha` validates and says
+    nothing about which code ran.
     """
 
     def test_crucible_code_sha_env_is_used_when_set(self, tmp_path, monkeypatch) -> None:
-        """The box's dispatcher exports this from the same `releases/current`
-        sha it already reads `CRUCIBLE_RELEASE_SHA` from — a wheel install
-        has no git checkout to read it from otherwise."""
+        """A box runs an installed wheel with no git checkout, so the dispatcher exports the sha."""
         store = LocalStore(tmp_path)
         real_sha = "c" * 40
         monkeypatch.setenv("CRUCIBLE_CODE_SHA", real_sha)
@@ -185,9 +158,9 @@ class TestCodeShaIsMeasuredNotPlaceholder:
     def test_an_all_zero_crucible_code_sha_env_is_refused_not_written(
         self, tmp_path, monkeypatch
     ) -> None:
-        """A malformed export is a deploy-time defect, not a run-time one to
-        paper over: the placeholder must be refused even when it arrives
-        THROUGH the env var meant to carry the real value."""
+        """The placeholder is refused even when it arrives through the variable meant for the real
+        value.
+        """
         store = LocalStore(tmp_path)
         monkeypatch.setenv("CRUCIBLE_CODE_SHA", "0" * 40)
 
@@ -199,12 +172,7 @@ class TestCodeShaIsMeasuredNotPlaceholder:
     def test_git_unavailable_and_no_env_refuses_the_run_rather_than_defaulting(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The measured defect (I10454's issue body): a dispatched box
-        installs a wheel with no git checkout, so `git rev-parse HEAD` used
-        to fail and the runner fell back to the all-zero placeholder. It now
-        refuses instead, before any manifest write is attempted — no
-        `run.json` at all, same as `CRUCIBLE_LIFECYCLE=unknown` above, rather
-        than a manifest asserting a measurement nobody took (repo rule 5)."""
+        """With no checkout and no variable, the run stops before writing any manifest."""
         store = LocalStore(tmp_path)
         monkeypatch.delenv("CRUCIBLE_CODE_SHA", raising=False)
         monkeypatch.setenv("PATH", str(tmp_path))  # a directory with no `git` in it
@@ -215,9 +183,7 @@ class TestCodeShaIsMeasuredNotPlaceholder:
         assert not store.exists(manifest_key("smoke", TRADING_DAY.isoformat()))
 
     def test_git_is_used_when_the_env_var_is_absent(self, tmp_path, monkeypatch) -> None:
-        """The laptop/CI path: no box shell ran this process, so
-        `git rev-parse HEAD` against the tree this module ships from is the
-        real answer, and it is a real, non-placeholder 40-hex sha."""
+        """On a laptop or in CI, `git rev-parse HEAD` gives the real sha."""
         store = LocalStore(tmp_path)
         monkeypatch.delenv("CRUCIBLE_CODE_SHA", raising=False)
 
@@ -229,9 +195,7 @@ class TestCodeShaIsMeasuredNotPlaceholder:
         int(doc["code_sha"], 16)  # every character is real hex
 
     def test_a_failed_run_still_carries_a_real_code_sha(self, tmp_path, monkeypatch) -> None:
-        """The manifest guarantee holds on the failure path, and code_sha is
-        never the exception: `_minimal_failed_manifest` must carry the SAME
-        resolved value as the primary write, not recompute it."""
+        """`_minimal_failed_manifest` must carry the already resolved sha, not compute it again."""
         store = LocalStore(tmp_path)
         real_sha = "d" * 40
         monkeypatch.setenv("CRUCIBLE_CODE_SHA", real_sha)
@@ -249,9 +213,9 @@ class TestCodeShaIsMeasuredNotPlaceholder:
 
 class TestFailurePath:
     def test_an_exception_still_writes_a_failed_manifest_and_re_raises(self, tmp_path) -> None:
-        """The whole point of the runner. `try/finally`, not `try/except`:
-        the manifest is written AND the exception continues to propagate, so
-        the process exit code is non-zero and the scheduler sees a failure."""
+        """The manifest is written and the exception still propagates, so the scheduler sees a
+        failure.
+        """
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -267,9 +231,9 @@ class TestFailurePath:
         assert "RuntimeError" in doc["reason"]
 
     def test_the_reason_is_never_empty_on_failure(self, tmp_path) -> None:
-        """An exception with no message still produces an actionable reason.
-        `raise ValueError()` must not become `reason: ""` — that is the shape
-        that made three consecutive Saturday failures indistinguishable."""
+        """`raise ValueError()` must not become `reason: ""`, which makes failures
+        indistinguishable.
+        """
         store = LocalStore(tmp_path)
 
         with pytest.raises(ValueError):
@@ -287,9 +251,9 @@ class TestFailurePath:
         assert "ValueError" in doc["reason"]
 
     def test_partial_work_before_the_exception_is_still_recorded(self, tmp_path) -> None:
-        """Telemetry recorded before the failure survives it. A failed run
-        that reports zero spend and zero rows is a failed run nobody can
-        diagnose — and its cost is silently unattributed."""
+        """Losing the spend and rows recorded before the failure would leave its cost
+        unattributed.
+        """
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -309,10 +273,9 @@ class TestFailurePath:
         assert doc["cost_usd"] == pytest.approx(0.17)
 
     def test_a_keyboard_interrupt_also_writes_the_manifest(self, tmp_path) -> None:
-        """BaseException, not Exception. A spot reclamation arrives as a
-        signal, and catching only `Exception` is how the most common real
-        failure produces no manifest at all — an ABSENCE page instead of a
-        FAILURE page, with the cause discarded."""
+        """A spot reclamation arrives as a signal, so catching only `Exception` would leave no
+        manifest.
+        """
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -329,10 +292,9 @@ class TestFailurePath:
 
 class TestNoThirdState:
     def test_the_runner_cannot_be_asked_for_a_third_status(self, tmp_path) -> None:
-        """There is no API by which a job declares itself skipped or partial.
-        The status is derived from whether the callable returned or raised,
-        and nothing else — which is what makes §11.1 structural rather than a
-        rule someone has to remember."""
+        """Status comes only from whether the callable returned or raised; no job can declare itself
+        skipped or partial.
+        """
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -343,9 +305,7 @@ class TestNoThirdState:
         assert _read_manifest(store, "data.daily")["status"] == "ok"
 
     def test_the_written_manifest_always_validates(self, tmp_path) -> None:
-        """The runner validates before writing. A run that could emit a
-        non-conformant manifest defeats the schema entirely, and the failure
-        path is where an incomplete document would come from."""
+        """The runner validates before writing, on the failure path too."""
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -362,14 +322,9 @@ class TestNoThirdState:
 
 class TestCostAssertion:
     def test_cost_usd_below_the_llm_call_total_is_refused(self, tmp_path) -> None:
-        """schemas/run_manifest.v1.json's `cost_usd` description claims "the
-        runner asserts that, since a schema cannot" (a schema cannot
-        cross-reference two fields of the same document). Before this fix
-        nothing in the runner did — it only accumulated and rounded. A job
-        whose own bookkeeping (a negative `record_cost`, the plausible real
-        case: a refund, a cache-hit credit applied twice) pulls `cost_usd`
-        below what `llm_calls[].usd` itself reports must be refused at write
-        time, not discovered by a reader doing the arithmetic later."""
+        """A schema cannot compare two fields, so the runner must refuse a `cost_usd` below the
+        total of `llm_calls[].usd`, for example after a refund is recorded as a negative cost.
+        """
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -388,10 +343,8 @@ class TestCostAssertion:
                     "usd": 1.00,
                 }
             )
-            # bookkeeping bug: pulls cost_usd below the llm total while
-            # staying non-negative, so this exercises the cost_usd-vs-
-            # llm_calls cross-check specifically rather than tripping the
-            # schema's unrelated `cost_usd >= 0` minimum.
+            # Pulls cost_usd below the LLM total while staying non-negative, so the cross-check
+            # fires and not the schema's `cost_usd >= 0` minimum.
             ctx.record_cost(-0.50)
 
         with pytest.raises(ValueError, match="less than the sum of llm_calls"):
@@ -417,9 +370,9 @@ def _llm_call(**overrides) -> dict:
 
 
 class TestArmAttribution:
-    """`alpha-engine-config-I9920`: phase 5's exit gate needs provider-side
-    LLM spend reconcilable per arm. `record_llm_call` is the one writer of
-    `llm_calls[].arm_id`, stamped from the ambient `scoring_arm` scope."""
+    """Provider-side LLM spend must reconcile per arm; `record_llm_call` alone writes
+    `llm_calls[].arm_id`, from the ambient `scoring_arm` scope.
+    """
 
     def test_a_call_outside_scoring_arm_records_a_declared_null(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -443,9 +396,9 @@ class TestArmAttribution:
         assert manifest["llm_calls"][0]["arm_id"] == "r:momentum_llm:abc123"
 
     def test_scoping_restores_the_previous_arm_on_exit_not_null(self, tmp_path) -> None:
-        """Nested scoring: a call made after an inner `scoring_arm` block
-        exits is attributed back to the OUTER arm, not to nothing — a plain
-        "clear to None on exit" would misattribute it."""
+        """After an inner `scoring_arm` block exits, calls belong to the outer arm again, not to
+        none.
+        """
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -487,8 +440,7 @@ class TestArmAttribution:
         run_job("experiment.run", job, store=store, trading_day=TRADING_DAY)
 
     def test_record_llm_call_refuses_a_caller_supplied_arm_id(self, tmp_path) -> None:
-        """`arm_id` is derived, not supplied — two answers to "which arm"
-        from two layers is not a value to silently pick between."""
+        """`arm_id` is derived; accepting one from the caller would allow two answers."""
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -501,8 +453,7 @@ class TestArmAttribution:
 
 
 class TestDiscriminator:
-    """alpha-engine-config-I9781: a discriminator keeps concurrent or
-    repeated writers of the same job+trading_day from colliding."""
+    """A discriminator keeps repeated writers of the same job and trading day from colliding."""
 
     def test_two_slots_on_the_same_trading_day_write_two_manifests(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -555,8 +506,7 @@ class TestDiscriminator:
                 discriminator=lambda ctx: ctx.calendar_date.isoformat(),
             )
 
-        # All three resolve to Friday's trading day, and each firing left its
-        # own manifest rather than the last one overwriting the first two.
+        # All three resolve to Friday's trading day, and each firing keeps its own manifest.
         for calendar_date in ("2026-08-28", "2026-08-29", "2026-08-30"):
             doc = json.loads(
                 store.get_bytes(
@@ -570,9 +520,7 @@ class TestDiscriminator:
 
 class TestKeyRefusal:
     def test_the_runner_refuses_a_non_trading_day(self, tmp_path) -> None:
-        """§4.12: a caller cannot force a Saturday key by passing one. The
-        runner refuses rather than resolving silently — a caller that asked
-        for a wrong day has a bug, and quietly correcting it hides the bug."""
+        """A caller passing a Saturday has a bug; quietly correcting the day would hide it."""
         from crucible.calendar import NonTradingDayKeyError
 
         store = LocalStore(tmp_path)
@@ -586,11 +534,9 @@ class TestKeyRefusal:
 
 
 class TestDryRun:
-    """alpha-engine-config-I9922: `run_job(dry_run=True)` writes nothing at
-    all — before this, `report.morning --dry-run` was documented as
-    "renders and files nothing" while `run_job` wrote the manifest anyway,
-    leaving a real `ok` firing in the production store for `alerts.sweep`
-    and the board to read as a genuine run."""
+    """`run_job(dry_run=True)` writes no manifest; one would read as a genuine `ok` run to
+    `alerts.sweep` and the board.
+    """
 
     def test_dry_run_leaves_the_store_completely_empty(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -600,9 +546,7 @@ class TestDryRun:
         assert list(store.list_keys()) == []
 
     def test_dry_run_false_writes_the_manifest_as_normal(self, tmp_path) -> None:
-        """The control: the same job, `dry_run=False` (the default), does
-        write — proving the emptiness above is `dry_run`'s effect and not an
-        accident of the fixture."""
+        """The control: the same job without `dry_run` does write."""
         store = LocalStore(tmp_path)
 
         run_job("data.daily", lambda ctx: None, store=store, trading_day=TRADING_DAY, dry_run=False)
@@ -612,10 +556,7 @@ class TestDryRun:
         assert doc["status"] == "ok"
 
     def test_dry_run_still_runs_fn_but_records_nothing_from_it(self, tmp_path) -> None:
-        """A dry run still calls `fn` — a caller like `report.morning` needs
-        the rendered result to print it — but whatever `fn` recorded onto the
-        `RunContext` (rows, cost, metrics) is discarded rather than folded
-        into a manifest, since no manifest is written."""
+        """A caller such as `report.morning` needs the rendered result, so `fn` still runs."""
         store = LocalStore(tmp_path)
         called: list[bool] = []
 
@@ -632,11 +573,7 @@ class TestDryRun:
     def test_dry_run_on_a_raising_job_still_reraises_and_still_writes_nothing(
         self, tmp_path
     ) -> None:
-        """Fail loud survives a dry run: the exception is never swallowed
-        just because nothing was going to be written. The one thing dry_run
-        changes is that the FAILURE, too, produces no manifest — a caller
-        that dry-runs a job and hits a real bug in it still sees the
-        exception at the terminal."""
+        """A failing dry run raises as usual and leaves no failed manifest."""
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -648,22 +585,10 @@ class TestDryRun:
         assert list(store.list_keys()) == []
 
     def test_dry_run_alone_does_not_stop_fn_writing_through_a_real_store(self, tmp_path) -> None:
-        """BLOCKING F1 (independent review of crucible-PR74, 2026-09-03),
-        turned into a passing regression test. `run_job(dry_run=True)` skips
-        `run_job`'s OWN manifest write — it does not, and was never meant to,
-        stop `fn` writing through whatever `store` it was handed. Reproduced
-        exactly as the reviewer measured: a body calling
-        `ctx.record_output("board/current.json", ...)` under `dry_run=True`
-        against a REAL `LocalStore` lands the artifact in the store with no
-        manifest.
-
-        This is not a defect in `run_job` — the fix is that no caller ever
-        hands a job body a real, writable store under `--dry-run` in the
-        first place (`crucible.store.read_only`, wired in at every CLI
-        store-construction point; see `tests/test_cli_and_alerts.py::
-        TestDryRunNeverWrites` for the store-wrapped, CLI-level guarantee).
-        This test documents and pins the boundary: `run_job` itself does not
-        and must not try to guess whether `store` is real or wrapped."""
+        """Pins a boundary: `dry_run` skips only the runner's own manifest, so `fn` can still write
+        through a real store. The CLI prevents that by passing a `crucible.store.read_only` store
+        (`tests/test_cli_and_alerts.py::TestDryRunNeverWrites`).
+        """
         store = LocalStore(tmp_path)
 
         def job(ctx: RunContext) -> None:
@@ -671,19 +596,12 @@ class TestDryRun:
 
         run_job("board", job, store=store, trading_day=TRADING_DAY, dry_run=True)
 
-        # The artifact landed for real — `run_job` alone cannot and does not
-        # prevent this — while no manifest exists, exactly the split the
-        # reviewer's probe demonstrated.
+        # The artifact was written although no manifest exists.
         assert store.exists("board/current.json")
         assert list(store.list_keys("runs/")) == []
 
     def test_dry_run_against_a_read_only_store_refuses_the_write_loudly(self, tmp_path) -> None:
-        """The actual fix, exercised at the `run_job` boundary: when the
-        store IS wrapped (`crucible.store.read_only`, as every CLI handler
-        now resolves its store under `--dry-run`), the same body from the
-        test above raises instead of writing — `run_job` needed no changes
-        of its own to get this; it is a property of the store it was
-        handed."""
+        """With the wrapped store the CLI passes, the same body raises instead of writing."""
         from crucible.store import DryRunWriteRefusedError, read_only
 
         store = read_only(LocalStore(tmp_path))
@@ -698,12 +616,9 @@ class TestDryRun:
 
 
 class TestKrepisRunIdExport:
-    """`alpha-engine-config-I9986` deliverable 1: the fleet cost sink
-    (`krepis.cost_sink.S3JsonlCostSink`) keys every row under
-    `{prefix}/{date}/{run_id}/`, and `resolve_run_id()` reads `KREPIS_RUN_ID`
-    when set or else mints a random id that cannot be joined to any manifest.
-    `run_job` is the one place the harness's own `run_id` is known before a
-    job's body can reach a model, so it exports it there."""
+    """The cost sink keys rows by `KREPIS_RUN_ID`, or by a random id that joins to no manifest, so
+    `run_job` exports its own `run_id` before the job body runs.
+    """
 
     def test_krepis_run_id_is_set_to_the_manifest_run_id_before_the_body_runs(
         self, tmp_path, monkeypatch
@@ -713,10 +628,8 @@ class TestKrepisRunIdExport:
         seen: list[str | None] = []
 
         def job(ctx: RunContext) -> None:
-            # Read INSIDE the job body — the export must land before `fn`
-            # runs, not merely by the time `run_job` returns, because a real
-            # job builds its `LLMClient` (and therefore its cost sink) lazily
-            # on its first call.
+            # Read inside the job body: the cost sink is built on the first model call, so the
+            # export must happen before `fn` runs.
             seen.append(os.environ.get("KREPIS_RUN_ID"))
 
         run_job("smoke", job, store=store, trading_day=TRADING_DAY)
@@ -725,10 +638,9 @@ class TestKrepisRunIdExport:
         assert seen == [manifest_run_id]
 
     def test_a_retried_attempt_gets_its_own_run_id_exported(self, tmp_path, monkeypatch) -> None:
-        """A retry rebuilds `RunContext` with a fresh `run_id` (`runner.py`'s
-        own while-loop). The export must track that fresh id on the SECOND
-        attempt too, or a retried job's real cost rows would still be keyed
-        to the first attempt's abandoned run_id."""
+        """A retry gets a new `run_id`; without a new export its cost rows would join the first
+        attempt.
+        """
         monkeypatch.delenv("KREPIS_RUN_ID", raising=False)
         store = LocalStore(tmp_path)
         seen: list[str | None] = []
@@ -750,9 +662,7 @@ class TestKrepisRunIdExport:
     def test_an_operator_supplied_krepis_run_id_is_overwritten_by_the_harness(
         self, tmp_path, monkeypatch
     ) -> None:
-        """`run_job` is the harness's own bootstrap of `KREPIS_RUN_ID` — a
-        stray value left over from a prior process in the same environment
-        must not silently win over the run that is actually happening now."""
+        """A value left over from an earlier process must not win over the current run."""
         monkeypatch.setenv("KREPIS_RUN_ID", "stale-from-a-previous-process")
         store = LocalStore(tmp_path)
         seen: list[str | None] = []
@@ -770,9 +680,9 @@ class TestKrepisRunIdExport:
 
 
 class TestReleaseManifestBinding:
-    """alpha-engine-config-I12517 (S-29 design note §3): a run names the
-    release manifest digest it executed under, so the soak gate can count it.
-    Omitted when unset; refused before any work when malformed."""
+    """A run names the release manifest digest it ran under so the soak gate can count it. It is
+    omitted when unset and refused before any work when malformed.
+    """
 
     DIGEST = "ab" * 32
 
@@ -831,8 +741,9 @@ class TestReleaseManifestBinding:
 
 
 class TestTurnoverRecord:
-    """alpha-engine-config-I13305: a run that moves a book records the turnover it
-    traded and its budget, and the runner derives `breached`. Omitted otherwise."""
+    """A run that moves a book records its turnover and budget, and the runner derives `breached`.
+    Other runs omit it.
+    """
 
     def test_within_budget_is_recorded_unbreached(self, tmp_path) -> None:
         store = LocalStore(tmp_path)

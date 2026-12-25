@@ -1,10 +1,4 @@
-"""A phase gate is a MEASUREMENT over artifacts, and cannot be met by a merge.
-
-Normative source: plan §6, §11.1, and `alpha-engine-config-I9757`'s
-`closes-when`. The defect these tests exist for: the phase-1 issue was closed
-on 2026-09-01 the moment its build PRs merged, with zero replay runs performed
-and nine acceptance clauses failing.
-"""
+"""A phase gate measures artifacts, so merging a pull request can never meet it."""
 
 from __future__ import annotations
 
@@ -58,31 +52,22 @@ from crucible.weekly import arc_stages
 
 FRIDAY = dt.date(2026, 8, 28)
 WINDOW = [FRIDAY - dt.timedelta(weeks=n) for n in reversed(range(5))]
-#: The day the phase-1 gate is RENDERED in these tests — a Wednesday, not a
-#: weekly close. `weekly_window(RENDER_DAY, 5)` is exactly `WINDOW`: the five
-#: Friday closes strictly before it. Rendering on `FRIDAY` itself would anchor
-#: one week earlier (strictly before), and rendering on the same weekday the
-#: artifacts are keyed to is the shape that hid `alpha-engine-config-I9904`
-#: from this suite — a render-keyed window and an anchored one are
-#: indistinguishable when the fixture renders on a Friday.
+#: A Wednesday, so that a render-keyed window differs from one anchored to weekly closes.
+#: `weekly_window(RENDER_DAY, 5)` is exactly `WINDOW`, the five Friday closes strictly before it.
 RENDER_DAY = dt.date(2026, 9, 2)
 SHA = "a" * 40
 REVIEWER = "session_01ReviewerBBBBB"
 
 
 def _review() -> dict:
-    """One independent adversarial review, built by the REAL producer.
-
-    `crucible.review.review_document`, not a hand-written dict: a fixture that
-    restates the shape is a second contract, and this repository has already
-    found one of those drifting inside the change that introduced it.
+    """One independent review, built by the real producer so the fixture cannot drift from its
+    shape.
     """
     return review_document(
         phase="phase1",
         verdict="pass",
         reviewer=REVIEWER,
-        # The author set is read out of the commits, never supplied by the
-        # session asking to be passed.
+        # The authors come from the commits, never from the session being reviewed.
         commits=[
             {
                 "commit": {
@@ -151,9 +136,7 @@ def _seed_met(tmp_path) -> LocalStore:
                 _manifest(),
             )
         for slot, spec in SLOTS.items():
-            # The REGISTERED id form, `{slot}:{name}:{hash}` — the form the
-            # §10.1 control filter has to match, and the one two reviews found
-            # `promotable_arms` comparing bare names against.
+            # The registered id form `{slot}:{name}:{hash}`, which the control filter has to match.
             arms = [f"{slot}:alpha:abc123"] + [
                 f"{slot}:{c.arm_id}:c0ffee" for c in spec.control_arms
             ]
@@ -181,11 +164,8 @@ def _seed_met(tmp_path) -> LocalStore:
     )
     _put(store, "releases/current", {"sha": SHA})
     _put(store, manifest_key("smoke", FRIDAY.isoformat()), _manifest())
-    # The independent adversarial review (plan §11 risk 1,
-    # alpha-engine-config-I9794). Every refusal this clause makes is graded in
-    # `tests/test_gate_independent_review.py`; here it only has to be present
-    # and independent, so `_seed_met` still means "every phase-1 clause is
-    # satisfied" rather than "every clause except the newest one".
+    # Refusals of this clause are tested in `tests/test_gate_independent_review.py`. It is seeded
+    # here so that `_seed_met` satisfies every phase-1 clause.
     _review_document = _review()
     _put(
         store,
@@ -197,9 +177,7 @@ def _seed_met(tmp_path) -> LocalStore:
 
 class TestVacuity:
     def test_an_empty_store_is_not_met(self, tmp_path) -> None:
-        """The one answer a gate must never give. Every clause is unmet with
-        the missing artifact named, so the operator's next action is in the
-        output."""
+        """An empty store meets no clause, and each clause names its missing artifact."""
         result = evaluate(LocalStore(tmp_path), gate="phase1", trading_day=RENDER_DAY)
         assert not result.met
         assert result.met_ratio == 0.0
@@ -207,11 +185,9 @@ class TestVacuity:
         assert all(c.detail for c in result.clauses)
 
     def test_a_gate_with_no_clauses_is_unmeasured_not_zero(self) -> None:
-        """`all([])` is True, and a gate whose clause list emptied would read
-        as a pass over nothing — the vacuous truth that let a phase close
-        unmeasured. `met_ratio` must be `None`, not `0.0`: `0.0` says "we
-        measured, and nothing passed", which is a different, false, claim
-        from "we never measured" (alpha-engine-config-I9824)."""
+        """`all([])` is True, so an empty clause list must not pass. `met_ratio` is `None`, because
+        `0.0` would say that we measured and nothing passed.
+        """
         from crucible.gate import GateResult
 
         empty = GateResult(gate="phase1", trading_day=RENDER_DAY, window=WINDOW)
@@ -250,10 +226,7 @@ class TestPhaseOne:
     def test_every_render_weekday_reads_the_same_five_friday_closes(
         self, tmp_path, render_day: dt.date
     ) -> None:
-        """`alpha-engine-config-I9904`: the window is anchored to weekly
-        closes, so the key set does not depend on which weekday the board
-        rendered. Before this, the gate read five Wednesdays on a Wednesday
-        and could not see the Friday-keyed replays — MET one day in five."""
+        """The keys that are read must not depend on the weekday the board renders."""
         result = evaluate(_seed_met(tmp_path), gate="phase1", trading_day=render_day)
         assert result.window == WINDOW, result.render()
         assert result.trading_day == render_day
@@ -277,9 +250,9 @@ class TestPhaseOne:
         assert RENDER_DAY.isoformat() not in " ".join(result.to_dict()["window"])
 
     def test_a_review_filed_on_a_weekday_is_still_seen(self, tmp_path) -> None:
-        """A review is keyed to the day it was WRITTEN, on any weekday, so the
-        anchored window alone would hide a Wednesday review; the clause reads
-        every session in the span instead."""
+        """A review is keyed to the day it was written, so the clause reads every session in the
+        span.
+        """
         store = _seed_met(tmp_path)
         (tmp_path / review_key("phase1", FRIDAY.isoformat(), REVIEWER, "pass")).unlink()
         _put(
@@ -292,9 +265,7 @@ class TestPhaseOne:
         assert clause.met, clause.detail
 
     def test_a_review_dated_after_the_render_does_not_satisfy_it(self, tmp_path) -> None:
-        """The span stops at the render day. A review filed tomorrow did not
-        exist when today's gate was read, and counting it would let a future
-        document satisfy a present exit."""
+        """A future review must not satisfy today's gate."""
         store = _seed_met(tmp_path)
         (tmp_path / review_key("phase1", FRIDAY.isoformat(), REVIEWER, "pass")).unlink()
         _put(
@@ -383,31 +354,18 @@ class TestPhaseOne:
     def test_the_scheduled_explains_manifest_with_no_verdict_input_withholds_the_clause(
         self, tmp_path
     ) -> None:
-        """`alpha-engine-config-I10858`'s scheduled arc stage runs `crucible
-        explain --select-newest-verdict`. When the store it runs against
-        holds no settled verdict at all, `select_newest_settled_verdict`
-        raises `NoSettledVerdictError` INSIDE the job body, so `run_job`
-        still files a `failed` manifest (rule 1) — with no `inputs` at all,
-        since nothing was ever selected to walk. That manifest must not
-        satisfy `explain_walks_a_verdict`: a failed run recording nothing is
-        exactly the absence the clause exists to detect, not a walk that
-        happened to skip a verdict.
+        """With no settled verdict, the scheduled explain job files a `failed` manifest without
+        `inputs`. That must not count as a walked verdict.
         """
         from crucible.cli import main
         from crucible.explain import NoSettledVerdictError
 
         store = _seed_met(tmp_path)
-        # `_seed_met` records a verdict.json KEY in each day's manifest
-        # `inputs` (satisfying the clause artificially) but never writes an
-        # actual `verdict.json` document — so a real scheduled call against
-        # this store finds none, exactly the gap this test exists to cover.
-        # Overwrite EVERY window day the way a real weekly cadence would,
-        # rather than one, so nothing else in the window can satisfy the
-        # clause instead.
+        # `_seed_met` records a verdict key in each manifest but writes no `verdict.json`, so the
+        # real call finds none. Every window day is overwritten so that no other day can satisfy the
+        # clause.
         for day in WINDOW:
-            # `run_job` files the `failed` manifest and then re-raises (rule
-            # 1 — AGENTS.md "the exception continues to propagate so the
-            # process exits non-zero"), so each scheduled call fails loud too.
+            # `run_job` files the `failed` manifest and then re-raises.
             with pytest.raises(NoSettledVerdictError, match="no settled verdict.json"):
                 main(
                     [
@@ -445,9 +403,7 @@ class TestPhaseOne:
         assert not next(c for c in result.clauses if c.name == "pointer_flipped_on_smoke").met
 
 
-#: `alpha-engine-config-I9869` malformation shapes, shared with the phase-0
-#: coverage above: an unreadable body, a JSON array, literal `null`, and a
-#: bare string — every shape that is not an object with fields.
+#: Every malformed shape that is not an object with fields.
 MALFORMED_BODIES = [
     (b"{not json", "not readable JSON"),
     (b"[1, 2]", "parsed to list"),
@@ -458,12 +414,9 @@ MALFORMED_IDS = ["truncated json", "a list", "literal null", "a bare string"]
 
 
 class TestPhaseOneGuardedReads:
-    """`alpha-engine-config-I9869`: phase-1 clauses now read first-party
-    `run_manifest.v1` / arena artifacts through the SAME guarded reader as the
-    phase-0 clauses over external documents. Every malformed shape must
-    become an UNMET clause naming the key and the fault, never an exception
-    out of `evaluate`, `build_ladder`, or the board render — and absence must
-    stay a distinct reading from malformed."""
+    """A malformed phase-1 document gives an unmet clause that names the key and the fault. It never
+    raises, and it never reads as absent.
+    """
 
     @pytest.mark.parametrize(("body", "expected"), MALFORMED_BODIES, ids=MALFORMED_IDS)
     def test_arc_runs_ok_malformed_manifest_is_a_red_reading(
@@ -508,9 +461,7 @@ class TestPhaseOneGuardedReads:
     def test_explain_walks_a_verdict_malformed_manifest_is_a_red_reading(
         self, tmp_path, body: bytes, expected: str
     ) -> None:
-        """Every day in the window is corrupted, not only the day named in
-        the assertion — a single still-readable day elsewhere in the window
-        would satisfy the clause on its own and hide the malformed one."""
+        """Every window day is corrupted, because one readable day would satisfy the clause."""
         store = _seed_met(tmp_path)
         key = manifest_key("explain", FRIDAY.isoformat())
         for day in WINDOW:
@@ -545,9 +496,7 @@ class TestPhaseOneGuardedReads:
         assert expected in clause.detail
 
     def test_arc_runs_ok_missing_status_field_is_malformed_not_absent(self, tmp_path) -> None:
-        """The key EXISTS. Reporting it as "never ran" would name the wrong
-        remedy — the stage did run and wrote something, just not a manifest
-        this reader can trust."""
+        """The stage did run, so "never ran" would name the wrong remedy."""
         store = _seed_met(tmp_path)
         key = manifest_key("report", WINDOW[2].isoformat())
         _put(store, key, {"reason": ""})
@@ -602,9 +551,9 @@ class TestPhaseOneGuardedReads:
     def test_a_malformed_phase1_document_does_not_take_the_ladder_down_with_it(
         self, tmp_path
     ) -> None:
-        """The doctrine both modules now state identically: an unreadable
-        input is a red READING on the surface, never absence from it, and
-        never an exception that takes the whole ladder down."""
+        """An unreadable input is a red reading on the ladder, never an exception that stops it
+        rendering.
+        """
         store = _seed_met(tmp_path)
         store.put_bytes(manifest_key("report", WINDOW[2].isoformat()), b"{not json")
         rows = {r["phase"]: r for r in build_ladder(store, trading_day=FRIDAY).to_dict()["phases"]}
@@ -619,9 +568,9 @@ class TestPhaseOneGuardedReads:
 
 
 class _AccessDenied(LocalStore):
-    """A store whose `get_bytes` raises for one key — a permission denial /
-    AccessDenied, not a content problem. `exists` still answers normally, the
-    same asymmetry a real S3 401/403 exhibits."""
+    """A store whose `get_bytes` is denied for one key while `exists` still answers, as S3 can
+    do.
+    """
 
     def __init__(self, root, denied_key: str) -> None:
         super().__init__(root)
@@ -634,9 +583,7 @@ class _AccessDenied(LocalStore):
 
 
 class _ListDenied(LocalStore):
-    """A store whose `list_keys` raises for one prefix — round 3's finding
-    2: `store.list_keys` can fail an access check exactly the way
-    `get_bytes` can, and three call sites read it unguarded."""
+    """A store whose `list_keys` is denied for one prefix."""
 
     def __init__(self, root, denied_prefix: str) -> None:
         super().__init__(root)
@@ -649,14 +596,11 @@ class _ListDenied(LocalStore):
 
 
 class TestPhaseOneGuardedReadsRound2:
-    """`alpha-engine-config-I9869` round 2, findings from independent
-    adversarial review of round 1's PR: the register was still unguarded, the
-    guard checked container type but not field type, the status vocabulary
-    was compared with `!= "ok"` instead of against the schema, and a store
-    access failure read identically to a broken build."""
+    """The guarded reads cover the register, field types and the status vocabulary, and they keep an
+    access failure apart from malformed content.
+    """
 
-    # -- finding 1: BLOCKING — `_register_arms` was a bare `json.loads` per
-    # line, unguarded. ------------------------------------------------------
+    # -- the arm register ---------------------------------------------------------
 
     def test_a_malformed_register_line_is_a_red_reading_not_an_exception(self, tmp_path) -> None:
         store = _seed_met(tmp_path)
@@ -684,15 +628,10 @@ class TestPhaseOneGuardedReadsRound2:
     def test_the_register_can_still_be_read_via_the_cli_dry_run_path(
         self, tmp_path, capsys
     ) -> None:
-        """The reproduction named in the review: `crucible gate ... --dry-run`
-        over a store seeded with a malformed register must not raise, and
-        must print the reading (alpha-engine-config-I9922 R2-1) — a
-        `--dry-run` that reaches `DryRunWriteRefusedError` before printing
-        anything is the exact defect this test now pins closed. Runs
-        `crucible.cli.main` itself rather than calling `evaluate()` directly:
-        the earlier version of this test asserted the library function
-        behaved, which is a different and weaker claim than the CLI
-        reproduction named in its own docstring."""
+        """`crucible gate ... --dry-run` over a malformed register must print the reading, not
+        raise. It runs the real CLI, because `evaluate()` alone would not catch a refusal before
+        the print.
+        """
         from crucible.cli import main
 
         store = _seed_met(tmp_path)
@@ -715,13 +654,11 @@ class TestPhaseOneGuardedReadsRound2:
         printed = capsys.readouterr().out
         assert "phase1" in printed
         assert "arms_all_scored" in printed
-        # And still nothing was written -- the store guard as backstop,
-        # `dry_run` reaching the print as the primary path.
+        # A dry run writes nothing.
         assert not store.exists(gate_key("phase1", RENDER_DAY.isoformat()))
         assert not store.exists(LADDER_KEY)
 
-    # -- finding 2: BLOCKING — the guard checked container type only; a
-    # wrong-typed FIELD still crashed a downstream index. -------------------
+    # -- field types --------------------------------------------------------------
 
     def test_attribution_rows_field_wrong_type_is_a_red_reading(self, tmp_path) -> None:
         store = _seed_met(tmp_path)
@@ -770,9 +707,9 @@ class TestPhaseOneGuardedReadsRound2:
         assert "sha" in clause.detail
 
     def test_pointer_sha_absent_is_a_red_reading_not_an_empty_string(self, tmp_path) -> None:
-        """Round 4 finding 3: presence was unchecked, only type — an absent
-        `sha` silently became `""` and was compared against every smoke
-        manifest's `release_sha` instead of being reported as malformed."""
+        """An absent `sha` is malformed. It must not become `""` and be compared with each
+        `release_sha`.
+        """
         store = _seed_met(tmp_path)
         _put(store, "releases/current", {})
         clause = next(
@@ -788,10 +725,9 @@ class TestPhaseOneGuardedReadsRound2:
     def test_explain_inputs_field_wrong_type_is_a_red_reading_not_a_typeerror(
         self, tmp_path
     ) -> None:
-        """Round 4 finding 1 (BLOCKING): `inputs` was the one required field
-        the PR body named that never got routed through `_field` — a present
-        but non-iterable `inputs` raised straight out of `evaluate`, and the
-        whole gate command died with no ladder and no artifact published."""
+        """A non-iterable `inputs` must not raise out of `evaluate` and stop the ladder being
+        published.
+        """
         store = _seed_met(tmp_path)
         key = manifest_key("explain", FRIDAY.isoformat())
         for day in WINDOW:
@@ -802,8 +738,7 @@ class TestPhaseOneGuardedReadsRound2:
         assert key in clause.detail
         assert "inputs" in clause.detail
 
-    # -- finding 3: SHOULD-FIX — status vocabulary compared with `!= "ok"`
-    # instead of against the schema's exhaustive enum. ----------------------
+    # -- status vocabulary --------------------------------------------------------
 
     def test_a_status_outside_the_schema_vocabulary_is_malformed_not_failed(self, tmp_path) -> None:
         store = _seed_met(tmp_path)
@@ -854,10 +789,9 @@ class TestPhaseOneGuardedReadsRound2:
         assert key in clause.detail
 
     def test_the_status_vocabulary_check_applies_to_explain_too(self, tmp_path) -> None:
-        """`!= "ok"` alone would already read this unmet (for the wrong
-        reason — a vacuous `continue`, same as an absent manifest); the
-        assertion that actually distinguishes the vocabulary check is that
-        `degraded` is NAMED, not silently folded into "no ok manifest"."""
+        """The clause would be unmet without the vocabulary check too, so the assertion that matters
+        is that `degraded` is named.
+        """
         store = _seed_met(tmp_path)
         key = manifest_key("explain", FRIDAY.isoformat())
         for day in WINDOW:
@@ -888,8 +822,7 @@ class TestPhaseOneGuardedReadsRound2:
         assert key in clause.detail
         assert "degraded" in clause.detail
 
-    # -- finding 4: SHOULD-FIX — a store read that raises (access, not
-    # content) must read UNMEASURABLE, never folded into UNMET-malformed. ---
+    # -- access failures read as unmeasurable, never as malformed -----------------
 
     def test_an_access_failure_reads_unmeasurable_not_malformed(self, tmp_path) -> None:
         key = manifest_key("report", WINDOW[2].isoformat())
@@ -900,8 +833,7 @@ class TestPhaseOneGuardedReadsRound2:
         assert not clause.met
         assert clause.unmeasurable
         assert "access" in clause.detail
-        # An unmeasurable clause is never met, and it is never silently
-        # dropped from the reading either.
+        # An unmeasurable clause is never met, and it is never dropped from the reading.
         assert not result.met
 
     def test_an_access_failure_does_not_take_the_ladder_down_with_it(self, tmp_path) -> None:
@@ -914,10 +846,8 @@ class TestPhaseOneGuardedReadsRound2:
         rows = {
             r["phase"]: r for r in build_ladder(denied, trading_day=RENDER_DAY).to_dict()["phases"]
         }
-        # Round 3 (`alpha-engine-config-I9869`, finding 4): an unmeasurable
-        # clause now renders the ROW as UNMEASURABLE, not UNMET — "we could
-        # not measure" and "we measured and it fell short" are different
-        # facts.
+        # One unmeasurable clause makes the row UNMEASURABLE, because "could not measure" is not
+        # UNMET.
         assert rows["phase1"]["state"] == "UNMEASURABLE"
         assert rows["phase1"]["clauses_total"] == 6
         assert rows["phase1"]["clauses_unmeasurable"] == 1
@@ -952,13 +882,9 @@ class TestPhaseOneGuardedReadsRound2:
 
 
 class TestPhaseOneGuardedReadsRound3:
-    """`alpha-engine-config-I9869` round 3, findings from independent
-    adversarial re-verification of round 2's PR: round 2's claim 4
-    (unmeasurable) was defeated at both boundaries — a still-unguarded
-    LISTING (finding 2) and an unmeasurable flag that lost precedence to a
-    real content gap (finding 6) — plus a still-unguarded register re-read
-    (finding 5, a correctness bug independent of round 2) and the same
-    listing gap inside the independent-review clause (finding 3)."""
+    """A denied listing is unmeasurable, a real content gap outranks an access failure, and one bad
+    register does not hide other gaps.
+    """
 
     # -- finding 2: BLOCKING — `store.list_keys` unguarded at three sites. --
 
@@ -972,8 +898,7 @@ class TestPhaseOneGuardedReadsRound3:
         )
         assert not clause.met
         assert clause.unmeasurable
-        # `evaluate` returning at all (rather than raising) is the assertion
-        # that matters most here — round 2's own bug class, applied to a listing.
+        # The main assertion is that `evaluate` returns at all.
 
     def test_independently_reviewed_listing_access_failure_is_unmeasurable(self, tmp_path) -> None:
         _seed_met(tmp_path)
@@ -992,8 +917,7 @@ class TestPhaseOneGuardedReadsRound3:
         _seed_met(tmp_path)
         denied = _ListDenied(tmp_path, denied_prefix=gate_prefix("phase1"))
         assert last_read(denied, "phase1") == (None, True)
-        # A gate genuinely never read is a DIFFERENT answer — same shape,
-        # `access_problem` false — not confusable with the listing above.
+        # A gate that was never read has the same shape, with `access_problem` false.
         assert last_read(LocalStore(tmp_path / "empty"), "phase1") == (None, False)
 
     def test_a_listing_access_failure_does_not_take_the_ladder_down(self, tmp_path) -> None:
@@ -1004,9 +928,7 @@ class TestPhaseOneGuardedReadsRound3:
         }
         assert rows["phase1"]["state"] == "UNMEASURABLE"
 
-    # -- finding 3: BLOCKING — `_clause_independently_reviewed` ignored
-    # `read.access_problem`, rendering `[ ]` with an access sentence buried
-    # in `detail` rather than `unmeasurable=True`. ---------------------------
+    # -- the independent-review clause --------------------------------------------
 
     def test_a_review_read_access_failure_is_unmeasurable_not_plain_unmet(self, tmp_path) -> None:
         _seed_met(tmp_path)
@@ -1020,27 +942,15 @@ class TestPhaseOneGuardedReadsRound3:
         assert not clause.met
         assert clause.unmeasurable
 
-    # A combined content-problem-alongside-access-failure case for THIS
-    # clause is not a separate test: pre-fix, `_clause_independently_reviewed`
-    # never set `unmeasurable=True` at all (finding 3), so an assertion of
-    # `not clause.unmeasurable` in a combined case would be true before this
-    # fix for the wrong reason and prove nothing. Finding 6's precedence rule
-    # is exercised where it is genuinely at risk of flipping the wrong way:
-    # `arc_runs_ok` and `arms_all_scored`, below.
+    # Precedence between a content gap and an access failure is tested on `arc_runs_ok` and
+    # `arms_all_scored` below, where it could go wrong.
 
-    # -- finding 5: MEDIUM — `_clause_arms_all_scored` re-read the register
-    # inside the day loop; one malformed register filled `gaps[:4]` up to
-    # `len(window)` times and could hide an unrelated, genuinely missing
-    # arena cycle. -----------------------------------------------------------
+    # -- the register is read once per slot, not once per day ---------------------
 
     def test_a_malformed_register_and_a_missing_cycle_are_both_named(self, tmp_path) -> None:
-        """The missing cycle is seeded on the LAST window day deliberately:
-        under the round-2 shape (the register re-read inside the day loop),
-        the malformed register filed its problem once per day BEFORE this
-        day's slot was ever reached, so by the last day `gaps[:4]` was
-        already full of duplicates of the SAME register problem and the
-        genuinely missing `s` cycle — found only on this final day — was
-        truncated away entirely."""
+        """The missing cycle is on the last window day, where repeats of the register problem would
+        have filled `gaps[:4]` and cut it off.
+        """
         store = _seed_met(tmp_path)
         register_key = arm_register_key("r")
         store.put_bytes(register_key, b"{not json\n")
@@ -1056,11 +966,7 @@ class TestPhaseOneGuardedReadsRound3:
         assert f"u@{WINDOW[-1].isoformat()}" in clause.detail
 
     def test_the_malformed_register_is_named_only_once(self, tmp_path) -> None:
-        """The bug round 2 shipped: reading the register inside the day loop
-        filed the SAME problem once per day in the window (5x here), which
-        the round-1-style `gaps[:4]` truncation could crowd an unrelated
-        finding out of entirely. Hoisting the read to once-per-slot removes
-        the duplication at its source."""
+        """Repeats of one problem could crowd another finding out of `gaps[:4]`."""
         store = _seed_met(tmp_path)
         register_key = arm_register_key("r")
         store.put_bytes(register_key, b"{not json\n")
@@ -1071,9 +977,7 @@ class TestPhaseOneGuardedReadsRound3:
         )
         assert clause.detail.count(register_key) == 1
 
-    # -- finding 6: LOW — `unmeasurable=bool(unmeasurable)` rendered `?` even
-    # when a real content gap was ALSO present, across every phase-1 clause
-    # that combines the two. ------------------------------------------------
+    # -- a real content gap outranks an access failure ----------------------------
 
     def test_arc_runs_ok_content_gap_alongside_access_failure_is_not_unmeasurable(
         self, tmp_path
@@ -1137,9 +1041,9 @@ class TestArtifact:
 
 
 class TestTheGateJobPublishesAnHonestMetric:
-    """`alpha-engine-config-I9824`, deliverable #3: an unmeasured gate must
-    publish `gate_clauses_met_ratio` as an explicit N/A-shaped status with a
-    reason, never as a numeric `0.0` that reads as "measured, none passed"."""
+    """An unmeasured gate publishes `gate_clauses_met_ratio` as N/A with a reason, never as
+    `0.0`.
+    """
 
     def test_an_empty_clause_list_publishes_NA_not_0_0(self, tmp_path, monkeypatch) -> None:
         import argparse
@@ -1165,17 +1069,14 @@ class TestTheGateJobPublishesAnHonestMetric:
         assert metric["status_reason"]
         assert metric["status"] != "0.0"
 
-        # `publish=True` above (`alpha-engine-config-I10492`): without it the
-        # dated gate artifact this assertion reads is never written.
+        # Written only because the run above passed `publish=True`.
         gate_artifact = json.loads(store.get_bytes(gate_key("phase1", RENDER_DAY.isoformat())))
         assert gate_artifact["met_ratio"] is None
 
     def test_a_real_measurement_still_publishes_its_ratio_as_a_number(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The N/A branch must not swallow a real reading — a gate that
-        measured something and met none of it still reports `0.0`, and it is
-        a numeric OK/FAIL status, not N/A."""
+        """A gate that measured something and met none of it reports `0.0`, not N/A."""
         import argparse
 
         from crucible.gate import GATE_DELIVERABLES, GATES, Clause
@@ -1189,9 +1090,7 @@ class TestTheGateJobPublishesAnHonestMetric:
         )
         monkeypatch.setitem(GATE_DELIVERABLES, "phase1", ())
         store_uri = str(tmp_path)
-        # `publish=True` (`alpha-engine-config-I10576`): the gate job's own
-        # manifest, which this assertion reads, is written only by a
-        # publishing run — a non-publishing `crucible gate` writes nothing.
+        # Only a publishing run writes the manifest that this test reads.
         args = argparse.Namespace(
             gate="phase1", trading_day=RENDER_DAY, weeks=None, store=store_uri, publish=True
         )
@@ -1204,12 +1103,7 @@ class TestTheGateJobPublishesAnHonestMetric:
         assert not metric["status"].startswith("N/A")
 
 
-#: ONE week since Brian's ruling of 2026-09-04 ("we can't wait a week on phase
-#: 0. it should clear after this week's weekly sf."). What the second week
-#: bought — evidence that the disabled rerun issuer had not returned — is now
-#: bought continuously by the daily `trigger-undeclared` check
-#: (`nousergon-data-PR1637`), and the narrower window is made safe by the
-#: clause's lower bound (`alpha-engine-config-I9962`).
+#: One week, by ruling. A daily `trigger-undeclared` check covers what a second week would show.
 PHASE0_WINDOW = [FRIDAY - dt.timedelta(weeks=n) for n in reversed(range(1))]
 
 
@@ -1225,17 +1119,9 @@ def _legacy_week(
 ) -> dict:
     """One filed week in the `legacy-weekly-executions.v2` shape.
 
-    `skips` defaults to 2 because that is what the live system produces:
-    `alpha-engine-saturday`'s `cron(0 9 ? * THU-SAT *)` fires three times a
-    week by design and two of those Succeed-skip at `WeeklyRunDayGate` in
-    about three seconds. A fixture without them would never exercise the
-    metric Brian ruled on 2026-09-04. Shape, thresholds and the refusals
-    around them are graded in `tests/test_legacy_weekly_executions_contract.py`.
-
-    `topic` is the `sns_topic_arn` every execution's input declared, and
-    `with_topic_field=False` drops the field entirely — the shape of a
-    document filed between `alpha-engine-config-I9962` and `I9964`, which
-    answers the cadence question and not the routing one.
+    `skips` defaults to 2 because the live schedule fires three times a week and two of those
+    stop at `WeeklyRunDayGate`. `topic` is the `sns_topic_arn` that every execution declared.
+    `with_topic_field=False` drops the field, as in documents that predate it.
     """
     if topic is None:
         topic = f"arn:aws:sns:us-east-1:acct:{muted_alerts_topic_name()}"
@@ -1262,8 +1148,7 @@ def _legacy_week(
             for n in range(runs)
         ]
         + [
-            # Reruns carry the PAGING topic on purpose: every real one in the
-            # store does, so a fixture that muted them would let the routing
+            # Reruns carry the paging topic, as real ones do. Muted ones would let the routing
             # clause pass for the wrong reason.
             {
                 "name": name,
@@ -1295,9 +1180,7 @@ def _dead_lambda_probe(
 ) -> dict:
     """One filed probe in the `legacy-dead-lambdas.v1` shape.
 
-    `alive` names the probed functions that still exist; `cover` narrows which
-    names the probe answered at all, which is how the "a probe of five of the
-    six answers a narrower question" refusal is exercised.
+    `alive` names the functions that still exist. `cover` limits which names the probe answered.
     """
     names = LEGACY_DEAD_LAMBDA_NAMES if cover is None else cover
     return {
@@ -1336,18 +1219,10 @@ def _acceptance_document(
 
 
 def _seed_phase0_met(tmp_path, starts: int = 1) -> LocalStore:
-    """A store in which every phase-0 clause that reads the store is satisfied.
+    """A store that satisfies every phase-0 clause that reads the store.
 
-    `starts` is the number of executions that PASS `WeeklyRunDayGate` — the
-    metric since the 2026-09-04 ruling (`alpha-engine-config-I9962`), not raw
-    starts.
-
-    Since `alpha-engine-config-I9964` that is four documents, not one: the
-    weekly executions record (cadence AND routing), the dead-Lambda probe, and
-    the §2 acceptance reading (the cost-tag clause plus the store's versioning
-    status). The acceptance-suite clause still reads the committed ratchet
-    rather than the store, so a seeded store plus the real repository is the
-    whole met state.
+    `starts` counts the executions that pass `WeeklyRunDayGate`, not raw starts. The
+    acceptance-suite clause reads the committed ratchet instead of the store.
     """
     store = LocalStore(tmp_path)
     for day in PHASE0_WINDOW:
@@ -1367,9 +1242,7 @@ def _clause(result, name: str):
 
 
 class TestPhaseZeroIsRegisteredAtAll:
-    """`alpha-engine-config-I9804`. The ladder read `phase0 UNMEASURED` while
-    phase 0 was the phase in flight, which made phase 1 render OUT_OF_ORDER for
-    a reason nothing in the harness could ever clear."""
+    """Without a phase-0 gate, phase 1 renders OUT_OF_ORDER and nothing can clear it."""
 
     def test_phase0_has_a_clause_list_and_the_ladder_rung_names_it(self) -> None:
         assert "phase0" in GATES
@@ -1379,16 +1252,9 @@ class TestPhaseZeroIsRegisteredAtAll:
     def test_the_window_is_the_one_week_brian_ruled_and_phase_four_keeps_two(
         self, tmp_path
     ) -> None:
-        """Brian, 2026-09-04: "we can't wait a week on phase 0. it should clear
-        after this week's weekly sf." `alpha-engine-config-I9756`'s original
-        closes-when asked for two consecutive weeks; the second week bought
-        evidence that a disabled rerun issuer had not silently returned, and
-        that is now a DAILY `trigger-undeclared` check rather than one extra
-        week of watching.
-
-        Phase 4 keeps two, asserted here so a future narrowing of phase 0
-        cannot quietly take phase 4's window with it: phase 0 asks whether a
-        live pipeline is quiet, phase 4 whether it is gone."""
+        """Phase 0 asks whether a live pipeline is quiet, and phase 4 whether it is gone. Narrowing
+        phase 0's window must not narrow phase 4's.
+        """
         assert GATES["phase0"][0] == 1
         assert GATES["phase4"][0] == 2
         result = evaluate(LocalStore(tmp_path), gate="phase0", trading_day=FRIDAY)
@@ -1397,9 +1263,9 @@ class TestPhaseZeroIsRegisteredAtAll:
 
 class TestPhaseZeroOldWeeklyCadence:
     def test_an_unfiled_count_is_unmet_with_the_missing_key_named(self, tmp_path) -> None:
-        """The count is not filed anywhere today. That reads UNMET naming the
-        key — never unmeasurable-as-pass, and never a live
-        `states:ListExecutions` call, which no replay and no test could make."""
+        """A count that nobody filed is unmet and names its key. The gate makes no live call to get
+        it.
+        """
         result = evaluate(LocalStore(tmp_path), gate="phase0", trading_day=FRIDAY)
         clause = _clause(result, "old_weekly_within_cadence")
         assert not clause.met
@@ -1417,12 +1283,9 @@ class TestPhaseZeroOldWeeklyCadence:
         assert result.met, result.render()
 
     def test_a_week_of_failed_runs_is_unmet_until_one_succeeds(self, tmp_path) -> None:
-        """Brian's 2026-09-04 (evening) ruling: the last three Saturday
-        canonical runs all FAILED; phase 0 exits on a SUCCESSFUL cycle, and
-        fix-and-rerun is how it gets one. So a week of failures — however
-        many — is UNMET naming them, and the same week with ONE success among
-        them is MET. There is no ceiling any more: "rerun until it is
-        successful" cannot be bounded."""
+        """Any number of failed runs is unmet and names them. One success among them meets the
+        clause.
+        """
         store = _seed_phase0_met(tmp_path)
         anchor = weekly_anchor(FRIDAY)
         _put(
@@ -1485,10 +1348,9 @@ class TestPhaseZeroOldWeeklyCadence:
         return document
 
     def test_partial_runs_that_together_complete_the_week_meet_it(self, tmp_path) -> None:
-        """Brian's 2026-10-06 ruling: the weekly has failed its first try every
-        week for six months, so a week whose runs each stopped short but
-        TOGETHER completed every stage is a successful week. The preset
-        `skip_parity` stage stays off and does not count against it."""
+        """Runs that each stopped short but together completed every stage make a successful week.
+        The preset `skip_parity` stage does not count against it.
+        """
         store = _seed_phase0_met(tmp_path)
         anchor = weekly_anchor(FRIDAY)
         rerun = f"watch-rerun-{anchor.isoformat()}-1"
@@ -1528,10 +1390,9 @@ class TestPhaseZeroOldWeeklyCadence:
         assert "TOGETHER completed every stage" in clause.requirement
 
     def test_a_stage_only_a_rerun_skipped_was_never_run_and_fails(self, tmp_path) -> None:
-        """A stage the scheduled run never reached and the recovery rerun
-        switched off was run by no execution. Work done outside the state
-        machine is not evidenced in the record, so the week stays UNMET and
-        names the stage."""
+        """A stage that the scheduled run never reached and the rerun switched off was never run.
+        The week stays unmet and names the stage.
+        """
         store = _seed_phase0_met(tmp_path)
         anchor = weekly_anchor(FRIDAY)
         document = self._partial_week(
@@ -1552,9 +1413,8 @@ class TestPhaseZeroOldWeeklyCadence:
                 ["skip_data_phase"],
             ),
         )
-        # The rerun SUCCEEDED, but a rerun's status never stands in for the
-        # week (Brian 2026-10-06): the scheduled run's failed stage was never
-        # completed, so the week is UNMET even before the rerun fails.
+        # A rerun's success never stands in for the week: the scheduled run's failed stage was never
+        # completed.
         _put(store, legacy_weekly_executions_key(anchor.isoformat()), document)
         clause = _clause(
             evaluate(store, gate="phase0", trading_day=FRIDAY), "old_weekly_within_cadence"
@@ -1622,10 +1482,9 @@ class TestPhaseZeroOldWeeklyCadence:
         assert "disposition 'DONE' is outside" in clause.detail
 
     def test_a_succeeded_rerun_alone_is_not_a_successful_week(self, tmp_path) -> None:
-        """Brian 2026-10-06: a weekly marked success means EVERY component
-        ran. `watch-rerun-2026-10-02-3` SUCCEEDED with 19 stages skipped, so a
-        rerun's status never stands in for the week; only the combined stage
-        record does."""
+        """A rerun can succeed with most stages skipped, so only the combined stage record
+        counts.
+        """
         store = _seed_phase0_met(tmp_path)
         anchor = weekly_anchor(FRIDAY)
         document = _legacy_week(anchor, runs=1, run_status="FAILED")
@@ -1649,9 +1508,7 @@ class TestPhaseZeroOldWeeklyCadence:
         assert "no per-stage record filed" in clause.detail
 
     def test_a_still_running_rerun_is_not_yet_a_success(self, tmp_path) -> None:
-        """A RUNNING execution has no duration and no verdict. It counts as a
-        gate-passing run (it is not a skip) and NOT as a success; the week
-        reads UNMET until the producer next files it as SUCCEEDED."""
+        """A RUNNING execution counts as a gate-passing run but not as a success."""
         store = _seed_phase0_met(tmp_path)
         anchor = weekly_anchor(FRIDAY)
         document = _legacy_week(anchor, runs=1, run_status="FAILED")
@@ -1675,9 +1532,9 @@ class TestPhaseZeroOldWeeklyCadence:
         assert "manual-rerun-in-flight: RUNNING" in clause.detail
 
     def test_the_sole_window_week_must_answer_the_ruled_question(self, tmp_path) -> None:
-        """The window is one week now, so that week carries the whole clause.
-        A `v1` document there is UNMEASURABLE with the reason named — never a
-        pass on the retired integer, and never a bare unmet."""
+        """A `v1` document does not answer the question, so it is unmeasurable with the reason
+        named.
+        """
         store = LocalStore(tmp_path)
         _put(
             store,
@@ -1694,11 +1551,7 @@ class TestPhaseZeroOldWeeklyCadence:
         )
 
     def test_a_week_with_no_gate_passing_run_is_unmet_not_met(self, tmp_path) -> None:
-        """The lower bound. "At most one gate-passing execution" is satisfied
-        by ZERO — a week in which the weekly pipeline never ran, which
-        `sf-pipeline-policy.md` §5 calls worse than a duplicate. With a
-        one-week window that is one bad Saturday away, so phase 0 grades
-        EXACTLY one (`alpha-engine-config-I9962`)."""
+        """A week in which the weekly pipeline never ran must not pass an "at most one" rule."""
         store = LocalStore(tmp_path)
         for day in PHASE0_WINDOW:
             anchor = weekly_anchor(day)
@@ -1710,8 +1563,7 @@ class TestPhaseZeroOldWeeklyCadence:
         result = evaluate(store, gate="phase0", trading_day=FRIDAY)
         clause = _clause(result, "old_weekly_within_cadence")
         assert not clause.met
-        # A reading, not an inability to read. `[?]` here would hide a missing
-        # weekly run behind the same symbol an unobtainable document gets.
+        # Unmeasurable would hide a missing weekly run behind the symbol for an unreadable document.
         assert not clause.unmeasurable
         assert "did not run this week" in clause.detail
         assert not result.met
@@ -1724,12 +1576,9 @@ class TestPhaseZeroOldWeeklyCadence:
         }
 
     def test_the_evidence_key_is_the_same_whatever_day_the_gate_is_read_on(self, tmp_path) -> None:
-        """The defect an adversarial review found on this branch: `_window`
-        steps back in raw calendar weeks from whatever day the caller passed,
-        and the ladder is rendered DAILY, so a raw-day key sent Monday's read
-        and Tuesday's read to two different objects. A producer filing one
-        document per week would have made phase 0 read MET on one weekday and
-        UNMET on the other four, forever."""
+        """The ladder renders daily and the producer files weekly. A key from the raw day would be
+        met on one weekday and unmet on the others.
+        """
         store = LocalStore(tmp_path)
         readings = {
             day: _clause(
@@ -1741,26 +1590,20 @@ class TestPhaseZeroOldWeeklyCadence:
         assert len(set(readings.values())) == 1, readings
 
     def test_the_week_that_has_not_closed_yet_is_not_asked_for(self) -> None:
-        """Strictly BEFORE, not on-or-before. The week ending this Friday is
-        not counted until its close has passed and the weekly producer has
-        run, so anchoring to it would make the newest week absent for a day
-        and flap once a week instead of four times a week."""
+        """The anchor is strictly before the read day. The current week's document does not exist
+        until its close has passed, so asking for it would make the clause flap.
+        """
         assert weekly_anchor(dt.date(2026, 9, 4)) == dt.date(2026, 8, 28)
         assert weekly_anchor(dt.date(2026, 9, 5)) == dt.date(2026, 9, 4)
 
     def test_two_window_weeks_collapsing_onto_one_anchor_is_unmet(
         self, tmp_path, monkeypatch
     ) -> None:
-        """Two anchors 7 days apart cannot normally collide, but a future
-        change to the anchor could make them. One document graded twice is a
-        cadence claim backed by half the evidence it names, so the collapse is
-        a red reading rather than a silently shorter window.
+        """One document graded twice is half the evidence the clause claims.
 
-        Read through the CLAUSE at a two-week window rather than through
-        `evaluate(gate="phase0")`: phase 0's window is one week since
-        2026-09-04 and one week cannot collapse. Phase 4 still passes two
-        weeks through this same reader, so the refusal is still reachable and
-        still has to hold."""
+        It reads the clause at two weeks, which phase 4 uses, because phase 0's single week
+        cannot collapse.
+        """
         from crucible import gate as gate_module
 
         monkeypatch.setattr("crucible.gate.weekly_anchor", lambda day: FRIDAY)
@@ -1773,11 +1616,9 @@ class TestPhaseZeroOldWeeklyCadence:
         assert "collapsed" in clause.detail
 
     def test_a_malformed_filed_count_is_a_red_reading_not_an_exception(self, tmp_path) -> None:
-        """This document is written by a producer outside this repository. A
-        bare `document["executions_started"]` would raise out of `evaluate`
-        and take `crucible gate`, `build_ladder` AND the board render down
-        together — so one malformed upstream file would publish NOTHING
-        rather than a red reading."""
+        """A producer outside this repository writes this document. A malformed one must not stop
+        the gate, the ladder and the board from publishing.
+        """
         store = _seed_phase0_met(tmp_path)
         key = legacy_weekly_executions_key(weekly_anchor(FRIDAY).isoformat())
         _put(
@@ -1797,9 +1638,7 @@ class TestPhaseZeroOldWeeklyCadence:
         assert "executions_started" in clause.detail
 
     def test_a_count_that_is_not_a_whole_number_of_starts_is_malformed(self, tmp_path) -> None:
-        """`True` is an `int` in Python and a boolean is not a count. A
-        document filing `executions_started: true` would otherwise read as
-        one start and satisfy the cadence."""
+        """`True` is an `int` in Python and would otherwise count as one start."""
         store = _seed_phase0_met(tmp_path)
         key = legacy_weekly_executions_key(weekly_anchor(FRIDAY).isoformat())
         _put(
@@ -1829,11 +1668,7 @@ class TestPhaseZeroOldWeeklyCadence:
     def test_every_malformed_body_is_a_red_reading_not_an_exception(
         self, tmp_path, body: bytes, expected: str
     ) -> None:
-        """Round-2 covered exactly ONE malformed shape — a well-formed object
-        with the wrong field — and the invariant was asserted for all of them.
-        Every other shape raised out of `evaluate` and took `crucible gate`,
-        `build_ladder` and the board render down together, publishing nothing
-        where a red reading belongs."""
+        """No malformed body may raise out of `evaluate`."""
         store = _seed_phase0_met(tmp_path)
         key = legacy_weekly_executions_key(weekly_anchor(FRIDAY).isoformat())
         store.put_bytes(key, body)
@@ -1845,9 +1680,9 @@ class TestPhaseZeroOldWeeklyCadence:
         assert expected in clause.detail
 
     def test_present_but_null_is_unreadable_not_absent(self, tmp_path) -> None:
-        """The key EXISTS. Reporting it as "no filed count" names the wrong
-        remedy: the operator would go and write a producer that is already
-        running."""
+        """The key exists, so "no filed count" would send the operator to build a producer that
+        runs.
+        """
         store = _seed_phase0_met(tmp_path)
         key = legacy_weekly_executions_key(weekly_anchor(FRIDAY).isoformat())
         store.put_bytes(key, b"null")
@@ -1861,18 +1696,14 @@ class TestPhaseZeroOldWeeklyCadence:
         """The doctrine both modules state: an unreadable input is a red
         READING on the surface, never absence from it."""
         store = _seed_phase0_met(tmp_path)
-        # Unparseable BYTES, not a well-formed object with the wrong field:
-        # the field check was already guarded, and `json.loads` was not.
+        # Bytes that do not parse, not an object with a wrong field.
         store.put_bytes(
             legacy_weekly_executions_key(weekly_anchor(FRIDAY).isoformat()), b"{not json"
         )
         rows = {r["phase"]: r for r in build_ladder(store, trading_day=FRIDAY).to_dict()["phases"]}
-        # UNMEASURABLE, not UNMET, since `alpha-engine-config-I9964`: this one
-        # key now feeds TWO clauses, and `old_alerts_muted` reads an
-        # unparseable document as "we could not ask" rather than as a finding
-        # about the routing. A row with any unmeasurable clause publishes no
-        # ratio, which is the point — what must never happen is MET, and the
-        # ladder rendering at all is what this test is here for.
+        # UNMEASURABLE because this key also feeds `old_alerts_muted`, which cannot ask its question
+        # of an unparseable document. What matters is that the ladder renders and the row is not
+        # MET.
         assert rows["phase0"]["state"] == "UNMEASURABLE"
         assert rows["phase0"]["clauses_total"] == 5
 
@@ -1880,11 +1711,10 @@ class TestPhaseZeroOldWeeklyCadence:
 def _fake_acceptance_tree(
     tmp_path, monkeypatch, *, met: list[str], unmet: dict[str, str], define: list[str] | None = None
 ) -> None:
-    """A ratchet and the suite it claims to describe, both under `tmp_path`.
+    """A ratchet and the suite it describes, both under `tmp_path`.
 
-    Both globals are redirected: the clause reads the ratchet AND parses the
-    suite beside it, and a test that moved only one of them would be grading
-    this repository's real suite against a synthetic ratchet.
+    Both globals are redirected, or the test would grade the real suite against a synthetic
+    ratchet.
     """
     suite = tmp_path / "acceptance"
     suite.mkdir(exist_ok=True)
@@ -1902,10 +1732,7 @@ def _fake_acceptance_tree(
 
 class TestPhaseZeroAcceptanceSuite:
     def test_the_clause_reads_the_committed_ratchet_of_this_repository(self, tmp_path) -> None:
-        """`tests/acceptance/ratchet.json` is the durable reading: it commits
-        the exact id sets, `tests/test_acceptance_reading.py` fails when they
-        drift from what the suite collects, and CI fails a push to main on any
-        movement."""
+        """The clause reads the real `tests/acceptance/ratchet.json`."""
         clause = _clause(
             evaluate(LocalStore(tmp_path), gate="phase0", trading_day=FRIDAY),
             "acceptance_suite_committed",
@@ -1954,9 +1781,9 @@ class TestPhaseZeroAcceptanceSuite:
     def test_a_suite_that_went_fully_green_still_meets_the_clause(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The clause asks that the clauses were WRITTEN, not that they fail.
-        Keying it on redness would make it go unmet the day the system
-        satisfied it — a gate that inverts."""
+        """The clause asks that the acceptance clauses were written. Requiring red ones would make
+        it unmet on the day the system satisfies them.
+        """
         _fake_acceptance_tree(tmp_path, monkeypatch, met=["TestX::test_a"], unmet={})
         clause = _clause(
             evaluate(LocalStore(tmp_path), gate="phase0", trading_day=FRIDAY),
@@ -1965,10 +1792,7 @@ class TestPhaseZeroAcceptanceSuite:
         assert clause.met, clause.detail
 
     def test_a_ratchet_beside_a_DELETED_suite_is_unmet(self, tmp_path, monkeypatch) -> None:
-        """The defect an adversarial review found: `rm tests/acceptance/*.py`
-        left the ratchet parsing perfectly and the clause reading MET over 24
-        clauses that existed nowhere. The requirement says the suite EXISTS,
-        so existence is read from source rather than assumed."""
+        """A ratchet that still parses must not meet the clause when the suite is gone."""
         _fake_acceptance_tree(
             tmp_path, monkeypatch, met=["TestX::test_a"], unmet={"TestX::test_b": "phase 3"}
         )
@@ -2014,9 +1838,7 @@ class TestPhaseZeroAcceptanceSuite:
     def test_a_parametrised_clause_id_matches_the_method_that_defines_it(
         self, tmp_path, monkeypatch
     ) -> None:
-        """A source parse cannot see `[case]`; the ratchet's real ids carry
-        it. Comparing the raw strings would report every parametrised clause
-        as defined nowhere."""
+        """A source parse cannot see `[case]`, but the ratchet's ids carry it."""
         _fake_acceptance_tree(
             tmp_path,
             monkeypatch,
@@ -2032,10 +1854,9 @@ class TestPhaseZeroAcceptanceSuite:
 
 
 class TestPhaseZeroSaysWhatItDoesNotGrade:
-    """Partial coverage reported as complete is the defect this repo keeps
-    finding. Phase 0 carries five deliverables and plan §6 makes two of them
-    the gate, so the subset has to reach every surface the reading reaches —
-    not only the clause list of a dated artifact somebody has to open."""
+    """A gate that grades only some of its phase's deliverables must say so wherever its reading
+    shows.
+    """
 
     def test_the_coverage_line_is_on_the_reading_and_on_the_durable_artifact(
         self, tmp_path
@@ -2050,12 +1871,7 @@ class TestPhaseZeroSaysWhatItDoesNotGrade:
                 assert deliverable.id in result.coverage
 
     def test_every_deliverable_has_a_clause_in_the_reading(self, tmp_path) -> None:
-        """`alpha-engine-config-I9964`'s acceptance test. Three of the five
-        deliverables were declared "not gate-readable" on the argument that
-        the fact lives in AWS and a gate does not call AWS — an argument about
-        the READ that was applied to the CLAUSE, while
-        `old_weekly_within_cadence` had been reading a live AWS fact through a
-        producer all along."""
+        """Every phase-0 deliverable is graded by a clause."""
         result = evaluate(LocalStore(tmp_path), gate="phase0", trading_day=FRIDAY)
         graded = {d.graded_by for d in PHASE0_DELIVERABLES}
         assert None not in graded
@@ -2064,9 +1880,7 @@ class TestPhaseZeroSaysWhatItDoesNotGrade:
     def test_the_ladder_row_detail_carries_the_full_coverage_claim(
         self, tmp_path, monkeypatch
     ) -> None:
-        """A phase whose gate grades a SUBSET renders MET on the ladder and on
-        the board with nothing saying so unless the row itself carries it. The
-        subset is now the whole set, and the row still has to say which."""
+        """The ladder row itself says how much of the phase the gate grades."""
         from conftest import ActiveCostAllocationTag  # noqa: PLC0415 - local to the test
 
         import crucible.gate as gate_module  # noqa: PLC0415 - local to the test
@@ -2078,22 +1892,12 @@ class TestPhaseZeroSaysWhatItDoesNotGrade:
         assert "5 of 5" in rows["phase0"]["detail"]
 
     def test_a_gate_with_no_declared_deliverables_RAISES(self) -> None:
-        """`alpha-engine-config-I10309`: silence used to mean "not declared",
-        rendered identically to "grades everything" — which is exactly how
-        phase 1 exited MET with a `coverage: null` closing record while its
-        five clauses were green. A gate absent from `GATE_DELIVERABLES` now
-        raises rather than publishing that silence again."""
+        """An undeclared gate must not look the same as one that grades everything."""
         with pytest.raises(ValueError, match="no entry in GATE_DELIVERABLES"):
             coverage_note("phase6_unregistered", [])
 
     def test_every_phase_in_PHASES_has_a_GATE_DELIVERABLES_entry(self) -> None:
-        """Deliverable 3: a phase registered in `PHASES` with no declared
-        table is the failure this test exists to catch before a live reading
-        does — verified to fail without the change (this test predates
-        `PHASE1_DELIVERABLES` through `PHASE5_DELIVERABLES` existing at all;
-        before they were added, `{p.gate for p in PHASES}` was
-        `{"phase0", ..., "phase5"}` and `set(GATE_DELIVERABLES)` was
-        `{"phase0"}`, and this assertion failed)."""
+        """A phase registered without a deliverables table fails here, not on a live reading."""
         gates = {p.gate for p in PHASES if p.gate is not None}
         assert gates == set(GATE_DELIVERABLES)
 
@@ -2101,9 +1905,7 @@ class TestPhaseZeroSaysWhatItDoesNotGrade:
     def test_every_registered_phases_deliverable_table_agrees_with_its_clause_list(
         self, tmp_path, monkeypatch, gate: str
     ) -> None:
-        """Every non-phase-0 gate now carries a table too, and `coverage_note`
-        must not raise when reading it — the same orphaned/unexplained check
-        phase 0 has always had to pass, now exercised for the other five."""
+        """`coverage_note` must not raise for any registered gate."""
         monkeypatch.setenv("CRUCIBLE_MUTED_TOPIC", "muted-test-topic")
         result = evaluate(LocalStore(tmp_path), gate=gate, trading_day=RENDER_DAY)
         assert result.coverage is not None
@@ -2118,10 +1920,7 @@ class TestPhaseZeroSaysWhatItDoesNotGrade:
                 assert deliverable.graded_by in {c.name for c in result.clauses}
 
     def test_a_deliverable_naming_a_clause_the_reading_lacks_RAISES(self) -> None:
-        """The edit that would quietly shrink what "phase 0 is met" means: a
-        clause renamed or dropped while the deliverable still claims it. Rule
-        5's default is raise — a reading published from an inconsistent table
-        grades less than it says it does."""
+        """Renaming or dropping a clause must not quietly shrink what the gate grades."""
         with pytest.raises(ValueError, match="old_weekly_once_per_week"):
             coverage_note("phase0", [])
 
@@ -2143,10 +1942,7 @@ class TestPhaseZeroSaysWhatItDoesNotGrade:
 
 
 class TestTheAcceptanceReadIsAlsoGuarded:
-    """Same class of defect, second and third site. The ratchet and the suite
-    are checked-in files a person edits by hand, so a malformed one is routine
-    — and an exception raised while reading one takes `crucible gate`,
-    `build_ladder` and the board render down together."""
+    """The ratchet and the suite are edited by hand. A malformed one must not stop the ladder."""
 
     @pytest.mark.parametrize(
         ("body", "expected"),
@@ -2192,18 +1988,15 @@ class TestTheAcceptanceReadIsAlsoGuarded:
             r["phase"]: r
             for r in build_ladder(LocalStore(tmp_path), trading_day=FRIDAY).to_dict()["phases"]
         }
-        # The store is empty here too, so the three clauses added by
-        # `alpha-engine-config-I9964` read UNMEASURABLE and the row follows
-        # them. Never MET is the invariant; rendering at all is the test.
+        # The store is empty, so the clauses that read it make the row UNMEASURABLE. It must never
+        # be MET.
         assert rows["phase0"]["state"] == "UNMEASURABLE"
         assert rows["phase0"]["clauses_total"] == 5
 
     def test_a_suite_module_that_does_not_parse_is_a_red_clause(
         self, tmp_path, monkeypatch
     ) -> None:
-        """A `SyntaxError` out of the source walk is the same crash by another
-        route, and "the suite does not parse" is an UNKNOWN clause set, never
-        an empty one."""
+        """A suite that does not parse is an unknown set of clauses, never an empty one."""
         _fake_acceptance_tree(tmp_path, monkeypatch, met=["TestX::test_a"], unmet={})
         (tmp_path / "acceptance" / "test_broken.py").write_text("class Test(:\n", encoding="utf-8")
         clause = _clause(
@@ -2216,16 +2009,12 @@ class TestTheAcceptanceReadIsAlsoGuarded:
 
 
 class TestTheSourceScanSeesWhatPytestCollects:
-    """A latent false UNMET on a clause that GATES THE PHASE is worse than one
-    on a test: nobody is holding the gate wrong, and the phase simply stops
-    exiting. Reproduced during review on a probe file."""
+    """A test that the scan misses gives a false UNMET, and the phase can then never exit."""
 
     def test_an_inherited_test_is_collected_under_the_CHILDS_name(
         self, tmp_path, monkeypatch
     ) -> None:
-        """pytest collects `TestChild::test_inherited`. A scan reporting only
-        `TestBase::test_inherited` flips the clause to UNMET against a
-        perfectly correct ratchet."""
+        """pytest collects `TestChild::test_inherited`, so the scan must report that name."""
         suite = tmp_path / "acceptance"
         suite.mkdir()
         (suite / "test_inherit.py").write_text(
@@ -2299,9 +2088,9 @@ class TestTheSourceScanSeesWhatPytestCollects:
     def test_a_module_level_test_function_is_NAMED_not_invisible(
         self, tmp_path, monkeypatch
     ) -> None:
-        """pytest collects it; the ratchet's `Class::method` grammar cannot
-        record it. Invisible would mean a clause nothing is ever held to, so
-        the clause reads UNMET and names the function."""
+        """The ratchet's `Class::method` ids cannot record a module-level test, so the clause is
+        unmet and names it.
+        """
         _fake_acceptance_tree(tmp_path, monkeypatch, met=["TestX::test_a"], unmet={})
         (tmp_path / "acceptance" / "test_loose.py").write_text(
             "def test_loose():\n    raise AssertionError\n", encoding="utf-8"
@@ -2314,9 +2103,7 @@ class TestTheSourceScanSeesWhatPytestCollects:
         assert "test_loose.py::test_loose" in clause.detail
 
     def test_the_requirement_states_exactly_what_the_scan_can_see(self, tmp_path) -> None:
-        """A future clause author reads the requirement, not this module. The
-        one shape no static parse can see is named there rather than left to
-        be discovered as a red gate."""
+        """The requirement names the one shape that a static parse cannot see."""
         clause = _clause(
             evaluate(LocalStore(tmp_path), gate="phase0", trading_day=FRIDAY),
             "acceptance_suite_committed",
@@ -2327,16 +2114,8 @@ class TestTheSourceScanSeesWhatPytestCollects:
 
 
 class TestARerunIsGradedAgainstTheWeekItRetries:
-    """`alpha-engine-config-I9756`, 2026-09-04.
-
-    Thirteen `watch-rerun-2026-08-28-*` executions ran on Sunday 2026-08-30 —
-    retries of the 08-28 cycle's failure. By start date they land in the week
-    ending Friday 2026-09-04, and failing THAT week on them reports a finding
-    about a week in which nothing went wrong.
-
-    No 7-day window that tiles the calendar and is complete when it is filed
-    separates them; the fact that does is the name, which is what this
-    repository classifies.
+    """A rerun often starts in the calendar week after the cycle it retries. It is assigned by the
+    week in its name, so that it does not fail a week in which nothing went wrong.
     """
 
     def test_a_rerun_of_another_week_does_not_fail_this_weeks_cadence(self, tmp_path) -> None:
@@ -2355,9 +2134,7 @@ class TestARerunIsGradedAgainstTheWeekItRetries:
         assert clause.met, clause.detail
 
     def test_it_is_named_on_the_reading_even_when_the_clause_is_met(self, tmp_path) -> None:
-        """An execution the clause chose not to grade here must never be
-        invisible. Excluding it silently would be the detector-blindness this
-        gate keeps finding, wearing the fix's clothes."""
+        """An execution that is not graded here must still be visible."""
         anchor = weekly_anchor(FRIDAY)
         other = (anchor - dt.timedelta(weeks=1)).isoformat()
         store = _seed_phase0_met(tmp_path)
@@ -2373,10 +2150,7 @@ class TestARerunIsGradedAgainstTheWeekItRetries:
         assert "attributed there" in clause.detail
 
     def test_a_rerun_of_THIS_week_is_permitted_at_phase_0_and_named(self, tmp_path) -> None:
-        """Brian's 2026-09-04 (evening) ruling: fix and rerun until
-        successful. A rerun in the graded week no longer fails phase 0's
-        clause — the automated issuer is graded by `dead_lambdas_deleted` —
-        but it is NAMED on the reading either way, so it is never invisible."""
+        """A rerun in the graded week does not fail phase 0, but the reading names it."""
         anchor = weekly_anchor(FRIDAY)
         store = _seed_phase0_met(tmp_path)
         _put(
@@ -2411,12 +2185,9 @@ class TestARerunIsGradedAgainstTheWeekItRetries:
     def test_an_unparseable_rerun_name_is_attributed_to_the_week_it_was_filed_under(
         self, tmp_path
     ) -> None:
-        """Named loudly rather than letting an execution escape every clause.
-
-        `watch-rerun-recovery` carries the issuer's prefix and no week, so no
-        week can claim it by name. The week it was FILED under is the only one
-        guaranteed to read it, so that is the week that names it — and, where
-        reruns fail (phase 4), the week it fails."""
+        """A rerun name without a week belongs to the week it was filed under, the only one sure to
+        read it.
+        """
         anchor = weekly_anchor(FRIDAY)
         store = _seed_phase0_met(tmp_path)
         _put(
@@ -2436,10 +2207,7 @@ class TestARerunIsGradedAgainstTheWeekItRetries:
         assert "watch-rerun-recovery" in strict.detail
 
     def test_a_rerun_of_another_week_does_not_fail_this_weeks_routing(self, tmp_path) -> None:
-        """The two clauses must agree about which executions belong to a week,
-        or one anchor grades two different weeks. Every real rerun in the store
-        carries the PAGING topic, so this is the assertion that would fail if
-        only the cadence clause had been narrowed."""
+        """The cadence and routing clauses must agree about which executions belong to a week."""
         anchor = weekly_anchor(FRIDAY)
         other = (anchor - dt.timedelta(weeks=1)).isoformat()
         store = _seed_phase0_met(tmp_path)
@@ -2497,27 +2265,16 @@ class TestARerunIsGradedAgainstTheWeekItRetries:
 
 
 class TestEveryLlmArmClauseIsControlArmIsRegisterBacked:
-    """`alpha-engine-config-I10044`: `_clause_every_llm_arm_has_a_verdict`'s
-    `is_control_arm(SLOTS[slot], a, register)` call must prefer the
-    REGISTERED control flag over the NAME match — mirroring
-    `tests/test_slots.py::TestIsControlArmIsRegisterBacked` at this call
-    site. A filed, real recipe whose generated name happens to collide with
-    the slot's planted-control name (``control_planted_r``) must not be
-    excluded from the LLM-arm join once it is registered ``control=False``.
-
-    Before threading the register through, `_register_arms` folded `active`
-    off the register and then discarded it, so this clause's exclusion ran
-    the bare name match and would have skipped the collider entirely — the
-    slot would have contributed no filed arms and the clause would have read
-    UNMEASURABLE instead of MET on real, verdicted evidence.
+    """The registered control flag outranks a match on the control's name. Otherwise a real recipe
+    that shares the name (``control_planted_r``) drops out of the LLM-arm join, and the clause
+    reads UNMEASURABLE.
     """
 
     def _seed_collision(self, store: LocalStore, *, real_control: bool) -> str:
-        """Register slot r's real planted control (``control=real_control``)
-        beside a FILED, non-control recipe whose NAME is that same control's
-        bare name — the collision `is_control_arm`'s docstring names as the
-        case a register must resolve. Syncs only the filed recipe into the
-        strategy tree and returns its arm id.
+        """Register slot r's planted control beside a filed recipe that has the same bare name.
+
+        ``real_control`` is the filed recipe's control flag. Only that recipe is synced to the
+        strategy tree, and its arm id is returned.
         """
         from nousergon_lib.arena.arms import ArmRegister
 
@@ -2528,9 +2285,7 @@ class TestEveryLlmArmClauseIsControlArmIsRegisterBacked:
         collider_name = spec.control_arms[0].arm_id  # "control_planted_r"
 
         register = ArmRegister()
-        # The slot's real planted control, registered under its usual name —
-        # `control=True`, the way `crucible.slots.arms.register_arms` records
-        # a real control in production.
+        # The planted control, registered as `register_arms` does in production.
         register, _ = register.register(
             slot="r",
             name="control_planted_r_actual",
@@ -2539,9 +2294,7 @@ class TestEveryLlmArmClauseIsControlArmIsRegisterBacked:
             filed_on="2026-01-02",
             control=True,
         )
-        # The FILED collider: a real, non-control recipe whose generated NAME
-        # happens to equal the control's bare name. Registered `control=False`
-        # — the record a fleeting name collision must not override.
+        # The filed recipe with the same bare name.
         filed = ArmSpec(
             name=collider_name,
             slot="r",
@@ -2582,11 +2335,7 @@ class TestEveryLlmArmClauseIsControlArmIsRegisterBacked:
         monkeypatch.setattr(
             llm_module,
             "LLM_CALLSITE_REGISTRY",
-            # A real `CallSite`, not a bare stand-in: `crucible.slots.arms`
-            # reads the row's `capability_class` to refuse a fault-injection
-            # target (`alpha-engine-config-I10343`), so a fake without that
-            # field would make this test pass over a registry shape no
-            # production reader accepts.
+            # A real `CallSite`, because `crucible.slots.arms` reads its `capability_class`.
             {
                 "research.rank": llm_module.CallSite(
                     callsite_id="research.rank",
@@ -2613,21 +2362,14 @@ class TestEveryLlmArmClauseIsControlArmIsRegisterBacked:
     def test_a_real_control_registered_control_true_is_still_excluded(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The opposite direction: a control's OWN record still excludes it
-        even though its bare name is the one `SlotSpec.control_arms` names —
-        so the fix is register-preferred, not register-only-when-it-frees-an-
-        arm."""
+        """A registered control stays excluded."""
         import crucible.llm as llm_module
         from crucible import gate as gate_module
 
         monkeypatch.setattr(
             llm_module,
             "LLM_CALLSITE_REGISTRY",
-            # A real `CallSite`, not a bare stand-in: `crucible.slots.arms`
-            # reads the row's `capability_class` to refuse a fault-injection
-            # target (`alpha-engine-config-I10343`), so a fake without that
-            # field would make this test pass over a registry shape no
-            # production reader accepts.
+            # A real `CallSite`, because `crucible.slots.arms` reads its `capability_class`.
             {
                 "research.rank": llm_module.CallSite(
                     callsite_id="research.rank",
@@ -2645,21 +2387,15 @@ class TestEveryLlmArmClauseIsControlArmIsRegisterBacked:
 
         clause = gate_module._clause_every_llm_arm_has_a_verdict(store, WINDOW)
 
-        # The collider is a real control now (control=True): excluded from
-        # the LLM-arm join, so the only registered arm is itself and there is
-        # nothing left to grade — the empty-set trap, never a pass.
+        # With the control excluded there is nothing left to grade, which must never be a pass.
         assert clause.unmeasurable and not clause.met, clause.detail
 
 
 class TestARecordedWeeklyRulingIsHonouredAndNamed:
-    """`legacy/weekly/{anchor}/ruling.json` (`alpha-engine-config-I12024`).
+    """A recorded ruling (`legacy/weekly/{anchor}/ruling.json`) can meet the weekly clause.
 
-    The week ending 2026-10-09 was ruled a SUCCESS by Brian at 10-10 19:11Z,
-    yet phase 0 read it UNMET every day after: both of its gate-passing
-    executions ended FAILED, and the per-stage record lists stages the
-    evidence shows ran as NOT_REACHED. A recorded ruling naming who, when,
-    where, on what, and exactly which executions now meets the floor, and the
-    failed reading is still printed beside it.
+    It must name who, when, where, on what evidence, and exactly which executions. The failed
+    reading is still printed beside it.
     """
 
     RUNS = ("uuid_run_0", "weekly-rerun-2026-08-22-1")

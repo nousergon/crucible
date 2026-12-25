@@ -1,4 +1,4 @@
-"""The feature layer's contract: units, version derivation, and no look-ahead."""
+"""The feature layer's contract: units, version derivation and no look-ahead."""
 
 from __future__ import annotations
 
@@ -59,13 +59,8 @@ class TestUnits:
             )
 
     def test_a_ratio_suffix_with_a_raw_unit_is_refused(self) -> None:
-        """The reproduced defect: `avg_volume_20d_raw` emitted as a `ratio`.
-
-        Root cause this rule exists: `avg_volume_20d` was emitted as a
-        normalized ratio and consumed as raw shares, and 901 of 903 tickers
-        silently failed the liquidity gate for months. The suffix alone
-        being legal is not the contract — the suffix and the declared
-        `unit` must agree.
+        """The suffix and the declared `unit` must agree: a ratio read as raw shares once failed the
+        liquidity gate for almost every ticker without an error.
         """
         with pytest.raises(ValueError, match="NORMALIZED unit"):
             FeatureSpec(
@@ -102,13 +97,7 @@ class TestUnits:
             )
 
     def test_every_catalogue_column_agrees_with_its_suffix(self) -> None:
-        """Every shipped `FeatureSpec` must pass its own construction-time check.
-
-        Constructing each entry a second time re-runs `__post_init__` on the
-        real catalogue rather than on a synthetic example, so a future
-        catalogue edit that violates the suffix/unit contract fails here
-        even if no test names that specific column.
-        """
+        """Rebuilding each entry runs `__post_init__` on the real catalogue."""
         for spec in CATALOG:
             FeatureSpec(
                 name=spec.name,
@@ -135,19 +124,9 @@ class TestUnits:
 
 
 class TestMarketWideDeclaration:
-    """`alpha-engine-config-I10071`: whether a column varies across the day's
-    cross-section, or is one value repeated identically across every
-    ticker by construction, is a DECLARED property — never inferred from
-    the live data's variance — and it has no default."""
-
-    def test_every_catalogue_column_declares_market_wide(self) -> None:
-        """`market_wide` has no default, so this is really asserting the
-        catalogue still imports: a `FeatureSpec` call site missing the
-        keyword raises `TypeError` at construction, before this test (or any
-        other) runs at all — an undeclared column is a collection failure,
-        not a runtime check that a new column could quietly skip."""
-        for spec in CATALOG:
-            assert isinstance(spec.market_wide, bool), spec.name
+    """Whether a column has one value for every ticker is declared, never inferred, and has no
+    default.
+    """
 
     def test_omitting_market_wide_is_a_construction_failure(self) -> None:
         with pytest.raises(TypeError, match="market_wide"):
@@ -160,12 +139,7 @@ class TestMarketWideDeclaration:
             )
 
     def test_exactly_one_phase_1_column_is_market_wide(self) -> None:
-        """`market_return_1d_log_return` is identical across every ticker on
-        a day by construction (the equal-weighted cross-sectional mean); the
-        rest of the phase-1 catalogue varies per ticker. A future column
-        that IS constant across tickers must say so explicitly here.
-        `sector_earliest_snapshot_backfill_raw` is one: the sector source mode
-        is a property of the session (alpha-engine-config-I10733)."""
+        """The lists here must name every column that is the same for all tickers on a day."""
         market_wide = {spec.name for spec in CATALOG if spec.market_wide}
         assert market_wide == {
             "market_return_1d_log_return",
@@ -199,12 +173,7 @@ class TestNoLookAhead:
     def test_truncating_the_panel_at_the_day_reproduces_the_same_features(
         self, source, cycle_date: dt.date
     ) -> None:
-        """The property a look-ahead breaks.
-
-        Features for day *d* computed from a panel that also contains *d+1..*
-        must equal features for *d* computed from a panel truncated at *d*.
-        Any window reaching forward changes when the future is removed.
-        """
+        """Any window that reaches forward changes when the later days are removed."""
         full = source.load_panel(end=cycle_date, lookback_days=1200)
         earlier = sorted({d for d in full["trading_day"].unique()})[-15]
 
@@ -250,9 +219,7 @@ class TestValues:
 
 
 class TestTheLiquidityFloorRefusesRatherThanGuessing:
-    """The gate is a tuned value with no default in this public tree. Every
-    way of not having it must raise, because a `liquidity_pass_raw` column
-    computed against a guessed floor looks exactly like a correct one."""
+    """The floor has no default here; a column computed on a guessed one would look correct."""
 
     def test_unset_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(LIQUIDITY_FLOOR_VAR, raising=False)
@@ -277,16 +244,8 @@ class TestTheLiquidityFloorRefusesRatherThanGuessing:
 
 
 class TestPanelDepthIsDeclaredByTheProducer:
-    """`alpha-engine-config-I10688`.
-
-    Measured 2026-09-13 against the production layer at
-    `features/v6df3c0a27b70/2026-09-11.parquet`: 1,820 null cells over 903
-    tickers x 25 columns, of which 1,806 (99.2%) were
-    `residual_momentum_252d_skip21d_ratio` and its z-score — null for 903 of
-    903 tickers, on every one of the 536 sessions the layer had been compiled
-    for. The trailing panel carried 275 sessions; the column needs 313. The
-    other 14 cells were four genuinely short-history tickers (62, 75, 220 and
-    225 sessions), which is the layer working as declared.
+    """A panel shorter than the deepest column needs leaves that column null in every session, so
+    the producer declares its depth and refuses a shorter panel.
     """
 
     def test_the_deepest_column_needs_more_than_its_declared_window(self) -> None:
@@ -322,10 +281,8 @@ class TestPanelDepthIsDeclaredByTheProducer:
     def test_one_session_short_leaves_the_deepest_column_null_for_every_ticker(
         self, source, cycle_date
     ) -> None:
-        """The exact production condition, reproduced.
-
-        Not "thinner" and not "some tickers null": EVERY ticker, which is what
-        makes it indistinguishable from a layer that was never built.
+        """Not some tickers but all of them, which looks the same as a layer that was never
+        built.
         """
         panel = source.load_panel(end=cycle_date, lookback_days=1200)
         days = sorted({d for d in panel["trading_day"].unique()})

@@ -1,39 +1,22 @@
-"""The champion pointer: the one contract the trader reads.
+"""The champion pointer: the one contract the trader reads (plan §3, §4.4, §9.1;
+`champion-challenger-policy.md` §11).
 
-Normative sources: plan §3 ("**The contract is the only coupling.**"), §4.4,
-§9.1; `champion-challenger-policy.md` §11.
+Everything the trader knows about a slot arrives through `champions/{slot}/current.json`, so this
+is a **product contract**: another trader must be able to consume it from the schema alone.
 
-The harness and the trader are separate systems (plan §3), and everything the
-trader knows about a slot arrives through `champions/{slot}/current.json`.
-That makes this module a **product contract**, not an internal helper: a
-second implementation of the trader must be able to consume it from the
-schema alone.
+**The refusals live on the READER.** A producer cannot un-write a pointer whose run died a second
+later. So :func:`read_champion` re-derives both gates from durable artifacts on every call:
 
-**The refusals live on the READER, and that is the whole point.** A producer
-can only refuse to write; it cannot un-write a pointer whose producing run
-died a second later, and it cannot know that the attestation it wrote was
-later superseded. So :func:`read_champion` re-derives both gates from durable
-artifacts every time it is called:
+1. **The producing manifest must be `status: ok`.**
+2. **An S-slot champion needs a `pit_parity` attestation of `PASS`.** `PARTIAL`, `UNKNOWN` and a
+  missing one are all refusals.
 
-1. **The producing manifest must be `status: ok`.** A pointer whose run then
-   failed is the fleet's dominant bug class — a record asserting an action
-   that never happened (policy §7.2).
-2. **An S-slot champion needs a `pit_parity` attestation of `PASS`.** Plan
-   §9.1: "a card without `attestation: PASS` renders UNVERIFIED, never a
-   grade". A pointer is a card the trader acts on with money, so `PARTIAL`,
-   `UNKNOWN` and a missing attestation are all refusals rather than degraded
-   grades — the exact place a fail-open would be invisible.
+Both raise :class:`ChampionUnusableError`. Neither returns ``None``, because "no champion" and "a
+champion I must not serve" need different answers.
 
-Both raise :class:`ChampionUnusableError`. Neither returns ``None``: a
-consumer that cannot distinguish "no champion" from "a champion I must not
-serve" would trade the second one.
-
-**And the WRITE is conditional.** One key per slot, several actors that may
-write it (the weekly promote job, an operator revert, a replay), so
-:func:`write_champion` is a compare-and-swap against a version token the
-caller read (:func:`read_champion_etag`) rather than an unconditional PUT.
-A losing writer raises and its run fails; it never retries into a clobber.
-See that function for why a conflict is a failure rather than a retry.
+**The WRITE is conditional.** Several actors may write one key, so :func:`write_champion` is a
+compare-and-swap against a token the caller read (:func:`read_champion_etag`). A losing writer
+raises and its run fails.
 """
 
 from __future__ import annotations
@@ -65,40 +48,28 @@ CHAMPION_SCHEMA_VERSION = "champion_pointer.v1"
 
 #: How this pointer came to be, exhaustively.
 #:
-#: * ``evidence`` — the anytime-valid sequence supported the lead (policy §5).
-#: * ``operator_bootstrap`` — a human placed it. Policy §11: "a pointer that
-#:   has never moved on evidence is a finding, not a stable system", and R's
-#:   champion has carried this flag unnoticed since 2026-07-13. Carrying it in
-#:   the artifact is what makes the first evidence-won promotion visible.
-#: * ``bootstrap`` — the engine's §9.1 cold start: no incumbent existed, an
-#:   arm had to serve, and the highest Copeland arm was taken.
+#: * ``evidence``: the anytime-valid sequence supported the lead (policy §5).
+#: * ``operator_bootstrap``: a human placed it. Policy §11: a pointer that has never moved on
+#:   evidence is a finding.
+#: * ``bootstrap``: the §9.1 cold start, with no incumbent; the highest Copeland arm was taken.
 PROMOTION_SOURCES: tuple[str, ...] = ("evidence", "operator_bootstrap", "bootstrap")
 
-#: Slots whose champion is unusable without a contamination attestation.
-#: Only S today: its grade is a backtest of a market position, and the
-#: look-ahead delta is the thing a backtest cannot self-report (plan §9.1).
+#: Slots whose champion is unusable without a contamination attestation. Only S: its grade is a
+#: backtest, which cannot report its own look-ahead (plan §9.1).
 ATTESTED_SLOTS: tuple[str, ...] = ("s",)
 
 #: The one attestation status that lets a card render as a grade.
 ATTESTATION_PASS = "PASS"
 
-#: The `experiment.grade` manifest row carrying one arm's measured
-#: `pit_parity` verdict (`crucible.slots.strategy.grade`), and the row both
-#: pointer writers in `crucible.promote` read it back from. One row per
-#: graded arm, with the verdict under `attestation` and the arm under
-#: `arm_id`; never inferred from the cycle, which records only the arms a
-#: precondition REFUSED.
+#: The `experiment.grade` manifest row carrying one arm's measured `pit_parity` verdict, which both
+#: pointer writers in `crucible.promote` read back. One row per graded arm: the verdict under
+#: `attestation`, the arm under `arm_id`.
 ATTESTATION_METRIC = "pit_parity_attestation"
 
 
 class ChampionUnusableError(RuntimeError):
-    """The stored champion exists and must not be served.
-
-    Deliberately distinct from ``KeyError`` (no pointer at all): "there is no
-    champion yet" and "there is a champion I am refusing" are different
-    operational situations with different fixes, and a consumer that
-    collapsed them would fall back to trading nothing in a case that should
-    page.
+    """The stored champion exists and must not be served. Distinct from ``KeyError`` (no pointer at
+    all): a caller that merged the two would quietly trade nothing where it should page.
     """
 
 
@@ -153,11 +124,8 @@ class ChampionPointer:
 
     @classmethod
     def from_dict(cls, payload: dict[str, object]) -> ChampionPointer:
-        """`alpha-engine-config-I10045` row 6: validated once, whole, against
-        `crucible.models.ChampionPointerDocument` — replacing the previous
-        hand-rolled `jsonschema.Draft202012Validator` call, with the same
-        `ChampionUnusableError` type and message shape a caller already
-        catches (`read_champion` below).
+        """Validated whole against `crucible.models.ChampionPointerDocument`; a malformed payload
+        raises `ChampionUnusableError`.
         """
         version = payload.get("schema_version")
         if version != CHAMPION_SCHEMA_VERSION:
@@ -185,13 +153,9 @@ class ChampionPointer:
             code_sha=document.code_sha,
             promotion_source=document.promotion_source,
             manifest_key=document.manifest_key,
-            # `exclude_unset=True`: `evidence`/`attestation` are open, slot-specific
-            # documents (an operator revert and an evidence promotion share none of
-            # `ChampionEvidence`'s named fields) — dumping every declared field would
-            # materialize a `None` for each one the ORIGINAL payload never mentioned,
-            # which changes `pointer.evidence`'s shape and breaks the round-trip
-            # equality `tests/test_champion.py::test_a_written_pointer_round_trips`
-            # already asserts.
+            # `exclude_unset=True`: these are open, slot-specific documents, and dumping every
+            # declared field would add a `None` for each one the payload never mentioned and break
+            # the round trip.
             evidence=document.evidence.model_dump(exclude_unset=True),
             attestation=(
                 document.attestation.model_dump(exclude_unset=True)
@@ -204,49 +168,26 @@ class ChampionPointer:
 def read_champion_etag(store: Store, slot: str) -> str:
     """The version token to hand :func:`write_champion` as ``expected``.
 
-    Read this **before** the value the decision is taken against, never
-    after. If the pointer changes between the two reads, an etag captured
-    first is older than the bytes in hand and the conditional write fails —
-    which is the safe direction. Captured second, it would be *newer* than
-    the bytes in hand, and the write would sail through and overwrite a
-    pointer this process never looked at.
+    Read this **before** the value the decision is taken against. If the pointer changes between
+    the two reads, an older token makes the write fail, which is safe; a newer one would
+    overwrite a pointer this process never looked at.
 
-    Returns :data:`~crucible.store.ETAG_ABSENT` when no pointer exists,
-    which is the create case and goes through the same code path.
+    Returns :data:`~crucible.store.ETAG_ABSENT` when no pointer exists, the create case.
     """
     return store.etag(champion_key(slot))
 
 
 def write_champion(store: Store, pointer: ChampionPointer, *, expected: str) -> str:
-    """Conditionally write ``pointer`` at its slot's key; return the new version.
+    """Conditionally write ``pointer`` at its slot's key; return the new version. Validated before
+    it is written.
 
-    Validated on the way out as well as on the way in: a writer that could
-    emit a non-conformant pointer would defeat the schema, and the trader
-    would discover it at market open.
+    **``expected`` is required, never defaulted.** The weekly promote job, an operator revert and
+    a replay may all write this key, and an unconditional PUT would silently drop the losing
+    decision.
 
-    **A compare-and-swap, not a put, and ``expected`` is required rather than
-    defaulted.** `champions/{slot}/current.json` is one object per slot
-    written by more than one actor — the weekly promote job, an operator
-    revert, a replay — and an unconditional PUT gives the verdict to whichever
-    writer finished last rather than to the one that checked. That is the
-    fleet's dominant bug class (one key per cycle, several executions,
-    last-writer-wins), and it is silent: the losing decision vanishes with no
-    error and no record. A default of "whatever is there now" would restore
-    exactly that, which is why the caller must produce a token it actually
-    read (:func:`read_champion_etag`).
-
-    **What a conflict MEANS, decided deliberately: the losing writer FAILS.**
-    A pointer decision is computed against a specific incumbent — the arm the
-    key named when the cycle started. If the key moved underneath, the
-    premise of the decision is gone, and the two available alternatives are
-    both wrong: retrying the write would clobber a decision somebody else
-    just published (the very failure the conditional PUT exists to prevent),
-    and re-deciding in place would publish a verdict reached against inputs
-    nobody recorded. So :class:`~crucible.store.PointerConflictError`
-    propagates to the caller, the run fails, its manifest says so, and the
-    next cycle re-reads and decides afresh from a premise that is true.
-    Losing a race is a first-class, reportable outcome here; it is never a
-    reason to write anyway.
+    **On a conflict the losing writer FAILS** with :class:`~crucible.store.PointerConflictError`.
+    Its decision was taken against an incumbent that has since moved, so retrying would overwrite
+    someone else's decision. The next cycle re-reads and decides afresh.
     """
     payload = pointer.to_dict()
     try:
@@ -265,16 +206,12 @@ def write_champion(store: Store, pointer: ChampionPointer, *, expected: str) -> 
 
 
 def read_champion(store: Store, slot: str) -> ChampionPointer:
-    """The arm the trader may serve for ``slot``.
-
-    Raises :class:`KeyError` when no pointer exists and
-    :class:`ChampionUnusableError` when one exists but fails either gate.
+    """The arm the trader may serve for ``slot``. Raises :class:`KeyError` when no pointer exists
+    and :class:`ChampionUnusableError` when one exists but fails either gate.
     """
     try:
-        # KeyError when absent, by the store's contract; the strict face of
-        # the one reader (`crucible.documents`) for a present-but-unreadable
-        # pointer, so an array- or null-bodied pointer is refused here rather
-        # than raising out of `ChampionPointer.from_dict`.
+        # KeyError when absent, by the store's contract. A present but unreadable pointer is refused
+        # here.
         payload = load_store_document(store, champion_key(slot))
     except UnreadableDocumentError as exc:
         raise ChampionUnusableError(

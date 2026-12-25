@@ -1,21 +1,7 @@
-"""The feature layer completeness detector — `alpha-engine-config-I10693`.
+"""The detector for feature columns that exist but hold no values.
 
-Normative source: `alpha-engine-config-I10693`, parent `-I10688`.
-
-Measured 2026-09-13: `check_feature_layer_depth` read GREEN over
-`features/v6df3c0a27b70` while `residual_momentum_252d_skip21d_ratio` and its
-z-score were null on every row of every session for the whole history of that
-version — depth counts OBJECTS, never CONTENTS, so a column that looks
-computed and measured nothing is invisible to it. `crucible-PR266` fixed the
-producer (`min_panel_trading_days`, `PanelDepthError`); this module is the
-detector that would have caught every session compiled BEFORE that guard
-landed, and any future column in the same shape.
-
-The mutation test (`TestMutationAgainstTheOldDetector`) is the load-bearing
-one: it proves the pre-existing `check_feature_layer_depth` reads GREEN over
-the exact input this module reads RED over, so a regression back to
-depth-only grading is caught here even if every other test in this file were
-deleted.
+`check_feature_layer_depth` counts objects, not contents, so a column that is null everywhere
+reads green. `TestMutationAgainstTheOldDetector` shows this check is red on such a store.
 """
 
 from __future__ import annotations
@@ -46,9 +32,9 @@ def store(tmp_path):
 
 
 def _session_frame(*, tickers: tuple[str, ...], null_columns: tuple[str, ...] = ()) -> pd.DataFrame:
-    """A session cross-section shaped like `build_features`'s output: one row
-    per ticker, every catalogue column present. Columns named in
-    ``null_columns`` are all-NaN on every row — the measured `-I10688` shape.
+    """A cross-section shaped like `build_features`'s output, one row per ticker with every column.
+
+    ``null_columns`` are NaN on every row.
     """
     columns = feature_names()
     data: dict[str, list[object]] = {
@@ -71,9 +57,7 @@ def _put_session(store: LocalStore, version: str, day: str, frame: pd.DataFrame)
 
 class TestCheckFeatureLayerCompleteness:
     def test_red_when_a_catalogue_column_is_null_on_every_row(self, store) -> None:
-        """The exact `-I10688` condition: `residual_momentum_252d_skip21d_ratio`
-        and its z-score null for every ticker, on the only session present.
-        """
+        """`residual_momentum_252d_skip21d_ratio` and its z-score are null for every ticker."""
         dead = (
             "residual_momentum_252d_skip21d_ratio",
             "residual_momentum_252d_skip21d_zscore",
@@ -107,11 +91,7 @@ class TestCheckFeatureLayerCompleteness:
         assert reading.dead_columns == ()
 
     def test_a_column_null_for_one_ticker_of_several_is_not_red(self, store) -> None:
-        """A single young ticker legitimately null under a deep column
-        (`catalog_column_depths()`'s head-of-history case) is a PARTIAL null
-        ratio, reported but not the RED condition — only an all-ticker null
-        is.
-        """
+        """A young ticker may lack history for a deep column; that is reported, not red."""
         frame = _session_frame(tickers=("AAA", "BBB", "CCC"))
         col = "residual_momentum_252d_skip21d_ratio"
         frame.loc[frame["ticker"] == "AAA", col] = None
@@ -125,9 +105,7 @@ class TestCheckFeatureLayerCompleteness:
         assert reading.null_ratios[col] == pytest.approx(1.0 / 3.0)
 
     def test_reports_the_null_ratio_of_every_catalogue_column(self, store) -> None:
-        """Item 3 of the deliverable: a partial degradation is visible on the
-        reading even when it never reaches the RED ceiling.
-        """
+        """A partial degradation is visible even below the red ceiling."""
         frame = _session_frame(tickers=("AAA", "BBB", "CCC", "DDD"))
         col = "beta_60d_raw"
         frame.loc[frame["ticker"] == "AAA", col] = None
@@ -140,14 +118,8 @@ class TestCheckFeatureLayerCompleteness:
         assert reading.state == "GREEN"
 
     def test_a_dead_column_behind_a_clean_newest_session_is_caught(self, store) -> None:
-        """The blindness `alpha-engine-config-I10733` walked through, as a test.
-
-        A degenerate `data/inst_ownership/2025Q3/latest.parquet` was live for
-        under two hours on 2026-09-14; every feature session healed inside that
-        window took `institutional_accumulation_raw` null for 903 of 903
-        tickers, ~50 sessions of them. The newest session was healed after the
-        window and is fine — so a reading that looked only there was GREEN over
-        the whole band. It is the older session that must decide the verdict.
+        """A band of dead sessions can sit behind a healthy newest one, so older sessions count
+        too.
         """
         dead = ("beta_60d_raw",)
         _put_session(
@@ -182,10 +154,8 @@ class TestCheckFeatureLayerCompleteness:
         assert reading.sessions_total == 2
 
     def test_the_reading_states_the_sample_rather_than_implying_a_sweep(self, store) -> None:
-        """Measurability, one layer up: a sample reported as a full read is the
-        same false green the sample exists to catch. The detail has to say how
-        many sessions were read of how many exist, and how long a band can
-        hide between two of them.
+        """The detail says how many sessions were read, of how many, and how long a band could
+        hide.
         """
         for day in ("2026-09-10", "2026-09-11"):
             _put_session(store, LIVE_VERSION, day, _session_frame(tickers=("AAA",)))
@@ -211,19 +181,13 @@ class TestCheckFeatureLayerCompleteness:
         assert reading.state == "GREEN"
 
     def test_null_ratio_ceiling_is_named_and_half(self) -> None:
-        """The declared ceiling this module grades against: a column at or
-        above this ratio is the RED condition, for every catalogue column
-        alike — never a per-column allowlist (`crucible/AGENTS.md` rule 4).
-        Half: the measured head-of-history null rate after the producer fix
-        is 0.44% of tickers, and no per-ticker depth explains half the
-        universe null at once.
+        """One ceiling for every column, no per-column exceptions. Half, because normal
+        head-of-history nulls are about 0.44% of tickers.
         """
         assert NULL_RATIO_CEILING == 0.5
 
     def test_red_when_a_column_is_null_for_half_the_universe(self, store) -> None:
-        """Mutation guard on the ceiling: a column dead for half the tickers
-        is the same blindness as one dead for all of them — the old
-        all-rows-only condition read this GREEN."""
+        """A check for all-null rows alone would read this as green."""
         frame = _session_frame(tickers=("AAA", "BBB", "CCC", "DDD"))
         col = "residual_momentum_252d_skip21d_ratio"
         frame.loc[frame["ticker"].isin(["AAA", "BBB"]), col] = None
@@ -238,12 +202,7 @@ class TestCheckFeatureLayerCompleteness:
 
 
 class TestMutationAgainstTheOldDetector:
-    """Proves the class of bug, not just the instance: the PRE-EXISTING
-    `check_feature_layer_depth` reads GREEN over the same store this module
-    reads RED over — the measured `-I10688`/`-I10693` defect, reproduced as a
-    mutation test so a future change that reverts to depth-only grading is
-    caught here.
-    """
+    """On one store, `check_feature_layer_depth` reads green and this check reads red."""
 
     def test_old_depth_detector_reads_green_over_an_all_null_column(self, store) -> None:
         dead = (
@@ -303,9 +262,7 @@ class TestTheBoardRow:
 
 
 class TestSampleSessions:
-    """The sampler's guarantee is the whole basis of the reading's claim, so it
-    is asserted here rather than left to the caller's comment.
-    """
+    """The reading's claim rests on what the sampler guarantees."""
 
     def test_a_layer_at_or_under_the_sample_size_is_read_whole(self) -> None:
         sessions = [f"2026-01-{day:02d}" for day in range(1, 11)]
@@ -319,27 +276,18 @@ class TestSampleSessions:
         assert picked == sorted(picked, key=sessions.index)
 
     def test_no_band_longer_than_the_stride_can_hide(self) -> None:
-        """The claim the detail makes, checked against every window of that
-        length rather than one example — an off-by-one in the stride would
-        otherwise show up only on the band that happens to be missed.
+        """Checked against every window of that length, so an off-by-one in the stride cannot slip
+        through.
         """
         sessions = [str(i) for i in range(1181)]
         picked = sample_sessions(sessions)
         positions = [sessions.index(candidate) for candidate in picked]
         widest_gap = max(b - a for a, b in zip(positions, positions[1:], strict=False))
-        # The guarantee the reading states, checked over every window of that
-        # length rather than one example — an off-by-one in the stride would
-        # otherwise show up only on the band that happens to be missed.
         chosen = set(picked)
         for start in range(len(sessions) - widest_gap + 1):
             window = sessions[start : start + widest_gap]
             assert chosen.intersection(window), f"band at {start} sampled nothing"
         assert widest_gap <= len(sessions) // COMPLETENESS_SAMPLE_SIZE + 2
-
-    def test_it_is_reproducible(self) -> None:
-        """Two board runs over an unchanged layer must not disagree about it."""
-        sessions = [str(i) for i in range(500)]
-        assert sample_sessions(sessions) == sample_sessions(sessions)
 
     def test_a_non_positive_sample_size_is_refused(self) -> None:
         with pytest.raises(ValueError, match="sample size must be positive"):

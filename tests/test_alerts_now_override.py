@@ -1,18 +1,7 @@
-"""`crucible alerts.sweep --now`: an operator override of the wall-clock
-instant the sweep evaluates against.
+"""`crucible alerts.sweep --now` evaluates a historical day instead of the wall clock.
 
-Normative source: `alpha-engine-config-I10125`. `crucible.alerts.days_to_evaluate`
-and `crucible.alerts.pages_in_window` are both anchored to wall-clock `now`
-by construction, which makes them structurally coincident with
-`crucible.gate._clause_pages_within_ceiling`'s own live grading window — a
-fault could not be swept for real without landing inside a window already
-being graded. `--now` lets an operator sweep a historical trading day instead,
-without touching the live window, and the manifest that run writes must be
-distinguishable from a natural one.
-
-Every test here was seen failing before this module existed — there was no
-`parse_now_override`, no `--now` flag, and no `now_override_utc` manifest
-field.
+An operator can then test a fault without touching the window the page-ceiling clause is grading.
+The manifest of such a run is distinguishable from a normal one.
 """
 
 from __future__ import annotations
@@ -30,14 +19,13 @@ from crucible.manifest import validate
 from crucible.runner import run_job
 from crucible.store import LocalStore
 
-# A real NYSE session (Friday), well clear of a holiday — matches the fault-
-# injection runbook's own safe historical day (I10125's "Measured" section).
+# A real NYSE session (Friday), not near a holiday.
 HISTORICAL_TRADING_DAY = "2026-08-07"
 HISTORICAL_SATURDAY = "2026-08-08"
 
 
 class TestParseNowOverride:
-    """`crucible.alerts.parse_now_override` — the pure parsing/validation."""
+    """`crucible.alerts.parse_now_override`: parsing and validation only."""
 
     def test_resolves_to_the_days_close_in_utc(self) -> None:
         # 21:00 ET on 2026-08-07 (EDT, UTC-4) is 2026-08-08T01:00:00Z.
@@ -60,9 +48,7 @@ class TestParseNowOverride:
             )
 
     def test_rejects_a_future_override_rather_than_clamping_it(self) -> None:
-        # 2026-08-14 is a real trading day; the override is only "future"
-        # relative to the injected actual_now, so this cannot depend on the
-        # real wall clock at test-run time.
+        # "Future" is relative to the injected actual_now, so the real clock does not matter.
         with pytest.raises(ValueError, match="future"):
             alerts.parse_now_override(
                 "2026-08-14", actual_now=dt.datetime(2026, 8, 10, tzinfo=dt.UTC)
@@ -79,8 +65,7 @@ class TestParseNowOverride:
 
 
 class TestSweepHonoursTheOverride:
-    """`alerts.sweep(now=...)` actually evaluates the overridden instant,
-    not wall-clock now — the whole point of the flag."""
+    """`alerts.sweep(now=...)` evaluates the overridden instant, not the wall clock."""
 
     def test_days_to_evaluate_anchors_to_the_override_not_the_real_clock(self, store) -> None:
         real_now = dt.datetime(2026, 9, 9, 12, 0, tzinfo=dt.UTC)
@@ -94,9 +79,7 @@ class TestSweepHonoursTheOverride:
         assert overridden_days != real_days
 
     def test_pages_in_window_counts_the_overridden_windows_bus_rows_only(self, store) -> None:
-        """A bus row keyed near the historical override must not be counted
-        by a real-wall-clock ceiling read, and vice versa — the two windows
-        stay decoupled, which is the whole fix."""
+        """A bus row from the overridden day is not counted in the live window, and the reverse."""
         real_now = dt.datetime(2026, 9, 9, 12, 0, tzinfo=dt.UTC)
         override = alerts.parse_now_override(HISTORICAL_TRADING_DAY, actual_now=real_now)
         historical_day = resolve_trading_day(override)
@@ -131,9 +114,7 @@ class TestSweepHonoursTheOverride:
 
 
 class TestRunJobRecordsTheOverrideHonestly:
-    """`crucible.runner.run_job(now_override=...)` — the manifest-provenance
-    half. A run under an overridden `now` must be distinguishable from a
-    natural one in its own manifest."""
+    """A run with an overridden `now` says so in its manifest."""
 
     def test_an_overridden_run_carries_now_override_utc(self, tmp_path) -> None:
         local = LocalStore(tmp_path)
@@ -152,8 +133,7 @@ class TestRunJobRecordsTheOverrideHonestly:
         assert doc["now_override_utc"] == "2026-08-08T01:00:00Z"
 
     def test_a_natural_run_carries_no_now_override_field_at_all(self, tmp_path) -> None:
-        """Never written as null — omitted entirely, so a natural run's
-        manifest is unaffected by this field existing at all."""
+        """The field is left out, never written as null."""
         local = LocalStore(tmp_path)
 
         run_job(
@@ -170,9 +150,7 @@ class TestRunJobRecordsTheOverrideHonestly:
     def test_started_and_finished_stay_the_real_wall_clock_under_an_override(
         self, tmp_path
     ) -> None:
-        """`now_override` changes what the job's OWN logic reasons from, not
-        when the process actually ran — conflating the two would make the
-        manifest lie about when this run really happened."""
+        """The override changes what the job reasons from, not when the process ran."""
         local = LocalStore(tmp_path)
         real_run_time = dt.datetime(2026, 8, 28, 21, 0, tzinfo=dt.UTC)
         override = dt.datetime(2026, 8, 8, 1, 0, tzinfo=dt.UTC)
@@ -192,8 +170,7 @@ class TestRunJobRecordsTheOverrideHonestly:
 
 
 class TestCLIWiring:
-    """`--now` exists on `alerts.sweep` and nowhere else, and the scheduled
-    path — which never passes it — is provably unaffected by its existence."""
+    """`--now` exists only on `alerts.sweep`, and the scheduled path never passes it."""
 
     def test_now_flag_is_declared_on_alerts_sweep(self) -> None:
         from crucible.cli import build_parser
@@ -237,10 +214,7 @@ class TestCLIWiring:
     def test_the_scheduled_path_passes_no_override_and_behaves_exactly_as_before(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The scheduled/unattended sweep never sets `--now`; asserting this
-        keeps `alerts.sweep(now=None)` — real wall clock — the path an
-        un-overridden invocation takes, exactly as before this flag existed.
-        """
+        """Without `--now`, the sweep gets `now=None` and uses the real clock."""
         captured: dict[str, object] = {}
         real_sweep = alerts.sweep
 
@@ -265,7 +239,5 @@ class TestCLIWiring:
             if (tmp_path / "runs" / "alerts.sweep" / "2026-09-04" / "run.json").exists()
             else "{}"
         )
-        # `--dry-run` writes no manifest at all (alpha-engine-config-I9922);
-        # the point of this test is `captured["now"] is None` above — a
-        # scheduled sweep is unaffected by `--now`'s mere existence.
+        # `--dry-run` writes no manifest; the point here is `captured["now"] is None` above.
         assert doc == {}

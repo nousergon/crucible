@@ -1,46 +1,27 @@
-"""Every attempted configuration, registered before it runs.
+"""Every attempted configuration, registered before it runs (`alpha-engine-config-I12563`).
 
-Normative source: `alpha-engine-config-I12563` (audit CR-02,
-`nous-ergon-ops/audits/2026-10-22-core-ne`), SYSTEM_OPTIMIZED §§4.2, 5.2.
+The trial ledger (:mod:`crucible.ledger`) holds GRADED arm-cycles only. A configuration whose fit
+raised or whose worker was killed never reaches it, so a selection correction over the ledger
+alone would price only the survivors.
 
-The trial ledger (:mod:`crucible.ledger`) is the DSR denominator for GRADED
-arm-cycles: its rows are produced from ``cycle.scored_arms`` after
-``grade_slot`` returns. A configuration whose fit raised, whose grade
-failed, that was stopped early, or whose worker was killed never reaches
-that append, so the family a selection correction is applied to is the
-family that SURVIVED — the selection bias the correction exists to price.
+An **attempt** is one configuration of one family dispatched for one decision date. It has two
+immutable events, each its own create-only object (:func:`crucible.keys.attempt_event_key`):
 
-This module is the other half. An **attempt** is one configuration of one
-family dispatched for one decision date. Its lifecycle is two immutable
-events, each its own create-only object (:func:`crucible.keys.attempt_event_key`):
+* ``dispatched``: written BEFORE the work starts, with the family and config identity, the data,
+  code and recipe provenance, and the committed allocation;
+* ``terminal``: written when the work ends, with the outcome, its reason, the actual cost and
+  links to what it produced.
 
-* ``dispatched`` — written BEFORE the work starts, carrying the family and
-  config identity, data/code/recipe provenance, and the committed allocation;
-* ``terminal`` — written when the work ends, carrying the outcome, its
-  reason, the actual cost, and the links to whatever it produced.
+An attempt with no ``terminal`` event is **unterminated** (killed, or still running) and is
+reported as such.
 
-An attempt with a ``dispatched`` event and no ``terminal`` one is
-**unterminated**: the worker was killed, or is still running. It is reported
-as such, never inferred to be a success or dropped, because a killed worker
-is exactly the attempt a survivors-only ledger forgets.
+**The identity is deterministic**, a digest of (family, config, as_of), so a replay is the SAME
+attempt. A replay that reaches a DIFFERENT terminal outcome raises :class:`AttemptConflictError`.
 
-**The identity is deterministic** — a digest of (family, config, as_of) — so
-a replay of the same decision date re-dispatches the SAME attempt and the
-denominator moves once, not once per replay. A replay that finds the
-attempt already terminal leaves it terminal; a replay that reaches a
-DIFFERENT terminal outcome raises :class:`AttemptConflictError` rather than
-rewriting history.
+**Create-only, never read-modify-write**, so two workers cannot lose each other's events. An
+attempt LINKS to an arena cycle through ``arena_cycle_key``; it is not one.
 
-**Create-only, never read-modify-write.** Two workers recording two attempts
-touch two disjoint keys, so neither can lose the other's event (the defect
-`alpha-engine-config-I12562` found in the trial ledger's rewrite). The trial
-ledger keeps its per-arm-cycle grade history for its existing purpose; this
-module does not redefine an arena cycle as a search attempt, it LINKS to one
-through the terminal event's ``arena_cycle_key``.
-
-**Unknown is named, never guessed.** A cost or provenance field this
-process cannot measure is written as ``{"status": "unavailable", "reason":
-...}``, so a reader can tell "zero" from "not measured".
+**Unknown is named, never guessed**: ``{"status": "unavailable", "reason": ...}``.
 """
 
 from __future__ import annotations
@@ -90,8 +71,8 @@ OUTCOME_EARLY_STOPPED = "early_stopped"
 OUTCOME_KILLED = "killed"
 OUTCOMES = (OUTCOME_SUCCEEDED, OUTCOME_FAILED, OUTCOME_EARLY_STOPPED, OUTCOME_KILLED)
 
-#: Event fields a replay must reproduce exactly; only the writer's own
-#: bookkeeping (`run_id`, `written_at_utc`) may differ between replays.
+#: Event fields a replay must reproduce exactly; only the writer's bookkeeping (`run_id`,
+#: `written_at_utc`) may differ.
 DISPATCH_IMMUTABLE = (
     "family",
     "config_id",
@@ -120,11 +101,8 @@ def _utc_now() -> str:
 
 
 def attempt_id(*, family: str, config_id: str, as_of: str) -> str:
-    """The deterministic identity of one configuration attempted for one date.
-
-    A digest, not a fresh ULID: a replay of the same decision date must map
-    to the SAME attempt, or every replay would add a hypothesis nobody new
-    proposed and the multiplicity correction would drift with retry count.
+    """The deterministic identity of one configuration attempted for one date. A digest, not a fresh
+    ULID, or every replay would add a hypothesis.
     """
     for name, value in (("family", family), ("config_id", config_id), ("as_of", as_of)):
         if not value:
@@ -140,11 +118,8 @@ def attempt_id(*, family: str, config_id: str, as_of: str) -> str:
 def _create_once(
     store: Store, key: str, event: Mapping[str, object], *, same: tuple[str, ...]
 ) -> bool:
-    """Create ``key`` with ``event``; True if this call wrote it.
-
-    If the object already exists, it is accepted only when it agrees with
-    ``event`` on the ``same`` fields — that is a replay of the event that
-    already landed. Any disagreement raises: the phase is immutable.
+    """Create ``key`` with ``event``; True if this call wrote it. An existing object is accepted
+    only when it agrees on the ``same`` fields, which is a replay; any disagreement raises.
     """
     payload = json.dumps(event, sort_keys=True).encode("utf-8")
     try:
@@ -176,9 +151,8 @@ def dispatch_attempt(
 ) -> str:
     """Record that ``config_id`` of ``family`` is about to run. Returns its id.
 
-    Call it BEFORE the work: an attempt registered afterwards is registered
-    only if it survived, which is the bias this module exists to remove.
-    Idempotent for a replay of the same (family, config, as_of).
+    Call it BEFORE the work: an attempt registered afterwards is registered only if it survived.
+    Idempotent for the same (family, config, as_of).
     """
     aid = attempt_id(family=family, config_id=config_id, as_of=as_of)
     event = {
@@ -217,10 +191,8 @@ def terminate_attempt(
     actual_cost: Mapping[str, object] | None = None,
     links: Mapping[str, object] | None = None,
 ) -> bool:
-    """Record how attempt ``aid`` ended. True if this call wrote the event.
-
-    Refuses an attempt that was never dispatched: a terminal event with no
-    dispatch would count an outcome whose configuration nobody registered.
+    """Record how attempt ``aid`` ended. True if this call wrote the event. Refuses an attempt that
+    was never dispatched.
     """
     if outcome not in OUTCOMES:
         raise ValueError(f"an attempt's outcome is one of {OUTCOMES}, not {outcome!r}")
@@ -278,10 +250,8 @@ class Attempt:
 
 
 def read_attempts(store: Store) -> list[Attempt]:
-    """Every attempt in the store, ordered by id. Unterminated ones included.
-
-    A terminal event with no dispatched event is an orphan this module never
-    writes; it is refused here rather than silently counted or dropped.
+    """Every attempt in the store, ordered by id, unterminated ones included. A terminal event with
+    no dispatched one is refused.
     """
     events: dict[str, dict[str, dict[str, object]]] = {}
     for key in store.list_keys(ATTEMPTS_PREFIX):
@@ -304,11 +274,8 @@ def read_attempts(store: Store) -> list[Attempt]:
 
 
 def family_attempts(store: Store, family: str, *, include_controls: bool = False) -> list[Attempt]:
-    """The COMPLETE declared family a selection correction consumes.
-
-    Every attempt dispatched for ``family``, whatever its outcome — failed,
-    stopped early and unterminated attempts included — because a correction
-    applied to the survivors alone is the bias it exists to price.
+    """The COMPLETE declared family a selection correction consumes: every attempt dispatched for
+    ``family``, whatever its outcome.
     """
     return [
         a
@@ -318,12 +285,8 @@ def family_attempts(store: Store, family: str, *, include_controls: bool = False
 
 
 def n_attempts(store: Store, *, family: str | None = None, include_controls: bool = False) -> int:
-    """Distinct configurations ATTEMPTED — the survivorship-free denominator.
-
-    Distinct (family, config), not attempts: a configuration attempted on
-    forty dates is one hypothesis tried forty times, the same rule
-    :func:`crucible.ledger.n_trials` applies to graded rows. Controls are
-    excluded unless asked for, for the same reason.
+    """Distinct configurations ATTEMPTED: distinct (family, config), so one attempted on forty dates
+    counts once, as in :func:`crucible.ledger.n_trials`. Controls are excluded unless asked for.
     """
     return len(
         {
@@ -335,12 +298,9 @@ def n_attempts(store: Store, *, family: str | None = None, include_controls: boo
 
 
 class AttemptLifecycle:
-    """The attempts one job dispatched, so it can end all of them in one place.
-
-    A job dispatches as it learns which configurations it will run, then
-    calls :meth:`succeed` on the way out, or :meth:`end_open` from an
-    exception handler. Whatever a job never ends — a SIGKILL — stays
-    unterminated in the store, which is the point.
+    """The attempts one job dispatched, so it can end all of them in one place: :meth:`succeed` on
+    the way out, :meth:`end_open` from an exception handler. Whatever a job never ends stays
+    unterminated in the store.
     """
 
     def __init__(self, store: Store, *, family: str, as_of: str, run_id: str) -> None:
@@ -387,11 +347,8 @@ class AttemptLifecycle:
             outcome=outcome,
             reason=reason,
             run_id=self.run_id,
-            # Not metered here, and not guessed: the job's wall-clock timings
-            # live on its run manifest (named by `run_id`), and a per-attempt
-            # number in this event would make a replay's bytes differ from
-            # the run it replays. Named unavailable until a metered source
-            # exists for the attempt itself.
+            # Named unavailable, not guessed. The job's timings are on its run manifest, and a
+            # number here would make a replay's bytes differ.
             actual_cost=unavailable(
                 "per-attempt cost is not metered; the job's timings are on the run "
                 "manifest this event's run_id names"
@@ -404,11 +361,8 @@ class AttemptLifecycle:
             self._end(config_id, OUTCOME_SUCCEEDED, reason, links or {})
 
     def end_open(self, outcome: str, reason: str) -> None:
-        """End every attempt still open with ``outcome``. Never raises over the cause.
-
-        Called from an exception handler, so a failure to record the end is
-        reported on the attempt's absence (it stays unterminated) rather than
-        by replacing the exception that actually ended the job.
+        """End every attempt still open with ``outcome``. Never raises over the cause: an attempt
+        whose end could not be recorded stays unterminated.
         """
         for config_id in sorted(self._open):
             try:

@@ -1,34 +1,10 @@
-"""Only an arm fitted to a SIGNED forward return may serve the trader.
+"""Only an arm fitted to a signed forward return may serve the trader.
 
-`alpha-engine-config-I12121`. On 2026-10-07 `champions/m/current.json` named
-`m:v3meta_volatility_head:97645d421bea`, whose recipe declares
-`target: abs_forward_return` — an unsigned |return| magnitude — and
-`serve.daily` republished its output as `predicted_alpha` in
-`predictions/{day}.json`, which the trader sizes on. It was seated by an
-operator revert (`status: operator_revert`, `promotion_source:
-operator_bootstrap`), and nothing on either pointer writer, or on the feed,
-read the target.
-
-Asserted here, each against the shape that broke:
-
-1. **The set** — :data:`crucible.slots.model.SIGNED_FORWARD_RETURN_TARGETS`
-   names the slot default and the factor residual, and nothing unsigned.
-2. **The promote write** — a cycle that names a magnitude head as a moved
-   champion is refused loudly, naming the arm and its target, and the
-   incumbent pointer is left as it was.
-2a. **The decision** — the `signed_target` serving precondition
-   (:func:`crucible.slots.model.evaluate_signed_target`) bars the head in the
-   engine itself, so the decision falls to the best signed arm or the
-   incumbent, the head is named in `decision.ineligible`, and `promote` over
-   that decision succeeds rather than refusing (2026-10-14: the 2026-10-09
-   weekly arc failed at `promote --slot m` because only the write refused).
-3. **The operator revert** — the same refusal on `promote --revert-to`, the
-   path that actually seated the head.
-4. **The feed** — publishing under such a champion raises and writes no
-   `predictions/{day}.json`.
-5. **The cross-section** — a one-sided batch of at least
-   :data:`crucible.serving.MIN_NAMES_FOR_SIGN_CHECK` names is refused with a
-   named reason, whatever the champion's target says.
+A magnitude head (`target: abs_forward_return`) predicts size without direction, and the trader
+would take it as alpha. It is barred in the engine's decision, refused by `promote` and
+`--revert-to`, and refused again when the feed is published. A one-sided cross-section of at
+least :data:`crucible.serving.MIN_NAMES_FOR_SIGN_CHECK` names is refused whatever its target
+says.
 """
 
 from __future__ import annotations
@@ -143,9 +119,9 @@ def _cross_section(store: LocalStore, arm_id: str, day: str, alpha: dict[str, fl
 
 @pytest.fixture
 def arena(tmp_path):
-    """The signed incumbent seated and serving; the magnitude head filed,
-    registered and servable for the session — everything but its target
-    would let it serve."""
+    """The signed incumbent is seated and serving; the magnitude head could serve but for its
+    target.
+    """
     store = LocalStore(tmp_path)
     dates = trading_days(40)
     register, ids = _register(dates)
@@ -215,11 +191,8 @@ class TestPromoteRefusesAnUnsignedChampion:
 
 
 class TestTheDecisionBarsAnUnsignedArm:
-    """2026-10-14: the exclusion belongs at the decision, not only the write.
-
-    `vol_head` leads every paired date, as the magnitude head did on the
-    2026-10-09 arc. With the `signed_target` precondition supplied, the
-    engine never chooses it, and `promote` has nothing to refuse.
+    """`vol_head` leads every paired date, but the `signed_target` precondition keeps the engine
+    from choosing it, so `promote` has nothing to refuse.
     """
 
     def _with_signed_challenger(self, arena, dates):
