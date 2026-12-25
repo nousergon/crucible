@@ -1,37 +1,19 @@
-"""`python -m crucible.deploy` — the three steps `deploy.yml` drives.
-
-Normative source: plan §4.11.
+"""`python -m crucible.deploy`: the steps `deploy.yml` drives (plan §4.11).
 
     publish   upload the wheelhouse, the wheel and release.json under releases/{sha}/
     capture   write the pointer's version token to a file, BEFORE the smoke
     flip      read the smoke MANIFEST and, only on `ok`, repoint current
     record    write the deploy's own run manifest, on BOTH paths
 
-**Why `capture` is a step of its own.** The flip is a compare-and-swap, and a
-compare-and-swap is only worth the name over the interval it actually covers.
-Reading the version token immediately before the swap makes that interval
-microseconds wide — it catches a second deploy that finished inside it and
-nothing else, which is the one race `deploy.yml`'s `concurrency` group has
-already serialised away. The interval that matters is **the whole smoke**:
-that is the minutes-long window in which an operator rollback
-(`crucible release.pin`, which swaps against whatever is there right now)
-can land, and against a token read after the smoke that rollback is silently
-undone by the flip with no error anywhere. The token is therefore captured
-before the smoke starts and carried to the flip on disk, so the swap compares
-against what the pointer held when this deploy began verifying.
+**`capture` is a step of its own** because the flip is a compare-and-swap and must cover the
+whole smoke. An operator rollback (`crucible release.pin`) that lands during those minutes would
+be silently undone by a flip that read its token afterwards.
 
-**Why this is Python in the repository and not shell in the workflow.**
-Everything here is a decision — is the smoke ok, did another deploy win the
-pointer, what does the manifest say — and a decision expressed in workflow
-YAML is a decision with no tests. The workflow is left with what only a
-workflow can do: build, authenticate, and sequence. It is also what makes the
-deploy step *code committed in the repository*, which is `pull-request-policy`
-§4.2 form 1 rather than a command someone must remember to run after merging.
+**These are decisions, so they are Python with tests, not workflow YAML.** The workflow only
+builds, authenticates and sequences.
 
-It is a separate module from `crucible.cli` because a deploy is not a job: it
-runs in CI, under the deploy identity, and it is the only thing in the system
-that moves the release pointer. Putting it behind `crucible <job>` would give
-every runtime identity a subcommand it must never be able to execute.
+Not part of `crucible.cli`, because only the deploy identity may move the release pointer and
+every runtime identity can run `crucible <job>`.
 """
 
 from __future__ import annotations
@@ -83,29 +65,17 @@ from crucible.wheelhouse import (
 
 __all__ = ["main"]
 
-#: `alpha-engine-config-I10506`: same value, same reasoning as
-#: `crucible.runner._REAL_SHA_RE`'s excluded case — a producer that cannot
-#: measure a real sha refuses rather than substitutes a value that
-#: validates the same pattern as a real commit sha and answers nothing.
+#: A real commit sha, never the all-zero placeholder (as `crucible.runner._REAL_SHA_RE`).
 _REAL_SHA_RE = re.compile(r"^(?!0{40}$)[0-9a-f]{40}$")
 
 
 def _required_smoke_extras() -> frozenset[str]:
-    """The extra names a released wheel must be installed with before the
-    flip may trust its smoke.
+    """The extras a released wheel must be installed with before the flip may trust its smoke.
 
-    Read from the installed distribution's own metadata (`Provides-Extra`,
-    which the build writes from `pyproject.toml`'s
-    `[project.optional-dependencies]`) rather than hardcoded or read off a
-    `pyproject.toml` path relative to this file: `arcticdb` is declared
-    there because ArcticDB has no Linux aarch64 wheel and the v2 box
-    (r6i.large, x86_64) installs it with `pip install "...[arcticdb]"` — a
-    smoke that never proved the same install on the same architecture
-    proves nothing about a wheel the box can actually run
-    (alpha-engine-config-I10069). Distribution metadata is the one source
-    that is present both in the checkout `deploy.yml` runs from and in an
-    installed wheel; a path walk up from this module is only true of the
-    first.
+    Read from the installed distribution's metadata (`Provides-Extra`), which exists both in the
+    checkout and in an installed wheel. `arcticdb` is an extra because it has no Linux aarch64
+    wheel; a smoke that did not install it proves nothing about the box
+    (`alpha-engine-config-I10069`).
     """
     from importlib.metadata import metadata  # noqa: PLC0415 - lazy, one call site
 
@@ -113,16 +83,11 @@ def _required_smoke_extras() -> frozenset[str]:
 
 
 def _smoked_extras(smoke_manifest: dict[str, Any]) -> frozenset[str]:
-    """The extras `deploy.yml`'s install-proof step actually verified,
-    as recorded on the smoke manifest's `smoke_ok` metric.
+    """The extras `deploy.yml`'s install-proof step verified, from the smoke manifest's `smoke_ok`
+    metric.
 
-    `crucible.track_c.smoke_handler` writes this field from
-    `$CRUCIBLE_SMOKED_EXTRAS`, which the install-proof step exports after
-    installing the published wheel with every required extra and importing
-    each one's module — on the same x86_64 runner the box uses. A manifest
-    from before this field existed, or one whose metric is missing
-    altogether, reads as having smoked nothing: absence must not read as
-    coverage.
+    `crucible.track_c.smoke_handler` writes the field from `$CRUCIBLE_SMOKED_EXTRAS`. A manifest
+    without it reads as having smoked nothing: absence is not coverage.
     """
     for metric in smoke_manifest.get("metrics", []):
         if metric.get("name") == "smoke_ok":
@@ -135,55 +100,27 @@ def _smoked_extras(smoke_manifest: dict[str, Any]) -> frozenset[str]:
 def _publish(args: argparse.Namespace, store: Store) -> int:
     """Upload the immutable half. Promotes nothing.
 
-    `release.json` is the DETERMINISTIC identity half — built in the
-    workflow from the lockfile and wheel, and validated here against
-    :class:`ReleaseRecord` — so a malformed record is refused before it is
-    durable rather than discovered by whatever reads it next.
-    `provenance.json` is this attempt's :class:`ReleaseProvenance` (the
-    fields that move on every rebuild: `built_at`, `workflow_run_url`,
-    `test_summary`) and is written unconditionally, never immutable-checked
-    (alpha-engine-config-I9786): a re-run for an unchanged commit produces
-    identity bytes the store already holds and a NEW provenance record,
-    never a `ReleaseImmutabilityError`.
+    `release.json` is the DETERMINISTIC identity half and is validated against
+    :class:`ReleaseRecord` before it is stored. `provenance.json` holds what moves on every
+    rebuild, so a re-run of an unchanged commit is a no-op plus a NEW provenance record
+    (`alpha-engine-config-I9786`).
 
-    Two things are checked that validating the dataclass does not:
+    Two more checks:
 
-    * **the record describes the wheel it is shipped with.** `wheel_sha256`
-      is the only statement anyone downstream has about what these bytes
-      are, and until it is checked against the bytes it is a claim the
-      publisher made about its own artifact. Re-hashed here, and again by
-      the smoke against what actually landed in the store (§4.11), so a
-      corruption in the upload is caught by the gate rather than by whatever
-      installs the wheel next week.
-    * **the prefix is not already occupied by different IDENTITY bytes.**
-      See :class:`crucible.release.ReleaseImmutabilityError`. This is the
-      whole fix for I9786: `release.json` no longer carries the three fields
-      that moved on every run, so two builds of the same commit really are
-      byte-identical and a re-run is a clean no-op instead of a guaranteed
-      failure.
+    * **the record describes the wheel it is shipped with.** `wheel_sha256` is re-hashed here,
+      and again by the smoke against what landed in the store.
+    * **the prefix does not already hold different IDENTITY bytes**
+      (:class:`crucible.release.ReleaseImmutabilityError`).
 
-    On S3, each identity key actually written is locked under S3 Object Lock
-    GOVERNANCE mode (`crucible.release.RELEASE_OBJECT_LOCK_RETENTION`) on the
-    SAME `put_bytes` call that writes it (alpha-engine-config-I9787) — see
-    `crucible.release.release_object_lock_params`. `assert_immutable_write`
-    defends at this writer only; the lock defends against a writer that skips
-    it (a hand-rolled `aws s3 cp`, a second `workflow_dispatch` running code
-    that predates this fix).
+    On S3 each identity key is written with Object Lock GOVERNANCE retention on the same call
+    (`crucible.release.release_object_lock_params`), which also defends against a writer that
+    skips the immutability check.
     """
     wheel = Path(args.wheel).read_bytes()
-    # `ReleaseRecord.__post_init__` / `ReleaseProvenance.__post_init__`
-    # validate against their own schema on construction (alpha-engine-config
-    # I9814) — the two calls below are the ONLY code path in this module
-    # that turns the files on disk into these dataclasses, so a
-    # schema-refused `release.json`/`provenance.json` fails HERE, before a
-    # single byte reaches the store, rather than shipping through the CLI
-    # the deploy workflow actually runs. `TypeError` covers a document
-    # missing a required field or carrying one the dataclass does not
-    # declare; `ValueError` covers the schema violations `__post_init__`
-    # raises for a field present but non-conformant (bad pattern, empty
-    # string, unknown `schema_version`). Both are re-raised as `SystemExit`
-    # so the failure reads like every other refusal in this function rather
-    # than as an uncaught traceback.
+    # These two constructors validate against their schemas, and are the only path from the files on
+    # disk, so a malformed document fails here, before a byte reaches the store. `TypeError` covers
+    # a missing or undeclared field, `ValueError` a non-conformant one; both become a `SystemExit`
+    # like every other refusal here.
     try:
         record = ReleaseRecord(**json.loads(Path(args.release_json).read_text(encoding="utf-8")))
     except (TypeError, ValueError) as exc:
@@ -217,12 +154,8 @@ def _publish(args: argparse.Namespace, store: Store) -> int:
             "thing anyone downstream has about these bytes; publishing a record that "
             "does not describe its own artifact makes every later verification vacuous."
         )
-    # alpha-engine-config-I9908: the record's OWN declared filename is what
-    # gets published to, not a filename this function re-derives from the
-    # sha — a `--wheel` file named anything else would publish under a key
-    # `wheel_filename` never described, which is exactly the "wheel this
-    # pipeline built is not the wheel a consumer can find" defect the issue
-    # is closing.
+    # The record's OWN declared filename is what gets published to, so a wheel file with any other
+    # name would land under a key no consumer can find (`alpha-engine-config-I9908`).
     if Path(args.wheel).name != record.wheel_filename:
         raise SystemExit(
             f"--wheel is {Path(args.wheel).name}, but release.json for {args.sha} "
@@ -231,17 +164,14 @@ def _publish(args: argparse.Namespace, store: Store) -> int:
             "to any reader that trusts the record — which is every reader."
         )
     wheelhouse_objects = _wheelhouse_objects(record, Path(args.wheelhouse), args.sha)
-    # Every identity key is checked before any is written: a refusal must not
-    # be able to leave a wheel from one build beside a release.json from
-    # another. release.json goes LAST, so a record is never durable naming a
-    # wheelhouse object that has not landed (alpha-engine-config-I10812).
+    # Every identity key is checked before any is written, so a refusal cannot mix two builds.
+    # release.json goes LAST, so a record never names a wheelhouse object that has not landed.
     writes = [
         (key, payload)
         for key, payload in (
             *wheelhouse_objects,
-            # `record.sha == args.sha` was asserted above, so the record's own
-            # key IS this sha's key (alpha-engine-config-I9932: one pairing of
-            # sha and wheel_filename, stated on the record).
+            # `record.sha == args.sha` was asserted above, so the record's own key IS this sha's
+            # key.
             (record.wheel_key, wheel),
             (release_json_key(args.sha), record.to_json()),
         )
@@ -252,16 +182,9 @@ def _publish(args: argparse.Namespace, store: Store) -> int:
         store.put_bytes(
             key, payload, object_lock_mode=lock_mode, object_lock_retain_until=retain_until
         )
-    # Keyed per attempt, so it never contends with a DIFFERENT attempt, and it
-    # is the durable trace that THIS attempt happened even when the identity
-    # keys needed no write at all — which is exactly the
-    # re-run-of-an-unchanged-commit case I9786 asks to be a no-op. Still
-    # unlocked (unlike the identity writes above): Object Lock retention is a
-    # claim about the wheel/release.json bytes an installer trusts, and the
-    # provenance record was never that. Immutability-checked (I9817) though:
-    # two invocations naming the SAME run_id and run_attempt describing
-    # different bytes means the record of what happened during this attempt
-    # has been silently replaced, which is a defect regardless of locking.
+    # Keyed per attempt, so it is the durable trace that THIS attempt happened even when the
+    # identity keys needed no write. Not locked, because no installer trusts it, but
+    # immutability-checked: the same attempt describing different bytes is a defect.
     prov_key = provenance_key(args.sha, provenance.run_id, provenance.run_attempt)
     prov_bytes = provenance.to_json()
     if assert_immutable_write(store, prov_key, prov_bytes):
@@ -283,18 +206,16 @@ def _publish(args: argparse.Namespace, store: Store) -> int:
 def _wheelhouse_objects(
     record: ReleaseRecord, directory: Path, sha: str
 ) -> list[tuple[str, bytes]]:
-    """The wheelhouse objects to publish, each verified against the record.
+    """The wheelhouse objects to publish, each verified against the record
+    (`alpha-engine-config-I10812`).
 
-    alpha-engine-config-I10812. Refused, before anything is written, when:
+    Refused, before anything is written, when:
 
-    * the record is not the current schema or carries no wheelhouse — the
-      publisher never writes a release a box cannot install;
-    * a file the record names is missing, or hashes to something else — the
-      record's manifest is the only statement a box has about these bytes;
-    * the directory holds a wheel the record does NOT name — publishing it
-      would put an object under the release prefix nothing vouches for;
-    * the wheels do not satisfy the lock (:func:`verify_against_lock`) — the
-      box's `--require-hashes` install would refuse them at 06:30 instead.
+    * the record is not the current schema or carries no wheelhouse;
+    * a file the record names is missing or hashes to something else;
+    * the directory holds a wheel the record does NOT name;
+    * the wheels do not satisfy the lock (:func:`verify_against_lock`), which the box's
+      `--require-hashes` install would refuse later.
     """
     if record.schema_version != RELEASE_SCHEMA_VERSION:
         raise SystemExit(
@@ -337,18 +258,12 @@ def _wheelhouse_objects(
 
 
 def _capture(args: argparse.Namespace, store: Store) -> int:
-    """Write the pointer's current version token to ``--out``, before the smoke.
+    """Write the pointer's current version token to ``--out``, before the smoke (see the module
+    docstring).
 
-    The opening half of the compare-and-swap, split from the closing half by
-    a whole workflow step, because that is the interval the protection is
-    supposed to cover (see the module docstring). The token goes to a file
-    rather than a step output because :data:`crucible.store.ETAG_ABSENT`
-    contains a NUL byte, and a version token that has to survive shell
-    quoting is a version token that will one day arrive mangled and compare
-    unequal to everything — which fails a deploy that should have passed.
-
-    The sha is printed with it purely so an operator reading the log sees
-    which deploy owns this token.
+    A file rather than a step output, because :data:`crucible.store.ETAG_ABSENT` contains a NUL
+    byte that shell quoting would mangle. The sha is printed only so the log shows which deploy
+    owns the token.
     """
     before, version = read_pointer(store, POINTER_KEY)
     out = Path(args.out)
@@ -364,16 +279,12 @@ def _capture(args: argparse.Namespace, store: Store) -> int:
 def _flip(args: argparse.Namespace, store: Store) -> int:
     """Read the smoke manifest and flip only on `ok`.
 
-    Exits non-zero when the smoke did not pass, so the deploy is FAILED and
-    visible rather than green with an unmoved pointer — "nothing was promoted"
-    and "nothing needed promoting" must not look the same on the surface.
+    Exits non-zero when the smoke did not pass, so "nothing was promoted" and "nothing needed
+    promoting" do not look the same.
 
-    ``--expect-pointer-file`` is **required**, and holds the token `capture`
-    read before the smoke began. It is not optional and does not fall back to
-    reading the pointer here: a flip that swapped against a token it read
-    itself would be a compare-and-swap over a window microseconds wide, which
-    is the defect this argument exists to close. A missing file fails the
-    deploy rather than degrading to the unprotected swap.
+    ``--expect-pointer-file`` is **required** and holds the token `capture` read before the
+    smoke. There is no fallback to reading the pointer here, which would leave the smoke's
+    minutes unprotected.
     """
     token_path = Path(args.expect_pointer_file)
     if not token_path.is_file():
@@ -387,9 +298,8 @@ def _flip(args: argparse.Namespace, store: Store) -> int:
     expect = token_path.read_bytes().decode("utf-8")
     trading_day = resolve_trading_day()
     found = smoke_manifest_for(store, trading_day, args.sha)
-    # STRICT face: a prefix we could not list, or a smoke manifest under it
-    # that is not an object, stops the flip with the key named — "we could
-    # not read the evidence" never reads as "there is evidence".
+    # STRICT: an unlistable prefix or an unreadable smoke manifest stops the flip with the key
+    # named.
     if found.problem is not None:
         raise SystemExit(f"cannot read the smoke evidence for {args.sha}: {found.problem}")
     if found.key is None or found.document is None:
@@ -399,15 +309,8 @@ def _flip(args: argparse.Namespace, store: Store) -> int:
             "may never have executed."
         )
     key, smoke = found.key, found.document
-    # alpha-engine-config-I10682: validate the smoke manifest WHOLE, through
-    # `crucible.manifest.validate`/`RunManifestV2`, before any field below is
-    # read off it by hand. Before this, a smoke manifest missing `status` (or
-    # any other required field) would read `.get("status")` as `None` a few
-    # lines down and fail the flip with a message that never named the real
-    # defect — the document, not the deploy, was broken. `smoke` stays the
-    # plain dict every reader below already expects (RunManifestV2 is the
-    # validator at this boundary, not a new return type, same as every other
-    # `run_manifest.v2` consumer per that model's own docstring).
+    # Validate the smoke manifest WHOLE before reading any field, so a malformed document is named
+    # as the defect rather than failing as a bad deploy.
     try:
         validate_manifest(smoke)
     except ManifestValidationError as exc:
@@ -417,11 +320,8 @@ def _flip(args: argparse.Namespace, store: Store) -> int:
             "the schema itself refuses would flip the pointer on a document nobody can trust."
         ) from exc
     before = current_release(store)
-    # alpha-engine-config-I10812: the smoke must have graded THIS release's
-    # dependency set. A box installs exactly the wheelhouse the record names;
-    # a smoke that ran against any other set (a `uv sync`, a PyPI resolve, a
-    # different release's wheelhouse) proves nothing about what the box runs,
-    # which is the reproducibility half of the defect this closes.
+    # The smoke must have graded THIS release's dependency set: a box installs exactly the
+    # wheelhouse the record names.
     try:
         published_wheelhouse = require_wheelhouse(resolve_published_wheel(store, args.sha).record)
     except (ReleaseHasNoWheelhouseError, StaleReleasePointerError, ValueError) as exc:
@@ -438,10 +338,8 @@ def _flip(args: argparse.Namespace, store: Store) -> int:
             "dependency set no box installs. releases/current "
             f"is untouched at {before or '(unset)'}."
         )
-    # alpha-engine-config-I10069: same shape as the `release_sha` check
-    # `flip_on_smoke` makes below — a smoke manifest that never proved the
-    # box's required extras install and import is a smoke that passed
-    # against a wheel the box cannot actually run.
+    # A smoke that never installed and imported the box's required extras passed against a wheel the
+    # box cannot run.
     required_extras = _required_smoke_extras()
     missing_extras = sorted(required_extras - _smoked_extras(smoke))
     if missing_extras:
@@ -477,10 +375,9 @@ def _flip(args: argparse.Namespace, store: Store) -> int:
 class SmokeEvidence:
     """The smoke manifest a deploy for one release reads, or why there is none.
 
-    ``problem`` is set when the evidence could not be READ (an unlistable
-    prefix, an unreadable manifest under it) and is never folded into
-    "absent"; ``key``/``document`` are ``None`` when the prefix was read and
-    holds no smoke for this release.
+    ``problem`` is set when the evidence could not be READ and is never folded into "absent";
+    ``key`` and ``document`` are ``None`` when the prefix was read and holds no smoke for this
+    release.
     """
 
     prefix: str
@@ -490,22 +387,15 @@ class SmokeEvidence:
 
 
 def smoke_manifest_for(store: Store, trading_day: dt.date, sha: str) -> SmokeEvidence:
-    """The newest `smoke` manifest for release ``sha`` on ``trading_day``.
+    """The newest `smoke` manifest for release ``sha`` on ``trading_day``
+    (`alpha-engine-config-I11033`).
 
-    `alpha-engine-config-I11033`. `smoke` is on demand, so it files one
-    manifest per INVOCATION (`crucible.runner.invocation_discriminator`) and
-    its key is not knowable before the run: the deploy lists
-    `runs/smoke/{trading_day}/` through the one sanctioned prefix reader
-    (`crucible.documents.read_manifests_under`, `alpha-engine-config-I9929`)
-    rather than building the bare key. That also closes the shape the bare key
-    had: two deploys on one day used to share one smoke key, so a deploy could
-    read ANOTHER release's smoke — `flip_on_smoke` refused it, but the refusal
-    was the only thing standing between the flip and the wrong evidence. Now
-    the smoke is selected BY release, and among several smokes of one release
-    the latest `finished` wins, which is the one the deploy just ran.
+    `smoke` files one manifest per INVOCATION, so the prefix is listed
+    (`crucible.documents.read_manifests_under`) and the manifest selected BY release: two deploys
+    on one day cannot read each other's smoke. The latest `finished` wins.
 
-    A manifest under the prefix that cannot be read is a ``problem``, not a
-    skip: it could be the very smoke this deploy is looking for.
+    An unreadable manifest under the prefix is a ``problem``, not a skip: it could be the one
+    this deploy needs.
     """
     prefix = manifest_prefix("smoke", trading_day.isoformat())
     read = read_manifests_under(store, prefix)
@@ -529,25 +419,12 @@ def smoke_manifest_for(store: Store, trading_day: dt.date, sha: str) -> SmokeEvi
 def _record(args: argparse.Namespace, store: Store) -> int:
     """Write the deploy's own manifest, in the run-manifest schema.
 
-    Runs with `if: always()`, so it must be correct on the failure path — that
-    is the path where a deploy manifest is worth having. `status` is derived
-    from the job's outcome and from whether the pointer actually moved, never
-    declared: a deploy that reported itself ok while the pointer had not moved
-    would be the degraded-SUCCEEDED this whole system refuses.
+    Runs with `if: always()`, so it must be correct on the failure path. `status` is derived from
+    the job's outcome and from whether the pointer actually moved, never declared.
 
-    Reads BOTH the pointer and the smoke manifest through the GUARDED face
-    (`read_store_document`; the smoke through :func:`smoke_manifest_for`,
-    which lists its prefix with `read_manifests_under`), never
-    `current_release`/`load_store_document`'s STRICT one
-    (alpha-engine-config-I9945): this step is the one job designed to always
-    record, under `if: always()`, so a corrupt
-    `releases/current` OR a corrupt smoke manifest must become a
-    `status: failed` manifest naming the fault — never a raise that leaves
-    the deploy that observed the corruption with no manifest at all. A
-    document that is simply ABSENT (no smoke ever ran because an earlier
-    step failed first) is not a fault here — only a present-but-unreadable
-    one is: that is the one case a raise would have propagated instead of
-    being recorded.
+    Reads the pointer and the smoke through the GUARDED readers, so a corrupt document becomes a
+    `status: failed` manifest naming the fault rather than a raise that leaves no manifest. An
+    ABSENT smoke is not a fault: an earlier step may have failed first.
     """
     now = dt.datetime.now(dt.UTC)
     trading_day = resolve_trading_day(now)
@@ -582,9 +459,8 @@ def _record(args: argparse.Namespace, store: Store) -> int:
         "schema_version": RUN_MANIFEST_SCHEMA_VERSION,
         "run_id": _run_id_from(args.sha, now),
         "job": "deploy",
-        # From the invocation, never from the date: `deploy.yml` declares it,
-        # and a deploy replayed against a historical day must not read as a
-        # live one. Resolved before any of the work above is recorded.
+        # From the invocation, never from the date: a deploy replayed against a historical day must
+        # not read as a live one.
         "run_mode": resolve_run_mode(getattr(args, "run_mode", None)),
         "trading_day": trading_day.isoformat(),
         "calendar_date": now.date().isoformat(),
@@ -592,10 +468,7 @@ def _record(args: argparse.Namespace, store: Store) -> int:
         "reason": reason,
         "started": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "finished": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        # `main` refuses a malformed `--sha` before any step runs (repo rule 5,
-        # `alpha-engine-config-I10506`), so by the time this dict is built
-        # `args.sha` is always a real 40-character lowercase git sha — never
-        # the all-zero placeholder that used to be substituted here.
+        # Always a real sha: `main` refuses a malformed `--sha` before any step runs.
         "code_sha": args.sha,
         "release_sha": args.sha,
         "seed": int(trading_day.strftime("%Y%m%d")),
@@ -607,9 +480,7 @@ def _record(args: argparse.Namespace, store: Store) -> int:
         "cost_usd": 0.0,
         "llm_calls": [],
         "resource": {
-            # A GitHub-hosted runner. Declared rather than omitted: §9.2 class
-            # 3 is required on every manifest, and a deploy running on metered
-            # compute is exactly the thing a cost row wants to see.
+            # A GitHub-hosted runner. §9.2 class 3 is required on every manifest.
             "instance_type": "github-hosted-ubuntu-latest",
             "spot": False,
             "escalated_to_on_demand": False,
@@ -635,18 +506,14 @@ def _record(args: argparse.Namespace, store: Store) -> int:
     }
     key = write_deploy_manifest(store, manifest)
     print(f"wrote {key} ({manifest['status']})")
-    # Exits 0 even for a failed deploy: this step RECORDS the outcome, and a
-    # recorder that failed the job a second time would mask which step
-    # actually broke.
+    # Exits 0 even for a failed deploy: this step RECORDS the outcome, and failing the job a second
+    # time would mask which step broke.
     return 0
 
 
 def _run_id_from(sha: str, now: dt.datetime) -> str:
-    """A ULID-shaped id derived from the deploy's sha and instant.
-
-    Derived rather than random so a re-record of the same deploy in the same
-    second is idempotent, and so the id is reproducible by anyone holding the
-    same two facts.
+    """A ULID-shaped id derived from the deploy's sha and instant, so re-recording the same deploy
+    is idempotent.
     """
     alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     value = (int(now.timestamp() * 1000) << 80) | (int(sha[:20] or "0", 16) & ((1 << 80) - 1))
@@ -677,33 +544,23 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--wheel", required=True)
             p.add_argument("--release-json", required=True)
             p.add_argument("--provenance-json", required=True)
-            # alpha-engine-config-I10812: the directory `deploy.yml` built the
-            # wheelhouse into. Required: a release without one is not published.
+            # Required: a release without a wheelhouse is not published.
             p.add_argument("--wheelhouse", required=True)
         if name == "capture":
             p.add_argument("--out", required=True)
         if name == "flip":
-            # Required, never defaulted: see `_flip`. A default would let the
-            # flip fall back to the unprotected read-then-swap the moment the
-            # workflow lost its capture step, and nothing would say so.
+            # Required, never defaulted: see `_flip`.
             p.add_argument("--expect-pointer-file", required=True)
         if name == "record":
             p.add_argument("--outcome", required=True)
             p.add_argument("--run-url", default="")
-            # Same surface, same rules, same resolver as `crucible --run-mode`
-            # (`crucible.runmode`): this step writes a run manifest, and
-            # `run_manifest.v2` requires the field with no default. Omitted,
-            # $CRUCIBLE_RUN_MODE decides; neither, and the step refuses.
+            # The same resolver as `crucible --run-mode`: omitted, $CRUCIBLE_RUN_MODE decides;
+            # neither, and the step refuses.
             p.add_argument("--run-mode", choices=list(RUN_MODES), default=None)
 
     args = parser.parse_args(argv)
-    # `alpha-engine-config-I10506`: `--sha` is OPERATOR-TYPED on
-    # `deploy.yml`'s `workflow_dispatch` (`inputs.sha || github.sha`), so a
-    # malformed value here is a real, reachable path -- refused once, before
-    # ANY step runs, rather than let it reach `record`'s manifest as the
-    # all-zero placeholder that used to validate and answer nothing, or
-    # surface as an unhandled `ValueError` out of `_run_id_from`'s own hex
-    # parse.
+    # `--sha` is OPERATOR-TYPED on `workflow_dispatch`, so a malformed value is refused once, before
+    # ANY step runs.
     if not _REAL_SHA_RE.match(args.sha):
         raise SystemExit(
             f"--sha={args.sha!r} is not a real 40-character lowercase git sha (or is "

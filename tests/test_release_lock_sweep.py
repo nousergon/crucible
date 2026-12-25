@@ -1,6 +1,5 @@
-"""alpha-engine-config-I9798: the sweep for a published release object with
-no Object Lock retention — asserted against a fake S3 client, never a mock
-of `crucible.release_lock_sweep` itself.
+"""The sweep that finds published release objects with no Object Lock retention, on a fake S3
+client.
 """
 
 from __future__ import annotations
@@ -31,24 +30,12 @@ _PUBLISHED_AT = dt.datetime(2026, 8, 1, 12, 0, tzinfo=dt.UTC)
 
 
 class _FakeS3Client:
-    """Models `head_object` and `get_object_retention` as the two SEPARATE
-    real S3 calls they are, never one call standing in for the other.
+    """Answers `head_object` and `get_object_retention` as the two separate S3 calls they are.
 
-    This is the direct fix for round 2's blocking finding 1:
-    `HeadObject` returns 200 with `ObjectLockMode`/`ObjectLockRetainUntilDate`
-    *omitted* — never an error — when the caller lacks
-    `s3:GetObjectRetention`. A fake that put the lock fields on
-    `head_object`'s response (the round-1 shape) could not exercise that
-    failure mode at all. Here, `head_object` only ever answers existence and
-    `LastModified`; `get_object_retention` is the only source of lock info,
-    and it fails in three district ways: `AccessDenied` (denied), the
-    `NoSuchObjectLockConfiguration` code (genuinely unlocked), or `NoSuchKey`
-    (the object vanished between `list_keys` and this read — the race
-    finding 3 asks to be named distinctly).
-
-    Deliberately separate from `tests/test_release.py::_FakeS3Client` — that
-    fixture is owned by that module's tests and has no
-    `get_object_retention` concept at all.
+    Real `HeadObject` returns 200 with the lock fields missing when the caller lacks
+    `s3:GetObjectRetention`, so here only `get_object_retention` carries lock information. It
+    fails as `AccessDenied`, `NoSuchObjectLockConfiguration` (unlocked) or `NoSuchKey` (deleted
+    mid-sweep).
     """
 
     def __init__(self) -> None:
@@ -76,15 +63,14 @@ class _FakeS3Client:
         self.retentions[key] = "AccessDenied"
 
     def malform_retention(self, key: str, *, last_modified=None) -> None:
-        """`get_object_retention` succeeds (200) but the payload carries
-        neither `Mode` nor `RetainUntilDate` — never observed against real
-        S3, but a shape this module must not silently read as UNMET."""
+        """A 200 with neither `Mode` nor `RetainUntilDate`; never seen on real S3, but not to be
+        read as UNMET.
+        """
         self.objects[key] = {"LastModified": last_modified or _PUBLISHED_AT}
         self.retentions[key] = {}
 
     def race(self, key: str, *, last_modified=None) -> None:
-        """`head_object` sees the key; by the time `get_object_retention`
-        runs, it is gone — a release deleted mid-sweep."""
+        """`head_object` sees the key, but it is gone when `get_object_retention` runs."""
         self.objects[key] = {"LastModified": last_modified or _PUBLISHED_AT}
         self.retentions[key] = "NoSuchKey"
 
@@ -118,9 +104,7 @@ class _FakeS3Client:
 class _Paginator:
     """Enough of boto3's list_objects_v2 paginator for `S3Store.list_keys`.
 
-    A key that will later be denied or raced still LISTS — S3 lists what
-    exists regardless of whether a subsequent call on it succeeds — only the
-    per-object read fails.
+    A key that will be denied or deleted still lists; only its own read fails.
     """
 
     def __init__(self, fake: _FakeS3Client) -> None:
@@ -149,8 +133,7 @@ class TestFindings:
         assert "GOVERNANCE" in findings[0].detail
 
     def test_an_unlocked_object_reads_unmet(self) -> None:
-        """`get_object_retention` raising `NoSuchObjectLockConfiguration` —
-        the genuinely-unlocked case."""
+        """`NoSuchObjectLockConfiguration` means the object really is unlocked."""
         client = _FakeS3Client()
         store = _store(client)
         key = wheel_key(SHA_UNLOCKED)
@@ -164,13 +147,9 @@ class TestFindings:
         assert "no Object Lock retention" in findings[0].detail
 
     def test_head_object_omitting_lock_fields_on_200_is_never_read(self) -> None:
-        """Round 2, blocking finding 1: `HeadObject` returns 200 with the
-        lock fields OMITTED, not an error, when the caller lacks
-        `s3:GetObjectRetention`. This fake's `head_object` never carries
-        lock fields at all — proving the sweep's `_read_one` gets its
-        reading from `get_object_retention` alone. A locked object still
-        reads MET even though `head_object`'s own response here has no
-        `ObjectLockMode`/`ObjectLockRetainUntilDate` key whatsoever."""
+        """The reading comes from `get_object_retention` alone: a locked object reads MET though
+        `head_object` shows no lock fields.
+        """
         client = _FakeS3Client()
         store = _store(client)
         key = release_json_key(SHA_LOCKED)
@@ -206,9 +185,7 @@ class TestFindings:
         assert "head_object" in findings[0].detail
 
     def test_a_malformed_200_is_unmeasurable_never_unmet(self) -> None:
-        """`get_object_retention` succeeding without `Mode`/`RetainUntilDate`
-        has no real-S3 precedent, but the sweep must not read a shape it
-        cannot make sense of as a confirmed absence of retention."""
+        """A response the sweep cannot interpret is not proof that retention is absent."""
         client = _FakeS3Client()
         store = _store(client)
         key = release_json_key(SHA_MALFORMED)
@@ -220,11 +197,7 @@ class TestFindings:
         assert "malformed" in findings[0].detail
 
     def test_a_release_deleted_between_head_and_retention_is_named_as_a_race(self) -> None:
-        """Round 2, should-fix finding 3: `NoSuchKey` from
-        `get_object_retention` right after `head_object` succeeded is a
-        release deleted mid-sweep, named DISTINCTLY from an access
-        failure — an operator reading "AccessDenied" would check IAM, the
-        wrong action for a key that is simply gone."""
+        """Reported as an access failure, a deleted key would send the operator to check IAM."""
         client = _FakeS3Client()
         store = _store(client)
         key = release_json_key(SHA_RACE)
@@ -237,12 +210,7 @@ class TestFindings:
         assert "AccessDenied" not in findings[0].detail
 
     def test_a_transient_failure_is_unmeasurable_and_named_never_a_false_deletion(self) -> None:
-        """Round 2 re-verification: labelling EVERY non-AccessDenied,
-        non-NoSuchObjectLockConfiguration `ClientError` as a mid-sweep
-        deletion gave `Throttling` a false deletion diagnosis. `Throttling`
-        is neither denial, absence, nor the key having vanished — it must
-        read `UNMEASURABLE` and its detail must name `Throttling`, not
-        claim the object was deleted."""
+        """`Throttling` is neither denial nor deletion; the detail names the real code."""
         client = _FakeS3Client()
         store = _store(client)
         key = release_json_key(SHA_RACE)
@@ -288,10 +256,7 @@ class TestFindings:
         assert "short of the declared" in findings[0].detail
 
     def test_the_pointer_is_never_checked(self) -> None:
-        """`releases/current` never matches the release-object key pattern,
-        so it is never even a candidate — checked implicitly, since the fake
-        client raises 404 for any key it was not told about and this test
-        would fail loudly if the sweep tried to head it."""
+        """`releases/current` is not a release object, so the sweep skips it."""
         client = _FakeS3Client()
         store = _store(client)
         client.put(f"crucible/{release_json_key(SHA_LOCKED)}", locked=True)
@@ -312,21 +277,10 @@ class TestFindings:
         assert [f.key for f in findings] == [release_json_key(SHA_LOCKED)]
 
     def test_a_wheel_below_the_sha_prefix_is_never_checked(self) -> None:
-        """alpha-engine-config-I9917 item 2. The pattern's own docstring says
-        "directly under the sha prefix", but `crucible-.+\\.whl` let `.` match
-        `/`, so a key whose FIRST segment merely starts with `crucible-`
-        matched at any depth below it — the regex contradicted the invariant
-        it was documented to enforce.
-
-        The issue's own example (`releases/{sha}/nested/crucible-x.whl`) does
-        NOT reproduce it: the segment after the sha has to start with
-        `crucible-` for `.+` to be reached at all. The case below does, and is
-        the one this narrowing actually closes.
-
-        A nested key is not a published release object: `publish_release`
-        writes exactly two keys directly under the prefix. Checking one would
-        report an Object Lock finding against something the release contract
-        does not own, and the sweep's denominator would count it."""
+        """Release objects sit directly under the sha prefix; a pattern whose `.` matches `/`
+        accepts deeper keys. The first segment must start with `crucible-`, or the case would not
+        reach that pattern.
+        """
         client = _FakeS3Client()
         store = _store(client)
         nested = f"releases/{SHA_LOCKED}/crucible-staging/inner/build.whl"
@@ -338,9 +292,9 @@ class TestFindings:
         assert [f.key for f in findings] == [release_json_key(SHA_LOCKED)]
 
     def test_a_wheel_directly_under_the_sha_prefix_is_still_checked(self) -> None:
-        """The other direction, so the narrowing cannot be satisfied by a
-        pattern that matches nothing. Both the current PEP 440 name and the
-        pre-I9908 legacy name still match."""
+        """Both the PEP 440 name and the legacy name match, so the pattern cannot pass by matching
+        nothing.
+        """
         for filename in (
             "crucible-0.1.0+gaaaaaaaaaaaa-py3-none-any.whl",
             f"crucible-{SHA_UNLOCKED}-py3-none-any.whl",
@@ -355,10 +309,9 @@ class TestFindings:
             assert [f.key for f in findings] == [key], filename
 
     def test_the_promotion_pipelines_locked_keys_are_checked(self) -> None:
-        """alpha-engine-config-I12517 (staging S-29). nous-ergon-ops'
-        release writer Object-Locks a manifest and every Lambda zip it
-        names; both are promotable identities, so an unlocked one is UNMET
-        exactly like an unlocked wheel."""
+        """The release writer locks its manifest and every Lambda zip, so an unlocked one is
+        UNMET.
+        """
         manifest = f"releases/manifests/{'1' * 64}.json"
         zip_key = f"releases/artifacts/lambda/crucible-v2-dispatch/{'2' * 64}.zip"
         client = _FakeS3Client()
@@ -371,11 +324,9 @@ class TestFindings:
         assert findings == {manifest: "UNMET", zip_key: "MET"}
 
     def test_the_promotion_pipelines_unlocked_keys_are_never_checked(self) -> None:
-        """Provenance records, env pointers, history and promotion records
-        are unlocked by design (nous-ergon-ops `scripts/release_store.py`);
-        grading them would page on the contract, not on a defect. A key
-        that only resembles a manifest or zip (wrong depth, not a 64-hex
-        name) is not one either."""
+        """Provenance, env pointers, history and promotion records are unlocked by design, and a key
+        that only resembles a manifest or zip is not one.
+        """
         digest = "3" * 64
         unlocked_by_design = [
             f"releases/manifests/provenance/{digest}/123-1.json",
@@ -399,9 +350,9 @@ class TestFindings:
         assert [f.key for f in findings] == [release_json_key(SHA_LOCKED)]
 
     def test_the_retention_repair_selector_does_not_widen(self) -> None:
-        """`crucible.release_retention` (a WRITE path) selects with
-        `_RELEASE_OBJECT_RE`; the promotion keys widen only the read-only
-        sweep, never what the repair would rewrite."""
+        """The promotion keys widen only the read-only sweep, never what `release_retention` would
+        rewrite.
+        """
         assert not _RELEASE_OBJECT_RE.match(f"releases/manifests/{'1' * 64}.json")
         assert not _RELEASE_OBJECT_RE.match(f"releases/artifacts/lambda/fn/{'2' * 64}.zip")
         assert _PROMOTION_OBJECT_RE.match(f"releases/manifests/{'1' * 64}.json")
@@ -410,10 +361,9 @@ class TestFindings:
     def test_a_non_s3_backend_reads_unmeasurable_never_a_silent_zero_findings(
         self, tmp_path
     ) -> None:
-        """`LocalStore` has no Object Lock concept. A release object present
-        there must read UNMEASURABLE, not be skipped into a clean "0
-        findings" that an operator pointing the sweep at the wrong store
-        would read as "all good"."""
+        """`LocalStore` has no Object Lock; skipping its objects would read as "0 findings, all
+        good".
+        """
         store = LocalStore(tmp_path)
         key = release_json_key(SHA_LOCKED)
         store.put_bytes(key, b"{}")
@@ -477,23 +427,14 @@ class TestMetric:
             assert field in metric
 
 
-# --- The unmeasurable summary must be actionable (alpha-engine-config-I9952) -
+# --- The unmeasurable summary names its cause ---
 #
-# The first live sweep (2026-09-04T01:01:30Z) wrote
-# "120 of 120 release object(s) could not be read for retention: <120 keys>"
-# -- over 12 KB of one manifest field, naming no cause. Four conditions reach
-# UNMEASURABLE (denied / deleted mid-sweep / transient / malformed) and they
-# have four different fixes, so a reader could not act on it. It took a
-# `simulate-principal-policy` call to learn what the sweep already knew on
-# every single reading.
+# Denied, deleted mid-sweep, transient and malformed each need a different fix.
 
 
 class TestUnmeasurableSummaryNamesTheCause:
     def test_an_unmeasurable_reading_without_a_cause_is_refused(self) -> None:
-        """The field is not optional where it is load-bearing. An
-        unattributed UNMEASURABLE is exactly the state I9952 removes, so it
-        fails at construction rather than surfacing as an unactionable
-        summary a day later."""
+        """Refused at construction, so a summary can never lack its cause."""
         with pytest.raises(ValueError, match="cause"):
             ReleaseLockReading("k", "UNMEASURABLE", "something went wrong")
 
@@ -527,9 +468,9 @@ class TestUnmeasurableSummaryNamesTheCause:
         assert reason.index("3 x ") < reason.index("1 x ")
 
     def test_the_real_incident_reads_as_one_grant_to_add(self) -> None:
-        """The 2026-09-04 shape, reproduced: 120 keys, all AccessDenied on
-        `get_object_retention`. The summary must name the call and the code,
-        which together name the missing IAM action."""
+        """120 keys, all AccessDenied: the summary names the call and code, hence the missing IAM
+        action.
+        """
         findings = [
             ReleaseLockReading(
                 f"releases/{i:040x}/release.json",
@@ -544,9 +485,7 @@ class TestUnmeasurableSummaryNamesTheCause:
         assert "120 x get_object_retention:AccessDenied" in metric["status_reason"]
 
     def test_the_reason_truncates_the_key_list_and_says_that_it_did(self) -> None:
-        """12 KB of keys in one field is not a summary. Truncation must be
-        stated, never silent -- a reader who cannot tell a list of five from
-        a list of 120 is being misled about the blast radius."""
+        """A silent cut would make 120 affected keys look like five."""
         findings = [
             ReleaseLockReading(
                 f"k{i}",
@@ -559,8 +498,7 @@ class TestUnmeasurableSummaryNamesTheCause:
         reason = release_lock_metric(findings, now=_PUBLISHED_AT)["status_reason"]
         assert "and 115 more" in reason
         assert len(reason) < 500
-        # The full record survives elsewhere: every key is on its own reading,
-        # which `track_c.sweep_handler` writes to `release_lock_findings`.
+        # Every key still has its own reading, which `track_c.sweep_handler` writes out.
         assert "k0" in reason
 
     def test_a_short_list_is_not_truncated(self) -> None:

@@ -1,64 +1,23 @@
-"""Month-to-date AWS spend, read from the expense collector's Cost Explorer series.
+"""Month-to-date AWS spend, read from the expense collector's Cost Explorer series (plan §6 rows 2
+and 4).
 
-**This module makes no Cost Explorer call (`alpha-engine-config-I11707`).**
-The account's only Cost Explorer identity is nousergon-data's
-expense-collector Lambda. Twice a day it publishes a per-`system`-tag DAILY
-series in `expenses/latest.json`, and :class:`CollectorSpendClient` answers
-the `get_cost_and_usage` request shapes below out of that file. The readers,
-the cache and the budget are unchanged: they grade whatever client they are
-handed, and the gate hands them this one. The history below is why the
-readers are shaped the way they are.
+**This module makes no Cost Explorer call** (`alpha-engine-config-I11707`). nousergon-data's
+expense collector publishes a daily series per `system` tag in `expenses/latest.json`, and
+:class:`CollectorSpendClient` answers the `get_cost_and_usage` request shapes below from it.
 
-Normative source: plan §6 row 2 (`AWS <= $40`) and row 4 (`AWS total <=
-$70/mo`) — the two phase gates that are a dollar figure.
+**A ceiling that could not be read is UNMEASURABLE, never zero.** Every failure RAISES
+:class:`CostUnreadableError` with the underlying exception class.
 
-**A cost ceiling read from an unreachable API is UNMEASURABLE, never zero.**
-`ce:GetCostAndUsage` is denied to most identities by default, Cost Explorer
-has no per-account default region, and a laptop with no credentials raises
-before any request leaves. Each of those produces *no number*, and the one
-answer they must never produce is `$0.00 — under the ceiling`. So every
-failure here RAISES :class:`CostUnreadableError` carrying the underlying
-exception class, and `crucible.gate` turns that into an UNMEASURABLE clause
-naming the class rather than a met one.
+**Tag-filtered and unfiltered are the same reader**: the tag filter is a parameter and the
+ceiling belongs to the caller. The client is injected and the tag comes from
+:mod:`crucible.tags`, so no account id, ARN or region appears here.
 
-**Tag-filtered and unfiltered are the same reader.** Phase 2 grades the spend
-carrying `system=crucible-v2`; phase 4 grades an independently reconciled
-allocation for harness, trader and shared costs (I12022). A second
-function for the second question is how two spellings of one reading drift
-apart, so the tag filter is a parameter and the ceiling belongs to the caller.
-
-**No account id, no ARN, no region literal.** The client is injected, and the
-tag key/value come from :mod:`crucible.tags`, which already owns them.
-
-**Every read here is cached and budgeted (`alpha-engine-config-I10389`).**
-CloudTrail measured 44,167 `ce:GetCostAndUsage` calls / $441.67 over four days
-(2026-09-03..09-06) from this module's own shape — an unfiltered
-`MONTHLY`/`UnblendedCost` read of a CLOSED historical window
-(`2026-08-01..2026-08-28`), issued thousands of times against an answer that
-cannot change. `ce:GetCostAndUsage` is billed **per request at $0.01**, three
-orders of magnitude more than a typical AWS read, so a cache miss here is a
-spending decision and a retry is a cost multiplier — the fleet's normal
-"retry transient failures" reasoning does not transfer to this API.
-
-**Why a cache and not just fewer call sites.** A closed historical window
-(the interval this request names has already fully elapsed in real wall-clock
-time) is immutable: the same `(start, end, granularity, tagged)` request
-returns the same amount every time, forever, for this process — memoized with
-no TTL. A window reaching into today is still accruing and could in
-principle answer differently a moment later, so it gets a bounded TTL
-instead. **Cost Explorer's own data lags ~24h regardless** — re-asking a
-still-open window sooner than the TTL does not produce a fresher number, it
-produces the same number at a higher price — so the TTL exists only to bound
-how long one long-running process trusts a single reading, not to chase
-freshness. See :class:`CostExplorerCache`.
-
-**The budget is a hard, named failure, never a silent spend.** Every cache
-miss counts against a per-process call budget (`CRUCIBLE_CE_CALL_BUDGET`,
-default :data:`DEFAULT_CE_CALL_BUDGET`); exceeding it raises
-:class:`CostExplorerBudgetExceededError` before the request is made, in the
-same shape :class:`CostUnreadableError` already uses — `crucible.gate` turns
-either into an UNMEASURABLE clause rather than letting the process keep
-spending.
+**Every read is cached and budgeted** (`alpha-engine-config-I10389`), because
+`ce:GetCostAndUsage` is billed **per request at $0.01** and an uncached reader once issued 44,167
+calls in four days. A closed window never changes, so it is memoized for the process; an open one
+gets a TTL (:class:`CostExplorerCache`). A cache miss past the per-process budget
+(`CRUCIBLE_CE_CALL_BUDGET`) raises :class:`CostExplorerBudgetExceededError` before the request is
+made.
 """
 
 from __future__ import annotations
@@ -95,42 +54,26 @@ __all__ = [
 
 
 class CostUnreadableError(RuntimeError):
-    """Cost Explorer could not answer, so there is no number.
-
-    Raised rather than returning 0.0. An identity without `ce:GetCostAndUsage`
-    and an account that genuinely spent nothing produce the same float, and
-    the gate must be able to tell them apart.
+    """Cost Explorer could not answer, so there is no number. Raised rather than returning 0.0,
+    which would look like an account that spent nothing.
     """
 
 
 class CostExplorerBudgetExceededError(RuntimeError):
     """A process asked Cost Explorer more times than its declared budget.
 
-    Raised BEFORE the request is made, rather than spending past the budget
-    silently. `ce:GetCostAndUsage` and `ce:ListCostAllocationTags` are billed
-    per request at $0.01 — an unbounded retry loop or a clause re-evaluated
-    once per caller is a spending decision, not a resilience measure
-    (`alpha-engine-config-I10389`: 44,167 uncached calls / $441.67 in four
-    days, eight times either of the account's two prior FULL months' bills).
-    `crucible.gate` turns this into an UNMEASURABLE clause the same way it
-    already does :class:`CostUnreadableError` — this is a producer, and the
-    fleet's default is fail loud rather than silently degrade.
+    Raised BEFORE the request, because each one is billed. `crucible.gate` renders it
+    UNMEASURABLE, as it does :class:`CostUnreadableError`.
     """
 
 
-#: Per-process `ce:GetCostAndUsage` / `ce:ListCostAllocationTags` call budget.
-#: Sized for one `crucible gate`/`crucible board` invocation, which reads at
-#: most a handful of distinct `(start, end, granularity, tagged)` windows —
-#: not for a test suite or a script that legitimately wants many distinct
-#: windows in one process, which should pass its own `CostExplorerCache` or
-#: raise `CRUCIBLE_CE_CALL_BUDGET`.
+#: Per-process call budget, sized for one `crucible gate` or `crucible board` run, which reads a
+#: handful of windows. A script that needs more passes its own `CostExplorerCache` or raises
+#: `CRUCIBLE_CE_CALL_BUDGET`.
 DEFAULT_CE_CALL_BUDGET = 25
 
-#: How long a reading for a window that has not fully closed is trusted
-#: before this process asks again. Cost Explorer's own data lags ~24h, so a
-#: shorter TTL does not buy a fresher number — it only bounds how long a
-#: long-running process (a daemon, a `--watch` loop) keeps citing one
-#: reading before paying for another.
+#: How long a reading for a window that has not closed is trusted. Cost Explorer lags about 24 h, so
+#: a shorter TTL buys no fresher number.
 DEFAULT_CE_OPEN_WINDOW_TTL_SECONDS = 900
 
 
@@ -193,26 +136,15 @@ class _CacheEntry:
 
 
 class CostExplorerCache:
-    """Per-process memoization + hard call budget for Cost Explorer reads.
+    """Per-process memoization and a hard call budget for Cost Explorer reads.
 
-    Keyed on the exact parameters of one request (`kind`, `start`, `end`,
-    `granularity`, `tagged`, ...). A **closed** window — one whose own `end`
-    boundary has already fully elapsed in real wall-clock time — cannot
-    change, so it is cached for the life of the process with no TTL. An
-    **open** window (it reaches into today) is cached for
-    `open_window_ttl_seconds` — long enough to absorb the several reads one
-    clause evaluation makes, short enough that a long-running process still
-    re-checks occasionally rather than trusting one number forever.
+    Keyed on the exact parameters of one request. A **closed** window is cached for the life of
+    the process; an **open** one for `open_window_ttl_seconds`.
 
-    Every cache MISS increments a hard counter and raises
-    :class:`CostExplorerBudgetExceededError` once `budget` is exceeded,
-    BEFORE `fetch` is called — a failed or denied fetch still counts, since
-    it still represents an attempted, billable request.
+    Every MISS counts, and :class:`CostExplorerBudgetExceededError` is raised once `budget` is
+    exceeded, BEFORE `fetch`. A failed fetch counts too: it was still a billable request.
 
-    `clock` is injectable so a test can pin "real wall-clock today" without
-    reaching for `dt.date.today()` — this repo's own rule (`AGENTS.md`
-    "Trading days, always" / test discipline) is to use fixed date literals,
-    never live clock arithmetic, in a test.
+    `clock` is injectable so a test can pin "today".
     """
 
     def __init__(
@@ -239,15 +171,8 @@ class CostExplorerCache:
         return self._budget
 
     def is_window_closed(self, end: dt.date) -> bool:
-        """Whether a request whose exclusive `End` is `end` has fully elapsed.
-
-        `end` is exclusive in Cost Explorer's own grammar, so the last day
-        actually covered is `end - 1 day`; a window is closed once that day
-        is strictly before real wall-clock today. Deliberately conservative
-        at the boundary — a window whose `end` IS today is treated as open
-        (TTL'd, not cached forever), since the most recent day it names may
-        not have finished settling under Cost Explorer's own ~24h ingestion
-        lag.
+        """Whether a request whose exclusive `End` is `end` has fully elapsed. A window whose `end`
+        IS today counts as open, because its last day may not have settled yet.
         """
         return end < self._clock()
 
@@ -258,8 +183,7 @@ class CostExplorerCache:
             entry = self._store.get(key)
             if entry is not None:
                 if entry.closed or (time.monotonic() - entry.fetched_monotonic) < self._ttl:
-                    # One key is one request, so the cached value is what this
-                    # key's `fetch` returned when it was stored.
+                    # One key is one request, so this is what its `fetch` returned.
                     return cast("T", entry.value)
             if self._calls >= self._budget:
                 raise CostExplorerBudgetExceededError(
@@ -278,9 +202,9 @@ class CostExplorerCache:
             return value
 
     def snapshot(self) -> dict[str, object]:
-        """Every cached reading's key and closedness, for a caller that wants
-        to persist this process's Cost Explorer activity onto a run manifest
-        or other durable artifact, rather than re-deriving it from CloudTrail."""
+        """Every cached reading's key and closedness, for a caller that persists this process's Cost
+        Explorer activity.
+        """
         return {
             "calls": self._calls,
             "budget": self._budget,
@@ -303,12 +227,8 @@ _default_cache_lock = threading.Lock()
 
 
 def default_cache() -> CostExplorerCache:
-    """The process-wide cache + budget, created lazily on first use.
-
-    Shared by every `crucible.cost` and `crucible.tags` Cost Explorer reader
-    in this process (both modules call this rather than each holding their
-    own), so one budget bounds the whole process's Cost Explorer spend
-    rather than one function's calls in isolation.
+    """The process-wide cache and budget, created on first use. Shared by `crucible.cost` and
+    `crucible.tags`, so one budget bounds the whole process.
     """
     global _default_cache
     with _default_cache_lock:
@@ -318,11 +238,7 @@ def default_cache() -> CostExplorerCache:
 
 
 def reset_default_cache() -> None:
-    """Test-only: drop the process-wide cache so a test starts clean.
-
-    Without this, two tests in the same pytest process would share cached
-    Cost Explorer readings and call-budget state across test boundaries.
-    """
+    """Test-only: drop the process-wide cache so tests do not share readings or budget."""
     global _default_cache
     with _default_cache_lock:
         _default_cache = None
@@ -352,11 +268,8 @@ class CostReading:
 
 @dataclass(frozen=True)
 class DailyReading:
-    """One amount per COMPLETE calendar day over ``[start, end)``, oldest first.
-
-    ``end`` is exclusive and is the day the reading was taken, so every day
-    carried here has closed — Cost Explorer's figure for the current day is
-    partial by construction and would read as a cheap day on every render.
+    """One amount per COMPLETE calendar day over ``[start, end)``, oldest first. ``end`` is the day
+    the reading was taken, so the partial current day is never included.
     """
 
     start: dt.date
@@ -383,18 +296,10 @@ class DailyReading:
 
 @dataclass(frozen=True)
 class ClosedMonthReading:
-    """The unblended total for one CLOSED prior calendar month.
+    """The unblended total for one CLOSED prior calendar month (`alpha-engine-config-I9946`), which
+    the in-progress readers never compare with the ceiling.
 
-    Normative source: `alpha-engine-config-I9946`. `month_to_date_usd` and
-    `trailing_daily_usd` both grade a month IN PROGRESS; neither ever compares
-    a completed month against its own ceiling, so a month that projected
-    under all the way through and closed over left no red row anywhere.
-
-    ``estimated`` is Cost Explorer's own `Estimated` flag on this period, not
-    derived: Cost Explorer finalises a month a few days into the next one, so
-    a reading taken while it is still `True` is a statement that can move —
-    reading it as final would grade a closed month against a number that
-    is not actually closed yet.
+    ``estimated`` is Cost Explorer's own flag: while it is `True` the number can still move.
     """
 
     start: dt.date
@@ -418,17 +323,12 @@ class ClosedMonthReading:
 
 
 def _validator_refusal(error: Mapping[str, object]) -> str:
-    """`` (<reason>)`` when a validation error is one of the allocation
-    validators' declared static refusals, else ``""``.
+    """`` (<reason>)`` when a validation error is one of the allocation validators' declared static
+    refusals, else ``""``.
 
-    The diagnostic around this prints paths and types only, because an input
-    may hold a private resource id. A model-level refusal has an EMPTY path and
-    the bare type ``value_error``, so on its own it says nothing about why —
-    which is how the phase-4 cost clause came to read ``: value_error`` for a
-    producer that was declaring an incomplete inventory on purpose. The reason
-    is printed only when it is a member of
-    :data:`crucible.cost_allocation.VALIDATOR_REFUSALS`, a set of literals that
-    carry no input, so nothing the producer wrote can reach the reading.
+    The diagnostic prints paths and types only, because an input may hold a private resource id.
+    A reason is printed only when it is in :data:`crucible.cost_allocation.VALIDATOR_REFUSALS`, a
+    set of literals that carry no input.
     """
     if error.get("type") != "value_error":
         return ""
@@ -438,13 +338,12 @@ def _validator_refusal(error: Mapping[str, object]) -> str:
     return f" ({reason})" if reason in VALIDATOR_REFUSALS else ""
 
 
-#: Environment variable naming the expense collector's rollup, an
-#: `s3://bucket/key` URI. The workflows build it from repository variables, so
-#: no bucket name lives in this tree.
+#: Names the expense collector's rollup, an `s3://bucket/key` URI, so no bucket name lives in this
+#: tree.
 EXPENSES_URI_VAR = "CRUCIBLE_EXPENSES_URI"
 
-#: The collector runs at 00:15 and 12:15 UTC. A rollup older than this has
-#: missed at least two runs, and a spend reading built from it is stale.
+#: The collector runs twice a day. A rollup older than this has missed at least two runs and is
+#: stale.
 EXPENSES_MAX_AGE = dt.timedelta(hours=36)
 
 
@@ -489,22 +388,16 @@ class _ExpensesRollup(TypedDict):
 
 
 class CollectorSpendClient:
-    """Answers this module's `get_cost_and_usage` request shapes from the
-    expense collector's per-system daily series, with no Cost Explorer call
-    (`alpha-engine-config-I11707`).
+    """Answers this module's `get_cost_and_usage` request shapes from the expense collector's daily
+    series.
 
-    The series lives at `providers[key=aws].detail.daily_by_system` in
-    `expenses/latest.json`: one entry per closed UTC day, each carrying Cost
-    Explorer's own `Estimated` flag and one amount per `system` tag value
-    (the untagged remainder included, so a day's values sum to the account
-    total).
+    The series is at `providers[key=aws].detail.daily_by_system`: one entry per closed UTC day,
+    with Cost Explorer's `Estimated` flag and one amount per `system` tag value, the untagged
+    remainder included.
 
-    **Anything the file cannot answer RAISES.** A rollup older than
-    :data:`EXPENSES_MAX_AGE`, a missing or truncated series, a series error
-    the collector recorded, or a requested day outside the series is no
-    number, and `_get_cost_and_usage` turns each into
-    :class:`CostUnreadableError` -- the same UNMEASURABLE the gate renders for
-    a denied Cost Explorer read.
+    **Anything the file cannot answer RAISES**: a rollup older than :data:`EXPENSES_MAX_AGE`, a
+    missing or truncated series, a recorded series error, or a day outside it.
+    `_get_cost_and_usage` turns each into :class:`CostUnreadableError`.
     """
 
     def __init__(
@@ -614,7 +507,7 @@ class CollectorSpendClient:
                     from pydantic import ValidationError  # noqa: PLC0415 - scoped only
 
                     if isinstance(exc, ValidationError):
-                        # Paths/types only: validation inputs may contain private resource IDs.
+                        # Paths and types only: inputs may contain private resource IDs.
                         errors = exc.errors(
                             include_url=False, include_context=False, include_input=False
                         )
@@ -675,8 +568,8 @@ class CollectorSpendClient:
         if end <= start:
             raise CostUnreadableError(f"empty interval {start.isoformat()}..{end.isoformat()}")
 
-        # One period per day (DAILY) or per calendar-month segment (MONTHLY),
-        # the shape Cost Explorer itself returns for these requests.
+        # One period per day (DAILY) or per calendar-month segment (MONTHLY), as Cost Explorer
+        # returns.
         segments: list[tuple[dt.date, dt.date]] = []
         cursor = start
         while cursor < end:
@@ -707,12 +600,9 @@ class CollectorSpendClient:
         return {"ResultsByTime": periods}
 
     def list_cost_allocation_tags(self, **request: object) -> dict[str, list[dict[str, str]]]:
-        """Activation, established from evidence rather than asked for.
-
-        Cost Explorer indexes spend under a tag key only once Billing has
-        activated it, so any non-zero `system=crucible-v2` amount in the
-        series proves `Active`. No such amount proves nothing -- it is what an
-        inactive key AND an idle estate both produce -- so that RAISES.
+        """Activation, established from evidence: any non-zero `system=crucible-v2` amount proves
+        `Active`. No such amount proves nothing (an inactive key and an idle estate look the
+        same), so that RAISES.
         """
         if request.get("TagKeys") not in (None, [TAG_KEY]):
             raise CostUnreadableError(f"the collector's series answers only {TAG_KEY!r}")
@@ -728,13 +618,9 @@ class CollectorSpendClient:
 
 
 def default_client() -> CollectorSpendClient:
-    """The spend source the gate reads: :class:`CollectorSpendClient` over
-    the rollup `CRUCIBLE_EXPENSES_URI` names. Never a Cost Explorer client
-    (`alpha-engine-config-I11707`).
-
-    Constructed lazily, and `boto3` is imported only when the rollup is first
-    read, for the same reason `crucible.store.S3Store` does it: importing
-    `crucible.gate` must not require an AWS SDK or a credential chain.
+    """The spend source the gate reads: :class:`CollectorSpendClient` over the rollup
+    `CRUCIBLE_EXPENSES_URI` names. Lazy, so importing `crucible.gate` needs no AWS SDK or
+    credentials.
     """
     uri = os.environ.get(EXPENSES_URI_VAR)
     if not uri:
@@ -751,19 +637,11 @@ def month_to_date_usd(
     tagged: bool,
     cache: CostExplorerCache | None = None,
 ) -> CostReading:
-    """Unblended USD spent so far this calendar month.
+    """Unblended USD spent so far this calendar month. A calendar month (a §4.12 exception), because
+    the ceiling and the bill are monthly.
 
-    Calendar month, not trading days — one of §4.12's exhaustive exceptions,
-    and not a discretionary one: the plan's ceiling is "$40" and "$70/mo", AWS
-    bills on the calendar month, and grading a monthly ceiling over a
-    trading-day window would compare a number to a budget it was never drawn
-    against.
-
-    ``end`` is exclusive in Cost Explorer's own grammar and must be strictly
-    after ``start``, so a reading taken on the 1st of a month asks for
-    [1st, 2nd) rather than the empty interval the naive month-to-date
-    expression produces — an empty interval returns no `ResultsByTime` group
-    at all, which would read as `$0.00` on exactly one day a month.
+    ``end`` is exclusive and must be after ``start``, so a reading on the 1st asks for [1st,
+    2nd): an empty interval would read as `$0.00`.
     """
     start = today.replace(day=1)
     end = max(today, start + dt.timedelta(days=1))
@@ -788,13 +666,9 @@ def trailing_daily_usd(
     tagged: bool,
     cache: CostExplorerCache | None = None,
 ) -> DailyReading:
-    """Unblended USD for each of the ``days`` complete days before ``today``.
-
-    The window is ``[today - days, today)`` — it ends at yesterday's close and
-    may cross a month boundary, because a spending PACE is a property of the
-    estate, not of the calendar month it happens to be read in. Cost Explorer
-    must answer with exactly one period per day; fewer periods than days is
-    not "the rest were free", it is an incomplete answer and raises.
+    """Unblended USD for each of the ``days`` complete days before ``today``: ``[today - days,
+    today)``, which may cross a month boundary. Fewer periods than days is an incomplete answer
+    and raises.
     """
     if days < 1:
         raise ValueError("a trailing window of fewer than one day measures nothing")
@@ -825,15 +699,9 @@ def closed_month_usd(
     tagged: bool,
     cache: CostExplorerCache | None = None,
 ) -> ClosedMonthReading:
-    """The PRIOR calendar month's closed total (`alpha-engine-config-I9946`).
-
-    The prior month is derived from ``today`` regardless of which day of the
-    month it names — the CALL SITE decides when it is worth asking (only the
-    first few days of a month; a read taken mid-month would just restate
-    month-to-date under another name). One request, MONTHLY granularity,
-    over exactly ``[prior month's 1st, this month's 1st)`` — Cost Explorer
-    answers with exactly one period for that interval, and this reads its
-    `Estimated` flag rather than assuming the number is final.
+    """The PRIOR calendar month's closed total, derived from ``today``. The caller decides when to
+    ask (the first few days of a month). Reads the `Estimated` flag rather than assuming the
+    number is final.
     """
     end = today.replace(day=1)
     start = (end - dt.timedelta(days=1)).replace(day=1)
@@ -857,13 +725,7 @@ def _single_period(
     tagged: bool,
     cache: CostExplorerCache | None = None,
 ) -> tuple[float, bool]:
-    """One MONTHLY period's amount and its `Estimated` flag.
-
-    Shares `_amounts`'s request shape, caching and exception handling
-    exactly; the difference is this reader also needs the `Estimated` bit
-    `_amounts` discards, since a month-close reading must say when the
-    number can still move (`alpha-engine-config-I9946`).
-    """
+    """One MONTHLY period's amount and its `Estimated` flag, which `_amounts` discards."""
     response = _get_cost_and_usage(
         client, start=start, end=end, granularity="MONTHLY", tagged=tagged, cache=cache
     )
@@ -900,18 +762,8 @@ def _get_cost_and_usage(
     tagged: bool,
     cache: CostExplorerCache | None,
 ) -> CostResponse:
-    """The cached, budgeted `ce:GetCostAndUsage` call shared by every reader.
-
-    One request builder for both `_amounts` and `_single_period` — they
-    differ only in how they parse the response, and two request builders
-    would be two places for the tag filter, and the cache key, to drift.
-
-    Caching is keyed on the exact request (`start`, `end`, `granularity`,
-    `tagged`): a CLOSED window's answer is memoized for the process's
-    lifetime (`alpha-engine-config-I10389` — the defect this closes was
-    exactly this call, unfiltered and uncached, issued thousands of times
-    against an immutable prior-month window); an OPEN window (reaching into
-    today) is memoized with a TTL. See `CostExplorerCache`.
+    """The cached, budgeted `ce:GetCostAndUsage` call shared by every reader, so the tag filter and
+    the cache key have one home. See `CostExplorerCache`.
     """
     cache = cache or default_cache()
     request: _CostRequest = {
@@ -934,14 +786,9 @@ def _get_cost_and_usage(
         try:
             return client.get_cost_and_usage(**request)
         except Exception as exc:
-            # The failure mode swallowed: none. This converts an exception
-            # into a NAMED exception whose message carries the original
-            # class, and the recording surface is the gate clause that
-            # renders it UNMEASURABLE. Catching broadly is deliberate:
-            # `AccessDenied`, `NoRegionError`, `NoCredentialsError`,
-            # `EndpointConnectionError` and an absent `boto3` are five
-            # unrelated types that mean one thing here — there is no number —
-            # and enumerating them would let the sixth read as green.
+            # Broad on purpose and not a swallow: a denial, a missing region, missing credentials
+            # and an absent `boto3` all mean there is no number. The named exception carries the
+            # original class.
             raise CostUnreadableError(
                 f"Cost Explorer could not be read for "
                 f"{start.isoformat()}..{end.isoformat()}: {type(exc).__name__}: {exc}. "
@@ -960,12 +807,7 @@ def _amounts(
     tagged: bool,
     cache: CostExplorerCache | None = None,
 ) -> list[float]:
-    """The `UnblendedCost` amount of every period Cost Explorer returns.
-
-    One request shape for both readers — the month-to-date total and the
-    trailing daily pace differ only in granularity and interval, and two
-    request builders would be two places for the tag filter to drift.
-    """
+    """The `UnblendedCost` amount of every period Cost Explorer returns."""
     response = _get_cost_and_usage(
         client, start=start, end=end, granularity=granularity, tagged=tagged, cache=cache
     )

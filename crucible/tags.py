@@ -1,34 +1,15 @@
-"""Whether every v2 AWS resource carries the cost-attribution tag.
+"""Whether every v2 AWS resource carries the cost-attribution tag (plan §2 row 3, §11 risk 7).
+Without it the monthly ceiling would be compared with the whole account's bill.
 
-Normative source: plan §2 row 3 and §11 risk 7 — "`system=crucible-v2` tag
-from phase 0 and a monthly cost row on the console with the target as its
-ceiling". Without the tag the ≤ $40/mo ceiling has no denominator: the number
-on the console would be the whole account's bill, and the ceiling would be
-asserted rather than measured.
+**The check is a DIFFERENCE, not a count**: the stack's own resource list minus the tagged set,
+so the answer names what is missing the tag.
 
-**The check is a DIFFERENCE, not a count.** Asking the tagging API "how many
-resources carry the tag" answers a question nobody has: a stack that lost half
-its resources still returns a positive number. This reads the stack's own
-resource list and subtracts the tagged set, so the answer names the resources
-that are missing the tag — which is the thing an operator acts on.
+**An absent stack is UNMEASURABLE, never a pass** (:class:`StackNotAppliedError`): an empty
+difference over an empty stack proves nothing.
 
-**An absent stack is UNMEASURABLE, never a pass.** Before the operator applies
-the template there is nothing to tag, and an empty difference over an empty
-stack is vacuous truth (principle 7). :class:`StackNotAppliedError` is raised
-so the acceptance clause fails with the apply command as its remedy.
-
-**Tags live behind more than one API, and reading one of them is the bug this
-module was nearly an instance of.** The first revision resolved every resource
-through `resourcegroupstaggingapi`, which **does not cover IAM at all**: run
-live against the applied stack on 2026-09-01 it reported five correctly-tagged
-roles as untagged, while `aws iam list-role-tags` returned
-`system=crucible-v2` for every one of them. A checker that reads one of
-several channels and reports the rest as absent is the fleet's own recurring
-defect (`bugclass_a_checker_that_read_one_of_four_channels_260901`), and it
-fails in the direction that looks like diligence. :data:`TAG_READERS` is the
-per-type resolution table, and a type with no entry falls through to the
-tagging API — so adding a service the API does not cover is a row here, not a
-silent false positive.
+**Tags live behind more than one API.** `resourcegroupstaggingapi` does not cover IAM and
+silently omits its roles. :data:`TAG_READERS` is the per-type table; a type with no entry uses
+the tagging API.
 """
 
 from __future__ import annotations
@@ -61,38 +42,17 @@ __all__ = [
 TAG_KEY = "system"
 TAG_VALUE = "crucible-v2"
 
-#: CloudFormation resource types that carry no tags at all, with the reason.
-#: Declared rather than inferred from an empty tag list, because "this
-#: resource has no tags" and "this resource cannot have tags" are the same
-#: observation and only one of them is a finding.
+#: CloudFormation resource types that carry no tags at all, with the reason. Declared, because "has
+#: no tags" and "cannot have tags" look the same and only one is a finding.
 UNTAGGABLE_TYPES: dict[str, str] = {
-    # EventBridge Scheduler exposes NO `Tags` property on
-    # `AWS::Scheduler::Schedule`, and `scheduler:ListTagsForResource` accepts
-    # only a schedule-GROUP arn — measured 2026-09-01: passing a schedule arn
-    # returns `ValidationException ... Member must satisfy ...schedule-group/`.
-    # The group is the tagging surface, so the stack carries its own
-    # `AWS::Scheduler::ScheduleGroup`, tagged, rather than putting schedules in
-    # the account-wide `default` group and tagging that — which would label
-    # every other system's schedules `crucible-v2` and corrupt the very
-    # denominator this audit exists to establish.
+    # `scheduler:ListTagsForResource` accepts only a schedule-GROUP arn, so the stack has its own
+    # tagged group rather than using the account-wide `default` one.
     "AWS::Scheduler::Schedule": (
         "schedules carry no tags of their own; their schedule GROUP does, and it "
         "is a resource of this stack"
     ),
-    # `alpha-engine-config-I10671` (`nous-ergon-ops-PR1275`) added the public
-    # CloudFront surface, and the acceptance clause read three of its four new
-    # resource types as untagged from 2026-09-14 (commit 1cb0a72): the
-    # `PublicDistribution` carries `Tags` and reads correctly, but
-    # `AWS::CloudFront::CachePolicy`, `AWS::CloudFront::OriginAccessControl`
-    # and `AWS::CloudFront::ResponseHeadersPolicy` have NO `Tags` property in
-    # their CloudFormation resource schema at all — measured live 2026-09-14
-    # via `aws cloudformation describe-type` against each type name, the same
-    # check that grounds the Scheduler and SNS-subscription entries above.
-    # This is the same class the module docstring already names: a checker
-    # that reports a genuinely untaggable resource as untagged looks like
-    # diligence and is actually a false positive with no remedy an operator
-    # can apply — there is no `Tags:` property CloudFormation would accept
-    # here.
+    # These three have NO `Tags` property in their CloudFormation schema (checked with `aws
+    # cloudformation describe-type`). The distribution itself does, and is read normally.
     "AWS::CloudFront::CachePolicy": "CloudFront cache policies expose no `Tags` property",
     "AWS::CloudFront::OriginAccessControl": (
         "CloudFront origin access controls expose no `Tags` property"
@@ -100,22 +60,14 @@ UNTAGGABLE_TYPES: dict[str, str] = {
     "AWS::CloudFront::ResponseHeadersPolicy": (
         "CloudFront response headers policies expose no `Tags` property"
     ),
-    # An instance profile is a container for a role; the role carries the tag
-    # and the profile has no tag surface in IAM.
+    # An instance profile is a container for a role, and the role carries the tag.
     "AWS::IAM::InstanceProfile": "IAM instance profiles have no tag surface",
-    # Bucket policies, role policies and the like are properties of a tagged
-    # parent, not resources with an identity of their own.
+    # Properties of a tagged parent, not resources with an identity of their own.
     "AWS::S3::BucketPolicy": "a bucket policy is a property of the tagged bucket",
     "AWS::IAM::Policy": "an inline policy is a property of the tagged role",
     "AWS::Lambda::Permission": "a permission is a property of the tagged function",
     "AWS::SNS::TopicPolicy": "a topic policy is a property of the tagged topic",
-    # `AWS::SNS::Subscription` has no `Tags` property in CloudFormation and no
-    # tagging API of its own; a subscription's cost is the topic's, and the
-    # topic is tagged. Measured 2026-09-04: `nous-ergon-ops-PR1036` added the
-    # pages topic's email and Lambda legs and the acceptance tag clause went
-    # UNMET on both, taking the phase-0 `v2_resources_tagged_and_versioned`
-    # clause with it — the audit had a rule for a permission and none for a
-    # subscription, and the acceptance suite is the surface that noticed.
+    # No `Tags` property and no tagging API; its cost is the topic's, and the topic is tagged.
     "AWS::SNS::Subscription": "a subscription is a property of the tagged topic",
 }
 
@@ -214,12 +166,8 @@ class StackNotAppliedError(RuntimeError):
 
 @dataclass(frozen=True)
 class TaggedResource:
-    """One live resource carrying `system=crucible-v2`, with its tags.
-
-    ONE entry per resource, which is the distinction this type exists to
-    carry: the identifier forms a physical id might take
-    (:func:`identifier_candidates`) are spellings of this one thing, not
-    things.
+    """One live resource carrying `system=crucible-v2`, with its tags. ONE entry per resource,
+    however many ways its identifier can be spelled (:func:`identifier_candidates`).
     """
 
     arn: str
@@ -233,10 +181,8 @@ class TaggedResource:
 
     @property
     def resource_type(self) -> str:
-        """The type segment after the account, without its identifier.
-
-        `arn:aws:ec2:us-east-1:1234:instance/i-0ab` -> `instance`. Empty when
-        the ARN carries no type segment, which is true of S3 buckets.
+        """The type segment after the account: `arn:aws:ec2:us-east-1:1234:instance/i-0ab` ->
+        `instance`. Empty when the ARN has none, as for S3 buckets.
         """
         parts = self.arn.split(":", 5)
         if len(parts) < 6:
@@ -282,10 +228,8 @@ class TagAudit:
 
 
 def _iam_role_tagged(clients: Mapping[str, _IamClient | None], physical_id: str) -> bool:
-    """Whether an IAM role carries the tag, read from IAM itself.
-
-    `resourcegroupstaggingapi` does not cover IAM, and it does not say so — it
-    simply omits the resource, which is indistinguishable from an untagged one.
+    """Whether an IAM role carries the tag, read from IAM itself: the tagging API omits IAM without
+    saying so.
     """
     iam = clients.get("iam")
     if iam is None:
@@ -298,9 +242,7 @@ def _iam_role_tagged(clients: Mapping[str, _IamClient | None], physical_id: str)
     return any(t["Key"] == TAG_KEY and t["Value"] == TAG_VALUE for t in tags)
 
 
-#: Per-type tag resolution. A type absent from this table resolves through
-#: `resourcegroupstaggingapi`, which is right for most services and wrong for
-#: the ones it does not cover.
+#: Per-type tag resolution. A type absent here resolves through `resourcegroupstaggingapi`.
 TAG_READERS: dict[str, Callable[[Mapping[str, _IamClient | None], str], bool]] = {
     "AWS::IAM::Role": _iam_role_tagged,
 }
@@ -331,17 +273,11 @@ def _stack_resources(cfn: _CfnClient, stack: str) -> list[_StackResourceSummary]
 
 
 def identifier_candidates(arn: str) -> set[str]:
-    """The forms a CloudFormation `PhysicalResourceId` might take for `arn`.
+    """The forms a CloudFormation `PhysicalResourceId` might take for `arn`: a NAME for most types,
+    a full ARN for a few. ALTERNATIVE SPELLINGS OF ONE RESOURCE, so a match on any is a match.
 
-    A physical id is a NAME for most types (a Lambda function, an alarm) and a
-    full ARN for a few (an SNS topic), so a comparison has to accept either.
-    These are ALTERNATIVE SPELLINGS OF ONE RESOURCE, and that is the whole
-    point: a match on any of them is a match, and a miss on one of them is
-    not a finding.
-
-    An EventBridge rule on a custom event bus is the one compound case: its ARN
-    is `...:rule/<bus>/<name>` and CloudFormation gives it the physical id
-    `<bus>|<name>`, which neither suffix spelling produces.
+    A rule on a custom event bus is the compound case: ARN `...:rule/<bus>/<name>`, physical id
+    `<bus>|<name>`.
     """
     candidates = {arn, arn.rsplit("/", 1)[-1], arn.rsplit(":", 1)[-1]}
     resource = arn.rsplit(":", 1)[-1]
@@ -353,17 +289,8 @@ def identifier_candidates(arn: str) -> set[str]:
 
 
 def tagged_resources(tagging: _TaggingClient) -> list[TaggedResource]:
-    """Every resource carrying the tag, one entry each, with its tags.
-
-    Replaces the flat identifier set this module used to return. That set
-    mixed ARNs with their trailing segments, so ONE resource appeared as up to
-    three members and a caller could not tell a resource from a spelling of
-    one — see :func:`identifier_candidates` and
-    `crucible.iac_conformance.audit_account_vs_template` for what that cost.
-
-    The tags come back too: they are the only way to tell a resource the stack
-    DECLARES from one a declared resource CREATED, and fetching them costs
-    nothing extra (`get_resources` returns them in the same page).
+    """Every resource carrying the tag, one entry each, with its tags. The tags tell a resource the
+    stack DECLARES from one a declared resource CREATED.
     """
     found: list[TaggedResource] = []
     paginator = tagging.get_paginator("get_resources")
@@ -376,13 +303,9 @@ def tagged_resources(tagging: _TaggingClient) -> list[TaggedResource]:
 
 
 def _tagged_identifiers(tagging: _TaggingClient) -> set[str]:
-    """Every identifier form of every tagged resource, flattened.
-
-    DERIVED from :func:`tagged_resources` rather than gathered separately, so
-    the two cannot disagree about what is tagged. Still the right shape for
-    `audit_stack_tags`, which asks only "is this physical id tagged" and never
-    reports the set — the flattening is harmless there and wrong for anything
-    that reports.
+    """Every identifier form of every tagged resource, flattened from :func:`tagged_resources`.
+    Right for `audit_stack_tags`, which only asks "is this physical id tagged"; wrong for
+    anything that reports the set.
     """
     found: set[str] = set()
     for resource in tagged_resources(tagging):
@@ -391,12 +314,8 @@ def _tagged_identifiers(tagging: _TaggingClient) -> set[str]:
 
 
 class CostAllocationTagUnreadableError(RuntimeError):
-    """`ce:ListCostAllocationTags` could not be read, so activation is unknown.
-
-    Raised rather than reporting `Inactive`: a denied call and a genuinely
-    inactive key are different findings with different remedies, and
-    `crucible.gate` must be able to tell them apart the same way
-    `crucible.cost.CostUnreadableError` does for spend itself.
+    """`ce:ListCostAllocationTags` could not be read, so activation is unknown. Raised rather than
+    reporting `Inactive`, which is a different finding with a different remedy.
     """
 
 
@@ -404,11 +323,9 @@ class CostAllocationTagUnreadableError(RuntimeError):
 class CostAllocationStatus:
     """Whether Billing has activated `TAG_KEY` as a cost-allocation tag.
 
-    Distinct question from :func:`audit_stack_tags`: that answers whether the
-    stack's resources carry the tag; this answers whether Cost Explorer
-    indexes spend under it at all. A fully-tagged stack and an `Inactive` key
-    both make a tag-filtered Cost Explorer read return exactly `$0.00` — this
-    is the reading that tells the two apart.
+    :func:`audit_stack_tags` says whether resources carry the tag; this says whether Cost
+    Explorer indexes spend under it. A fully tagged stack with an `Inactive` key still reads
+    `$0.00`.
     """
 
     status: str  # "Active" | "Inactive" | "absent" (key never seen by Billing)
@@ -427,22 +344,12 @@ def cost_allocation_tag_status(
 ) -> CostAllocationStatus:
     """Whether `TAG_KEY` is `Active` as a cost-allocation tag in Billing.
 
-    `ce:ListCostAllocationTags` is a distinct IAM action from
-    `ce:GetCostAndUsage` and from any resource-tagging permission — granting
-    the others does not grant this one. A denial (or any other unreachable
-    read) RAISES rather than reporting `Inactive`: `Inactive` is itself a
-    valid, measured answer with its own remedy, and conflating "denied" with
-    "Inactive" would hide the one case an operator cannot fix by re-running
-    the render.
+    `ce:ListCostAllocationTags` is its own IAM action, and a denial RAISES rather than reporting
+    `Inactive`.
 
-    **Cached and budgeted like every other Cost Explorer read**
-    (`alpha-engine-config-I10389`): activation status changes rarely — an
-    operator flips it once, by hand, with the exact command this module's
-    UNMET message already names — so it is memoized as a CLOSED read for the
-    process's lifetime and shares `crucible.cost`'s process-wide call budget,
-    the same shared object `_clause_aws_cost_within_ceiling` reads through.
-    `cache` is injectable for tests; production code should leave it `None`
-    and get `crucible.cost.default_cache()`.
+    Cached for the process's lifetime and counted against `crucible.cost`'s call budget. `cache`
+    is injectable for tests; production leaves it `None` and gets
+    `crucible.cost.default_cache()`.
     """
     from crucible.cost import default_cache  # noqa: PLC0415 - avoids a cost<->tags import cycle
 
@@ -459,11 +366,7 @@ def cost_allocation_tag_status(
                 "about whether the tag is activated."
             ) from exc
 
-    # `closed=True`: unlike a spend total, an activation status has no
-    # "window" to close — the one answer that could change is a human
-    # flipping it, which this process cannot observe mid-run regardless of
-    # TTL, so it is cached for the process's lifetime rather than re-read on
-    # a timer.
+    # `closed=True`: an activation status has no window, and only a person changes it.
     response: _ListCostAllocationTagsResponse = cache.get_or_fetch(key, closed=True, fetch=fetch)
     for entry in response.get("CostAllocationTags") or []:
         if entry.get("TagKey") == TAG_KEY:

@@ -1,10 +1,6 @@
-"""The deploy's three steps, and the workflow that drives them.
+"""The deploy steps, and the workflow that drives them.
 
-Normative source: plan §4.11; `pull-request-policy` §4.2.
-
-The workflow assertions are here rather than in a separate guard workflow on
-purpose: §4.11 says every guard the v1 repos carry as a per-repo workflow
-becomes a pytest here, or is not carried.
+Workflow rules are tested here instead of in a separate guard workflow.
 """
 
 from __future__ import annotations
@@ -43,9 +39,10 @@ from tests.support.releases import (
 
 
 class _FakeS3Client:
-    """Just enough of the boto3 S3 surface to prove `deploy._publish` asks
-    S3 to lock what it writes, per I9782/I9787. See `test_release._FakeS3Client`
-    for why this is not `tests/conftest.py`'s shared `FakeS3`."""
+    """Just enough of boto3's S3 client to show that `deploy._publish` locks what it writes.
+
+    See `test_release._FakeS3Client` for why this is not the shared `FakeS3`.
+    """
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
@@ -53,9 +50,8 @@ class _FakeS3Client:
 
     def put_object(self, **kw) -> dict:
         self.objects[kw["Key"]] = kw["Body"]
-        # I9787: the lock rides ON the PUT. No `put_object_retention` method
-        # exists on this fake — a source path that still called it separately
-        # would fail with an AttributeError, not silently no-op.
+        # The lock goes on the PUT. There is no `put_object_retention` here, so a separate call
+        # would fail.
         if "ObjectLockMode" in kw or "ObjectLockRetainUntilDate" in kw:
             self.retentions[kw["Key"]] = {
                 "Mode": kw.get("ObjectLockMode"),
@@ -84,22 +80,18 @@ WHEEL_BYTES = b"PK\x03\x04 a wheel"
 def _release_json(
     sha=SHA, *, wheel: bytes = WHEEL_BYTES, wheel_sha256: str | None = None, wheelhouse=None
 ) -> str:
-    """The DETERMINISTIC identity record (alpha-engine-config-I9786) that
-    DESCRIBES its wheel — release.v4, carrying its wheelhouse
-    (alpha-engine-config-I10812).
+    """The deterministic identity record, release.v4, with its wheelhouse.
 
-    `wheel_sha256` is derived from the bytes rather than stubbed, because a
-    fixture that pre-supplies a placeholder digest is a fixture in which the
-    publish step's integrity check cannot fail — which is how the check came
-    to be absent and nothing noticed. `wheel_sha256=` is here only so a test
-    can deliberately break the correspondence.
+    `wheel_sha256` is computed from the bytes, because a fixed placeholder would make the
+    integrity check impossible to fail. Pass `wheel_sha256=` only to break the match on purpose.
     """
     return release_json_v4(sha, wheel=wheel, wheel_sha256=wheel_sha256, wheelhouse=wheelhouse)
 
 
 def _provenance_json(sha=SHA, *, run_id: str = "1", run_attempt: str = "1") -> str:
-    """This attempt's provenance — the three fields that moved out of
-    `release.json` because they change on every rebuild of the same commit."""
+    """This attempt's provenance: the three fields that change on every rebuild of the same
+    commit.
+    """
     return json.dumps(
         {
             "schema_version": "release_provenance.v1",
@@ -114,9 +106,10 @@ def _provenance_json(sha=SHA, *, run_id: str = "1", run_attempt: str = "1") -> s
 
 
 def _token(tmp_path, store, name="pointer.token") -> str:
-    """The pointer version token as `capture` writes it, i.e. read BEFORE the
-    smoke. Every flip test goes through this, so a flip that stopped
-    requiring it would fail here rather than pass quietly."""
+    """The pointer token as `capture` writes it before the smoke.
+
+    Every flip test uses this, so a flip that stopped requiring the token fails.
+    """
     path = tmp_path / name
     path.write_bytes(read_pointer(store, POINTER_KEY)[1].encode("utf-8"))
     return str(path)
@@ -134,14 +127,11 @@ def _write_smoke(
     finished="2026-08-29T13:04:11Z",
     discriminator=None,
 ):
-    """A conformant `run_manifest.v2` document (alpha-engine-config-I10682):
-    `crucible.deploy._flip` now validates the smoke manifest whole through
-    `crucible.manifest.validate`/`RunManifestV2` before reading any field off
-    it, so a fixture missing a required field (this one used to write only
-    five of the schema's ~twenty required fields) would fail every flip
-    test at the new validation step rather than at the behaviour each test
-    actually means to exercise. Shape matches `tests/test_manifest_schema.py
-    ::_valid_manifest`, the floor fixture for the schema itself."""
+    """A complete `run_manifest.v2` smoke manifest.
+
+    `_flip` validates the whole document first, so a missing field would fail every flip test for
+    the wrong reason.
+    """
     from crucible.calendar import resolve_trading_day
 
     day = (trading_day or resolve_trading_day()).isoformat()
@@ -178,16 +168,11 @@ def _write_smoke(
         "metrics": [],
         "attempts": [{"n": 1, "reason": "initial"}],
     }
-    # alpha-engine-config-I10812: the smoke ran from the offline install of
-    # the published wheelhouse, so its manifest names that digest. None
-    # models a smoke that ran from anything else.
+    # The digest of the wheelhouse the smoke installed from. None models a smoke run from anything
+    # else.
     if wheelhouse_digest is not None:
         manifest["wheelhouse_digest"] = wheelhouse_digest
-    # alpha-engine-config-I10069: every flip test writes a manifest that
-    # already covers the required extras (pyproject.toml declares
-    # `arcticdb` today) unless a test deliberately asks for a different set
-    # — a fixture that omitted this by default would make every existing
-    # flip test pass by accident rather than by testing what it claims to.
+    # Covers the required extras by default, so a flip test only refuses on them when it asks to.
     if smoked_extras is not None:
         manifest["metrics"] = [
             {
@@ -221,9 +206,7 @@ class TestPublish:
         suffix="",
         wheelhouse_dir=None,
     ):
-        # Named exactly what release.json's `wheel_filename` declares
-        # (alpha-engine-config-I9908) — `_publish` now refuses a `--wheel`
-        # whose basename disagrees with the record it is publishing.
+        # Must match the record's `wheel_filename`, or `_publish` refuses it.
         wheel_path = tmp_path / wheel_filename_for(sha)
         wheel_path.write_bytes(wheel)
         if wheelhouse_dir is None:
@@ -275,10 +258,7 @@ class TestPublish:
             self._publish(tmp_path, tmp_path / "s", sha=SHA, release_json=_release_json(OTHER))
 
     def test_a_record_that_does_not_hash_its_own_wheel_is_refused(self, tmp_path) -> None:
-        """`wheel_sha256` is the only statement anyone downstream has about
-        what these bytes are. Until it is checked against the bytes it is a
-        claim the publisher made about its own artifact, and every later
-        verification against it is vacuous."""
+        """Later checks trust `wheel_sha256`, so it must match the bytes when published."""
         store_dir = tmp_path / "store"
         with pytest.raises(SystemExit, match="hashes to"):
             self._publish(
@@ -289,9 +269,9 @@ class TestPublish:
         assert not LocalStore(store_dir).exists(wheel_key(SHA))
 
     def test_republishing_different_bytes_for_a_published_sha_is_refused(self, tmp_path) -> None:
-        """§4.11 claims immutable versioned artifacts, and the rollback story
-        rests on it: a `workflow_dispatch` re-run that rebuilt the wheel would
-        overwrite the artifact a prior consumer installed."""
+        """Rollback needs the wheel under a sha to stay the one that was tested, even if a re-run
+        rebuilds it.
+        """
         store_dir = tmp_path / "store"
         self._publish(tmp_path, store_dir)
         original = LocalStore(store_dir).get_bytes(wheel_key(SHA))
@@ -307,11 +287,9 @@ class TestPublish:
         assert self._publish(tmp_path, store_dir) == 0
 
     def test_a_workflow_dispatch_rerun_with_a_new_run_id_is_still_a_no_op(self, tmp_path) -> None:
-        """alpha-engine-config-I9786, at the `deploy._publish` layer: a second
-        `workflow_dispatch` for an unchanged commit gets a NEW `run_id` (and a
-        new `built_at`, a new `workflow_run_url`) but the same identity
-        record — that must stay a no-op, and both attempts must be
-        reconstructible from their own provenance record."""
+        """Re-running an unchanged commit is a no-op, and each attempt keeps its own provenance
+        record.
+        """
         store_dir = tmp_path / "store"
         assert self._publish(tmp_path, store_dir, run_id="33572214728") == 0
         assert self._publish(tmp_path, store_dir, run_id="33572299999") == 0
@@ -322,15 +300,8 @@ class TestPublish:
     def test_two_publishes_naming_the_same_attempt_with_differing_bytes_raise(
         self, tmp_path
     ) -> None:
-        """alpha-engine-config-I9817: before this fix, the provenance write at
-        the end of `_publish` was a bare, unchecked `store.put_bytes` — two
-        invocations carrying the SAME `run_id`/`run_attempt` silently
-        overwrote each other, and the provenance record is the only durable
-        trace that a given attempt happened. `provenance_key` already refuses
-        an empty `run_id`/`run_attempt`, so this is about two invocations
-        that both supply a real, identical one but describe the attempt
-        differently (here: a different `test_summary`) — that must raise,
-        not silently replace the first record.
+        """The provenance record is the only lasting trace of an attempt, so a different one for the
+        same attempt must raise and not replace it.
         """
         store_dir = tmp_path / "store"
         first_provenance = _provenance_json(SHA, run_id="1", run_attempt="1")
@@ -348,10 +319,9 @@ class TestPublish:
     def test_publish_locks_the_wheel_and_release_json_on_s3_but_not_the_pointer(
         self, tmp_path
     ) -> None:
-        """The `deploy._publish` half of I9782/I9787: the same Object Lock
-        request `crucible.release.publish_release` makes, requested ON THE
-        PUT itself, made here too, since this is the code path `deploy.yml`
-        actually drives in CI."""
+        """The Object Lock must be requested on the PUT here too, because CI publishes through this
+        path.
+        """
         wheel_path = tmp_path / wheel_filename_for(SHA)
         wheel_path.write_bytes(WHEEL_BYTES)
         wheelhouse_dir = tmp_path / "wheelhouse"
@@ -389,17 +359,9 @@ class TestPublish:
         assert LocalStore(store_dir).get_bytes(release_json_key(SHA)) == before
 
     def test_the_reviewers_falsification_now_fails_loud(self, tmp_path) -> None:
-        """alpha-engine-config-I9814: the independent adversarial review on
-        PR25 published a `release.json` the module's own `release.v2.json`
-        schema refuses — `schema_version: "release.v99"`,
-        `lockfile_sha256: "zzzz..."` (fails `^[0-9a-f]{64}$`), an empty
-        `python_requires` — plus a `provenance.json` with
-        `schema_version: "nonsense.v0"` and `built_at: "not-a-timestamp"` —
-        through `python -m crucible.deploy publish`, the exact CLI
-        `deploy.yml` runs, and it exited 0 with both documents durable. This
-        is that same publish, byte-for-byte, re-run against the fix: it must
-        now fail loud, name both schema violations, and leave the store
-        empty rather than half- or fully-written."""
+        """A record and a provenance that break their schemas, published through the CLI
+        `deploy.yml` runs, must fail, name the violations and leave the store empty.
+        """
         store_dir = tmp_path / "store"
         bad_release_json = json.dumps(
             {
@@ -407,10 +369,7 @@ class TestPublish:
                 "sha": SHA,
                 "lockfile_sha256": "z" * 64,
                 "wheel_sha256": sha256_hex(WHEEL_BYTES),
-                # Present (so construction reaches __post_init__ and the
-                # schema reports every bad field at once, not just the
-                # first missing kwarg) but non-conformant: I9908 requires
-                # `wheel_filename` to match `^crucible-.+-py3-none-any\.whl$`.
+                # Present but invalid, so the schema reports every bad field at once.
                 "wheel_filename": "not-a-wheel",
                 "python_requires": "",
                 "extra": {},
@@ -438,19 +397,16 @@ class TestPublish:
         assert "release.v4.json" in message
         assert "lockfile_sha256" in message
         assert "python_requires" in message
-        # The store must be untouched: the CLI's own construction of
-        # `ReleaseRecord` is what raises, before `provenance.json` is even
-        # parsed and before either identity key is written.
+        # Building `ReleaseRecord` raises before any key is written.
         store = LocalStore(store_dir)
         assert not store.exists(wheel_key(SHA))
         assert not store.exists(release_json_key(SHA))
         assert not store.exists(provenance_key(SHA, "1", "1"))
 
     def test_a_schema_refused_provenance_also_fails_loud_before_any_write(self, tmp_path) -> None:
-        """Finding 2 in `alpha-engine-config-I9814`'s non-inferable gotcha:
-        `_publish` writes `provenance.json` unconditionally and unlocked,
-        AFTER the identity writes — so a malformed provenance record must be
-        refused before either identity key lands too, not only after."""
+        """Provenance is written after the identity keys, so a bad one must be refused before they
+        land.
+        """
         store_dir = tmp_path / "store"
         bad_provenance_json = json.dumps(
             {
@@ -489,11 +445,7 @@ class TestFlip:
         assert current_release(store) == SHA
 
     def test_a_smoke_missing_a_required_extra_refuses_the_flip(self, tmp_path) -> None:
-        """alpha-engine-config-I10069: a smoke that reports `ok` without ever
-        proving the box's required extra installs and imports is a smoke
-        that passed against a wheel the box cannot run — the defect that
-        shipped e329f205 and died on its first replay arc,
-        `No module named 'arcticdb'`."""
+        """A smoke that never imported a required extra passed a wheel the box cannot run."""
         store = self._published(tmp_path)
         _write_smoke(store, smoked_extras=())
         token = _token(tmp_path, store)
@@ -504,9 +456,7 @@ class TestFlip:
         assert current_release(store) is None
 
     def test_a_smoke_manifest_with_no_smoked_extras_field_refuses_the_flip(self, tmp_path) -> None:
-        """Absence must not read as coverage: a manifest from before this
-        field existed at all — no `smoked_extras` key anywhere — must refuse
-        exactly like one that names an incomplete set."""
+        """A manifest with no `smoked_extras` field must be refused like an incomplete list."""
         store = self._published(tmp_path)
         _write_smoke(store, smoked_extras=None)
         token = _token(tmp_path, store)
@@ -517,8 +467,7 @@ class TestFlip:
         assert current_release(store) is None
 
     def test_a_smoke_that_smoked_more_than_required_is_not_refused(self, tmp_path) -> None:
-        """A superset of the required extras is not a defect — only a missing
-        required extra is."""
+        """Only a missing required extra refuses the flip; additional ones are fine."""
         store = self._published(tmp_path)
         _write_smoke(store, smoked_extras=("arcticdb", "something-else"))
         token = _token(tmp_path, store)
@@ -559,11 +508,9 @@ class TestFlip:
         )
 
     def test_the_flip_reads_its_own_releases_smoke_among_several_on_one_day(self, tmp_path) -> None:
-        """`alpha-engine-config-I11033`: `smoke` files one manifest per
-        invocation, so a day holding two deploys holds two smokes, and the
-        flip SELECTS the one for its release. Here the other release's
-        failed smoke finished LATER — under the old bare key it would have
-        been the only manifest left, and this deploy would have read it."""
+        """Two deploys in one day leave two smokes. The other release's failed smoke finished later
+        here, and the flip must still pick its own.
+        """
         store = self._published(tmp_path)
         _write_smoke(store, discriminator="2026-08-29-01JG0000000000000000000001")
         _write_smoke(
@@ -617,14 +564,9 @@ class TestFlip:
         assert current_release(store) is None
 
     def test_a_smoke_manifest_missing_a_required_field_refuses_the_flip(self, tmp_path) -> None:
-        """alpha-engine-config-I10682: before this, `_flip` read the smoke
-        manifest via `load_store_document` (parses JSON, nothing more) and
-        then dict-indexed `smoke.get("status")`/`.get("reason")` — a smoke
-        manifest missing `status` entirely read as `None` several lines
-        below, refusing the flip with a message that never named the real
-        defect (the document, not the deploy). It now validates the smoke
-        manifest whole, through `crucible.manifest.validate`/`RunManifestV2`,
-        before any field is read off it."""
+        """The refusal must name the broken document, not read a missing `status` as a failed
+        smoke.
+        """
         store = self._published(tmp_path)
         _write_smoke(store)
         from crucible.calendar import resolve_trading_day
@@ -641,14 +583,8 @@ class TestFlip:
         assert current_release(store) is None
 
     def test_an_operator_rollback_during_the_smoke_fails_the_deploy(self, tmp_path) -> None:
-        """The interval the compare-and-swap must cover is THE WHOLE SMOKE.
-
-        `crucible release.pin` swaps against whatever is there right now,
-        which is correct for an operator who has just looked — so an operator
-        rolling back mid-deploy leaves a pointer this deploy never read. A
-        flip that read its token immediately before the swap could not see
-        that and silently undid the rollback; here the deploy FAILS and the
-        rollback stands.
+        """The compare-and-swap must cover the whole smoke. A flip that read its token just before
+        the swap would silently undo an operator's rollback.
         """
         store = self._published(tmp_path)
         self._published(tmp_path, OTHER)
@@ -666,9 +602,7 @@ class TestFlip:
         assert current_release(store) == PRIOR, "the operator's rollback must stand"
 
     def test_a_flip_without_a_captured_token_is_refused(self, tmp_path) -> None:
-        """No fallback to reading the pointer here: that IS the microsecond
-        window. A workflow that lost its capture step must fail the deploy,
-        not degrade to the unprotected swap with nothing saying so."""
+        """Reading the pointer here instead would leave the smoke unprotected without saying so."""
         store = self._published(tmp_path)
         _write_smoke(store)
         with pytest.raises(SystemExit, match="no pointer token"):
@@ -697,9 +631,9 @@ class TestCapture:
         assert out.read_bytes().decode("utf-8") == read_pointer(store, POINTER_KEY)[1]
 
     def test_the_unset_pointer_token_survives_the_round_trip(self, tmp_path) -> None:
-        """ETAG_ABSENT contains a NUL byte. A token that had to survive shell
-        quoting would one day arrive mangled and compare unequal to
-        everything, failing a deploy that should have passed."""
+        """ETAG_ABSENT contains a NUL byte, which shell quoting could mangle into a value that never
+        matches.
+        """
         from crucible.store import ETAG_ABSENT
 
         store = LocalStore(tmp_path)
@@ -746,11 +680,9 @@ class TestRecord:
         assert manifest["status"] == "ok"
 
     def test_two_deploys_on_one_trading_day_file_two_manifests(self, tmp_path) -> None:
-        """`alpha-engine-config-I11033`: `deploy` is on-demand (every push to
-        main), so a second deploy on the same trading day must not overwrite
-        the first. The bare `runs/deploy/{day}/run.json` kept only the last;
-        the 2026-10-30 `alerts.sweep` named five such days. Re-recording the
-        SAME deploy (same run_id) still lands on its own one key."""
+        """A second deploy on the same day must not overwrite the first. Recording the same run
+        again uses the same key.
+        """
         from crucible.release import write_deploy_manifest
 
         store = LocalStore(tmp_path)
@@ -825,12 +757,9 @@ class TestRecord:
         )
 
     def test_a_corrupt_pointer_still_writes_a_failed_deploy_manifest(self, tmp_path) -> None:
-        """alpha-engine-config-I9945: `_record` runs under `if: always()` so a
-        deploy manifest must exist on this path too. Before the fix,
-        `current_release(store)` went through `load_store_document` (the
-        STRICT face) and raised `UnreadableDocumentError` straight out of
-        `_record`, so the ONE job designed to always record wrote nothing at
-        all for the deploy that observed the corruption."""
+        """`_record` runs under `if: always()`, so it must file a manifest even when the pointer
+        cannot be read.
+        """
         store = LocalStore(tmp_path)
         store.put_bytes(POINTER_KEY, b"not json at all")
         assert (
@@ -858,17 +787,9 @@ class TestRecord:
         assert "unreadable" in manifest["reason"]
 
     def test_a_corrupt_smoke_manifest_still_writes_a_failed_deploy_manifest(self, tmp_path) -> None:
-        """alpha-engine-config-I9945: the same absence-instead-of-failure gap
-        applies to the smoke manifest, not only the pointer — the issue's own
-        deliverable names both. Before the fix, `_record` never read the
-        smoke manifest at all, so a `--outcome success` invocation (the shape
-        a corrupted-just-before-record race, or a future caller relying on
-        `_record` alone to catch it, would produce) reported `ok` against a
-        smoke manifest that cannot actually be trusted. Planting a corrupt
-        smoke manifest here must produce the same shape as the corrupt
-        pointer above: a `status: failed` manifest naming the unreadable key,
-        never a raise that leaves this always()-run step with nothing
-        written."""
+        """Even with `--outcome success`, an unreadable smoke manifest must give a `failed` deploy
+        manifest naming the key, not a raise and not `ok`.
+        """
         from crucible.calendar import resolve_trading_day
 
         store = LocalStore(tmp_path)
@@ -897,10 +818,9 @@ class TestRecord:
         assert "unreadable" in manifest["reason"]
 
     def test_an_absent_smoke_manifest_is_not_a_fault(self, tmp_path) -> None:
-        """An earlier step (build, publish) can fail before the smoke ever
-        runs — that leaves no smoke manifest at all, which is ABSENT, not
-        UNREADABLE, and must not be conflated with the corrupt-manifest case
-        above. The existing pointer-derived failure reason still applies."""
+        """An earlier step can fail before the smoke runs, so a missing manifest is not an
+        unreadable one.
+        """
         store = LocalStore(tmp_path)
         assert (
             deploy_main(
@@ -927,11 +847,7 @@ class TestRecord:
 
 
 class TestAMalformedShaIsRefusedBeforeAnyStep:
-    """`alpha-engine-config-I10506`: `deploy.yml`'s `workflow_dispatch` `sha`
-    input is OPERATOR-TYPED (`inputs.sha || github.sha`), so a malformed
-    value is a real, reachable path. `record` used to paper over it with
-    `_UNKNOWN_SHA` (the all-zero placeholder) rather than refuse; `main` now
-    refuses ANY malformed `--sha` before any of the four steps runs."""
+    """An operator types the `sha` input, so `main` refuses a malformed one before any step runs."""
 
     @pytest.mark.parametrize(
         "bad_sha",
@@ -994,15 +910,8 @@ class TestTheWorkflowItself:
         return workflow["jobs"]["release"]["steps"]
 
     def test_the_identity_check_reads_it_back_from_aws(self, workflow: dict) -> None:
-        """A guard must be falsifiable by something other than editing itself.
-
-        The predicate this replaced compared ${DEPLOY_ROLE_ARN} against the
-        literal `env` sets it eleven lines above, in the same file, with no
-        input, override or dispatch path that could make them differ — so it
-        could only be false if someone edited one of two adjacent lines, and
-        the "silent fallback" it claimed to prevent was not something this
-        workflow could do (`role-to-assume` is that same variable). What the
-        assumed identity actually is IS falsifiable, and only AWS can say.
+        """The check must ask AWS which identity was assumed. Comparing two values set in the same
+        file could never fail.
         """
         steps = self._release_steps(workflow)
         check = [s for s in steps if "get-caller-identity" in json.dumps(s)]
@@ -1011,10 +920,8 @@ class TestTheWorkflowItself:
             "env var against the literal that sets it checks nothing"
         )
         body = json.dumps(check[0])
-        # The deploy role's own name is no longer a literal anywhere in this
-        # public tree (`alpha-engine-config-I10156`) — it is built from
-        # `vars.CRUCIBLE_ROLE_PREFIX` in `DEPLOY_ROLE_ARN` and the message
-        # below names it only via `${expected}`.
+        # The role name is built from a repository variable, so the message shows it only as
+        # `${expected}`.
         assert "deploy identity" in body
         assert "github-actions-lambda-deploy" in body, (
             "the check must name the role it is refusing to be, or the message does "
@@ -1028,12 +935,7 @@ class TestTheWorkflowItself:
     def test_no_step_asserts_an_env_var_against_the_literal_that_sets_it(
         self, workflow: dict
     ) -> None:
-        """The tautology, refused by name so it cannot come back.
-
-        `DEPLOY_ROLE_ARN` is declared in exactly one place. Any `run:` block
-        comparing `${DEPLOY_ROLE_ARN}` to that same literal is restating it,
-        and burns a runner to do so.
-        """
+        """Comparing `${DEPLOY_ROLE_ARN}` with the literal that sets it is always true."""
         arn = workflow["env"]["DEPLOY_ROLE_ARN"]
         for name, job in workflow["jobs"].items():
             for step in job.get("steps", []):
@@ -1055,9 +957,7 @@ class TestTheWorkflowItself:
         assert credentials < confirm < publish
 
     def test_the_pointer_token_is_captured_before_the_smoke(self, workflow: dict) -> None:
-        """C6: the compare-and-swap is only worth the name over the interval
-        it covers, and that interval is the whole smoke — the minutes-long
-        window in which an operator rollback can land."""
+        """An operator can roll back during the smoke, so the token must be read before it."""
         names = [json.dumps(s) for s in self._release_steps(workflow)]
         capture = next(i for i, s in enumerate(names) if "crucible.deploy capture" in s)
         smoke = next(i for i, s in enumerate(names) if "crucible smoke" in s)
@@ -1094,9 +994,9 @@ class TestTheWorkflowItself:
     def test_a_deploy_asks_the_dispatcher_to_resume_only_a_failed_week(
         self, workflow: dict
     ) -> None:
-        """alpha-engine-config-I13712: after the flip and the deploy manifest,
-        the release asks the dispatcher to resume the weekly arc, and only a
-        week whose arc READS failed may launch anything (`only_if_failed`)."""
+        """After the flip and the manifest, the release asks for the weekly arc to resume, and only
+        a week that failed may launch (`only_if_failed`).
+        """
         steps = workflow["jobs"]["release"]["steps"]
         names = [step.get("name", "") for step in steps]
         resume = steps[-1]
@@ -1116,11 +1016,12 @@ class TestTheWorkflowItself:
     def test_the_staging_release_is_the_prod_release_against_the_staging_store(
         self, workflow: dict
     ) -> None:
-        """alpha-engine-config-I12518: `release-staging` runs the SAME steps as
-        `release` (publish, offline-install proof, capture, smoke, flip, record)
-        and differs only in which account, role and store it targets, all from
-        STAGING_* repository variables. It never gates prod: it needs only
-        `build`, and the failure notifier does not wait on it."""
+        """`release-staging` runs the same steps as `release` and differs only in its STAGING_*
+        targets.
+
+        It never holds up production: it needs only `build`, and the failure notifier does not
+        wait for it.
+        """
         jobs = workflow["jobs"]
         prod, stg = jobs["release"], jobs["release-staging"]
 
@@ -1144,8 +1045,7 @@ class TestTheWorkflowItself:
         assert workflow["concurrency"]["cancel-in-progress"] is False
 
     def test_the_deploy_carries_no_run_this_after_merging_instruction(self) -> None:
-        """A PR must be deployable by the merge button alone. Hitting merge is
-        Brian's LAST action."""
+        """Merging must be the last manual step of a deploy."""
         text = DEPLOY_YML.read_text(encoding="utf-8").lower()
         assert "after merging" not in text.replace("after merging is", "")
         assert "form 1" in DEPLOY_YML.read_text(encoding="utf-8")
@@ -1166,14 +1066,9 @@ class TestTheWorkflowItself:
     def test_the_flip_is_gated_on_a_real_pip_install_not_only_the_upload(
         self, workflow: dict
     ) -> None:
-        """alpha-engine-config-I9908: `pointer_flipped_on_smoke` went MET on
-        every release this pipeline ever published, and none of them could
-        be installed anywhere — the smoke's S3 reads prove the bytes landed,
-        never that pip accepts the filename. A step that downloads the
-        JUST-PUBLISHED object and `pip install`s it into a throwaway venv
-        must run, and must run BEFORE the flip: a step failure stops the
-        job, so an unpip-installable wheel can never reach
-        `releases/current`."""
+        """The smoke proves the bytes landed, not that pip accepts them. The published wheel must be
+        installed before the flip.
+        """
         names = [json.dumps(s) for s in self._release_steps(workflow)]
         publish = next(i for i, s in enumerate(names) if "crucible.deploy publish" in s)
         install_proof = next(i for i, s in enumerate(names) if "pip install" in s)
@@ -1195,15 +1090,7 @@ class TestTheWorkflowItself:
     def test_the_install_proof_installs_the_wheel_under_its_published_filename(
         self, workflow
     ) -> None:
-        """Measured 2026-09-03 (run 33778251060, the first deploy after
-        crucible-PR59 merged): the proof downloaded the wheel as
-        `/tmp/crucible-install-proof.whl` and pip refused it — `is not a
-        valid wheel filename` — which is the I9908 defect re-created inside
-        the step that proves its fix. pip validates the FILENAME (PEP 427),
-        so a renamed wheel is a different artifact. Since
-        alpha-engine-config-I10812 pip reaches the wheel through a hashed
-        requirement built from the PUBLISHED record's own `wheel_filename`,
-        and the download destination keeps the build's filename."""
+        """pip checks the filename, so the wheel must be downloaded under the published name."""
         names = [json.dumps(s) for s in self._release_steps(workflow)]
         install_proof = next(i for i, s in enumerate(names) if "pip install" in s)
         step = self._release_steps(workflow)[install_proof]
@@ -1220,12 +1107,9 @@ class TestTheWorkflowItself:
         )
 
     def test_the_install_proof_smokes_the_extras_pyproject_declares(self, workflow) -> None:
-        """alpha-engine-config-I10069: the smoke greened a wheel whose data
-        layer could not import — `No module named 'arcticdb'`. The extra
-        NAMES are derived from `pyproject.toml` at build time (never restated,
-        crucible/AGENTS.md: no suppression collections), recorded on the
-        release, installed from that record, and the import is exercised
-        before the flip can trust it."""
+        """Extras are read from `pyproject.toml`, recorded on the release, installed and imported
+        before the flip.
+        """
         build = next(
             s
             for s in workflow["jobs"]["build"]["steps"]
@@ -1254,20 +1138,11 @@ class TestTheWorkflowItself:
 
 
 class TestTheSmokeGate:
-    """The smoke is what the pointer flip is gated on, so it is tested here
-    beside the flip rather than beside the other jobs.
-
-    §4.11's own stated failure mode: "a gate that only proves the process
-    started would promote a build that cannot reach its own data". Every test
-    in this class is a state in which the smoke used to report `ok` with
-    `smoke_ok` value 1.0 and an empty `inputs[]`.
-    """
+    """The smoke gates the pointer flip, so each of these broken states must fail it."""
 
     @pytest.fixture(autouse=True)
     def _installed_from_the_synthetic_wheelhouse(self, monkeypatch):
-        """`deploy.yml` runs the smoke from the offline install of the
-        published wheelhouse and exports its digest (alpha-engine-config-
-        I10812); every smoke here models that, unless a test unsets it."""
+        """Export the wheelhouse digest as `deploy.yml` does; a test may unset it."""
         monkeypatch.setenv("CRUCIBLE_WHEELHOUSE_DIGEST", SYNTHETIC_DIGEST)
 
     def _args(self, tmp_path, sha=SHA):
@@ -1290,10 +1165,7 @@ class TestTheSmokeGate:
         return next(m for m in manifest["metrics"] if m["name"] == name)
 
     def test_an_empty_store_fails_the_smoke(self, tmp_path) -> None:
-        """The reproduction: an empty store, no wheel for the sha, no
-        releases/current — and the smoke exited 0, wrote `status: ok`, an
-        empty `inputs[]` and `smoke_ok` value 1.0. deploy.yml then flipped
-        the pointer on that manifest."""
+        """An empty store that passed would let the deploy flip the pointer to nothing."""
         with pytest.raises(FileNotFoundError, match="not published"):
             self._run(tmp_path)
         assert self._manifest(tmp_path)["status"] == "failed"
@@ -1330,21 +1202,9 @@ class TestTheSmokeGate:
     def test_a_corrupt_pointer_fails_the_smoke_rather_than_reading_as_a_broken_build(
         self, tmp_path
     ) -> None:
-        """Review of alpha-engine-config-I9932 (crucible-PR83 round 1): with
-        the sha check only inside `resolve_published_wheel`, a
-        `releases/current` naming `NOT-A-VALID-SHA` fell into the pointed-
-        release branch's swallow beside the three record conditions, and the
-        smoke exited 0 / `ok` — the flip would have proceeded over a corrupt
-        pointer. On `main` before PR83 the same store raised. The pointer's
-        shape is now validated BEFORE the swallow: a raise, a `failed`
-        manifest, no flip.
-
-        `alpha-engine-config-I9847` (wave 2): the refusal now comes from
-        `ReleasePointerDocument` (via `release.parse_release_pointer`)
-        rather than from `release.assert_sha` — a `sha` this malformed never
-        reaches `assert_sha` any more, it is refused one step earlier, at the
-        document boundary, with the SAME "does not conform" message shape
-        every other boundary in this migration raises."""
+        """The pointer's shape is checked before the branch that tolerates a broken pointed-to
+        release, or a corrupt pointer would pass.
+        """
         store = LocalStore(tmp_path)
         publish_v4(store, sha=SHA)
         store.put_bytes(
@@ -1373,12 +1233,8 @@ class TestTheSmokeGate:
         assert wheel_key(SHA) in keys and release_json_key(SHA) in keys
 
     def test_smoke_ok_is_counted_not_asserted(self, tmp_path) -> None:
-        """It was the literal string "OK" and the literal 1.0 on every run it
-        survived, which is indistinguishable from a metric that did nothing.
-
-        Here the same passing smoke reports BREACH because a live read found
-        a real defect — `releases/current` naming a sha whose wheel is gone —
-        which is a fact about the system a constant cannot express.
+        """The smoke passes but reports BREACH, because `releases/current` names a sha whose wheel
+        is gone. A constant 1.0 could not show that.
         """
         store = LocalStore(tmp_path)
         publish_v4(store, sha=SHA)
@@ -1403,9 +1259,7 @@ class TestTheSmokeGate:
 
         pin(store, SHA)  # now the pointer is set and runs/ is non-empty
         self._run(tmp_path)
-        # Two invocations, two manifests (`alpha-engine-config-I11033`): the
-        # first is no longer overwritten, and within one calendar day the
-        # per-invocation keys sort in run order.
+        # Two runs file two manifests, and keys within one day sort in run order.
         first_key, second_key = manifests_filed(store, "smoke", "2026-08-28")
         assert self._metric(json.loads(store.get_bytes(first_key)))["value"] == bootstrap
         populated = self._metric(json.loads(store.get_bytes(second_key)))["value"]
@@ -1414,11 +1268,9 @@ class TestTheSmokeGate:
     def test_smoke_ok_records_the_extras_the_environment_says_were_smoked(
         self, tmp_path, monkeypatch
     ) -> None:
-        """alpha-engine-config-I10069: `deploy.yml`'s install-proof step
-        installs the published wheel with the required extra(s), imports
-        each one's module, and hands the verified set forward as
-        `$CRUCIBLE_SMOKED_EXTRAS` via `$GITHUB_ENV` — this is that handoff's
-        other end, recorded on the manifest `crucible.deploy._flip` reads."""
+        """The install proof passes the extras it verified in `$CRUCIBLE_SMOKED_EXTRAS`; the smoke
+        records them for `_flip`.
+        """
         monkeypatch.setenv("CRUCIBLE_SMOKED_EXTRAS", "arcticdb")
         store = LocalStore(tmp_path)
         publish_v4(store, sha=SHA)
@@ -1429,10 +1281,9 @@ class TestTheSmokeGate:
     def test_smoke_ok_records_no_extras_when_the_environment_says_nothing(
         self, tmp_path, monkeypatch
     ) -> None:
-        """Absence must not read as coverage: an unset (or blank)
-        `$CRUCIBLE_SMOKED_EXTRAS` records an EMPTY list, never a guess, so a
-        smoke run outside `deploy.yml`'s install-proof step cannot silently
-        pass the flip's extras check."""
+        """An unset variable records an empty list, so a smoke outside the install proof cannot pass
+        the flip.
+        """
         monkeypatch.delenv("CRUCIBLE_SMOKED_EXTRAS", raising=False)
         store = LocalStore(tmp_path)
         publish_v4(store, sha=SHA)
@@ -1441,9 +1292,7 @@ class TestTheSmokeGate:
         assert metric["smoked_extras"] == []
 
     def test_no_read_path_is_declared_required_and_then_never_enforced(self) -> None:
-        """`SMOKE_READS` carried a `required` column that was False on every
-        row: a column with one value, reading as if some read somewhere could
-        fail the smoke while none could."""
+        """A `required` column that is false on every row suggests a check that does not exist."""
         from crucible.track_c import SMOKE_READS
 
         for entry in SMOKE_READS:
@@ -1454,15 +1303,8 @@ class TestTheSmokeGate:
 
 
 class TestOpenStoreRejectsAnUnknownScheme:
-    """alpha-engine-config-I9817's "found running it": a relative `file://`
-    store URI is a mistyped store URI, and AGENTS.md rule 5 says the default
-    is raise. Before this fix, `crucible.store.open_store` (what every CLI
-    `--store` flag resolves through, `deploy.py` included) fell through any
-    unrecognized scheme straight to `LocalStore(target)`, which treats the
-    whole URI string — including the `file://` prefix — as a directory name.
-    Demonstrated live: `--store file://./store` wrote to
-    `./file:/store/releases/<sha>/release.json`, one directory named `file:`
-    away from what the caller meant, and reported success.
+    """An unknown scheme such as a relative `file://` must raise. As a plain path it would create a
+    directory named `file:` and report success.
     """
 
     def test_a_relative_file_scheme_uri_raises(self, tmp_path, monkeypatch) -> None:
@@ -1477,9 +1319,7 @@ class TestOpenStoreRejectsAnUnknownScheme:
     def test_publish_with_a_relative_file_scheme_uri_raises_before_any_write(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The exact repro from the issue: `crucible.deploy publish --store
-        file://./store` must refuse rather than silently publish under a
-        `file:` directory."""
+        """`crucible.deploy publish --store file://./store` must refuse before it writes."""
         monkeypatch.chdir(tmp_path)
         wheel_path = tmp_path / wheel_filename_for(SHA)
         wheel_path.write_bytes(WHEEL_BYTES)

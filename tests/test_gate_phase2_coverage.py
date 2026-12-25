@@ -1,20 +1,7 @@
-"""The four phase-2 deliverables that had no clause, and the readings they give.
+"""The four phase-2 clauses that grade pages, retries, fault injection and the runbook.
 
-`alpha-engine-config-I10309` built the instrument that counts how much of a
-phase issue its gate actually grades. Run against phase 2 the moment it landed,
-it read: *grades 2 of 6 deliverables; not gate-readable:
-two_page_conditions_on_real_channel, transient_retry_class_in_runner,
-fault_injection_against_scheduled_path, runbook_in_readme.* All four existed
-and were built; none was graded by anything. Under Brian's 2026-09-09 ruling
-("all of phase 2 should be fully validated by the next weekly SF"), a
-deliverable asserted by a human having looked is not validated.
-
-Every test here is written the way `AGENTS.md`'s test discipline demands: each
-clause is shown REFUSING, against a store that is missing exactly the artifact
-it reads, before it is shown accepting. That is policy §7.4's requirement and
-it is also the only way to tell a clause that grades something from a clause
-that returns MET over an empty listing — the defect this whole file exists to
-keep out.
+Each clause is shown refusing a store that lacks its artifact before it is shown accepting, so
+none can return MET over an empty listing.
 """
 
 from __future__ import annotations
@@ -57,8 +44,8 @@ FRIDAY = dt.date(2026, 9, 4)
 DAY = FRIDAY.isoformat()
 OPERATOR_CHANNEL = "operator_chat"
 
-#: The fault suite the plan's four scripted faults are exercised in. Parsed,
-#: never imported: importing it would run its fixtures.
+#: The suite that exercises the four scripted faults. Parsed, never imported: importing it would
+#: run its fixtures.
 FAULT_SUITE = Path(__file__).resolve().parent / "faults" / "test_four_scripted_faults.py"
 
 
@@ -120,11 +107,8 @@ class TestTwoPageConditionsOnRealChannel:
     """The clause reads `destination`, which nothing else reads."""
 
     def test_an_empty_bus_is_unmeasurable_not_unmet(self, store: LocalStore) -> None:
-        """§7.4: the clause refuses to answer when the artifact is absent.
-
-        A condition that has had nothing to page about has left no delivery
-        record, and "never fired" is not "not deliverable" — the reading a
-        clause returning MET over an empty listing would destroy.
+        """A condition that never fired left no delivery record, which does not mean it cannot
+        deliver.
         """
         clause = gate_module._clause_two_page_conditions_on_real_channel(store)
         assert clause.unmeasurable and not clause.met
@@ -139,20 +123,14 @@ class TestTwoPageConditionsOnRealChannel:
         assert OPERATOR_CHANNEL in clause.detail
 
     def test_the_sns_leg_alone_is_a_real_channel(self, store: LocalStore) -> None:
-        """`sns_only` is a publish to the pages topic whose Telegram leg was
-        not reached — one declared leg delivered, not a non-delivery."""
+        """`sns_only` reached the pages topic but not Telegram: one declared leg did deliver."""
         for condition in PAGE_CONDITIONS:
             _row(store, condition, destination=DESTINATION_SNS_ONLY)
         clause = gate_module._clause_two_page_conditions_on_real_channel(store)
         assert clause.met, clause.detail
 
     def test_a_page_routed_to_the_muted_topic_is_unmet(self, store: LocalStore) -> None:
-        """The reading that makes this clause distinct from `pages_commissioned`.
-
-        A `legacy=True` send lands on the v1 overlap topic and can still record
-        `sent: true`; the lifecycle clause counts it, and nobody on the
-        operator channel heard it.
-        """
+        """A `legacy=True` send records `sent: true` but lands on a topic no operator hears."""
         assert DESTINATION_MUTED in NON_OPERATOR_DESTINATIONS
         for condition in PAGE_CONDITIONS:
             _row(store, condition, destination=DESTINATION_MUTED)
@@ -180,10 +158,8 @@ class TestTwoPageConditionsOnRealChannel:
         assert "malformed bus row" in clause.detail
 
     def test_this_clause_and_pages_commissioned_come_apart(self, store: LocalStore) -> None:
-        """Neither clause can stand in for the other, shown in one store.
-
-        Every condition is commissioned (fired, `sent: true`, member job now
-        `ok`) and every one of them went to the muted topic.
+        """Every condition is commissioned and every page went to the muted topic, so the two
+        clauses differ.
         """
         _manifest(store, "alerts.sweep")
         _manifest(store, "weekly")
@@ -200,16 +176,14 @@ class TestTwoPageConditionsOnRealChannel:
 
 class TestTransientRetryClassInRunner:
     def test_the_schema_can_record_every_class_the_runner_declares(self) -> None:
-        """The contract check the clause makes before reading anything — and
-        the one that separates its two negative readings."""
+        """The clause checks this first; it is what separates its two negative readings."""
         declared = {reason for reason, _types, _needles in TRANSIENT_CLASSIFIERS}
         assert declared == set(gate_module._manifest_retry_reasons())
 
     def test_no_retry_anywhere_is_unmeasurable_and_says_which_reading_it_is(
         self, store: LocalStore
     ) -> None:
-        """§7.4, and the distinction the issue was filed on: "nothing retried"
-        must not render the same as "retry is not implemented"."""
+        """A store with no retries must not read the same as "retry is not implemented"."""
         _manifest(store, "weekly")
         clause = gate_module._clause_transient_retry_class_in_runner(store, load_registry())
         assert clause.unmeasurable and not clause.met
@@ -229,8 +203,7 @@ class TestTransientRetryClassInRunner:
         assert reason in clause.detail
 
     def test_a_retry_outside_the_declared_class_is_unmet(self, store: LocalStore) -> None:
-        """A recorded retry whose reason the runner does not declare is a
-        retry nobody authorised — evidence, and a finding, never a pass."""
+        """A retry for a reason the runner does not declare is a finding, never a pass."""
         _manifest(
             store,
             "weekly",
@@ -246,9 +219,7 @@ class TestTransientRetryClassInRunner:
     def test_an_unrecordable_class_is_unmeasurable_naming_it(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The other negative reading, driven for real: a class the runner
-        declares and the schema cannot record leaves no artifact, so its
-        absence from the store says nothing at all."""
+        """A class the schema cannot record leaves no artifact, so its absence proves nothing."""
         monkeypatch.setattr(
             gate_module, "_manifest_retry_reasons", frozenset({"provider_5xx"}).copy
         )
@@ -269,10 +240,8 @@ class TestTransientRetryClassInRunner:
 # ── deliverable 4: fault injection against the scheduled path ───────────────
 
 
-#: A conforming `fault_record.v1` body per outcome, before the store keys are
-#: substituted in. The reader validates every record against the producer's own
-#: model (`alpha-engine-config-I10327`), so a fixture that wrote a partial
-#: document would only ever exercise the conformance refusal.
+#: A valid `fault_record.v1` body per outcome. The reader validates every record, so a partial
+#: document would only exercise that refusal.
 _RUN_ID = "01M23BQV1C6EPDR8DEA5WS59M4"
 
 
@@ -323,9 +292,7 @@ def _induced(store: LocalStore, fault: str, discriminator: str) -> str:
 
 
 def _absorbed(store: LocalStore, fault: str) -> str:
-    """A record for a fault the system HANDLED: an `ok` manifest and NO bus
-    row. The kind that used to be unrecordable, since the shipped reader
-    required a bus key of every record."""
+    """A record for a fault the system handled: an `ok` manifest and no bus row."""
     manifest = _manifest(store, "weekly")
     return _fault_record(
         store, fault, outcome="absorbed", **{FAULT_RECORD_MANIFEST_FIELD: manifest}
@@ -336,8 +303,7 @@ class TestFaultInjectionAgainstScheduledPath:
     def test_an_empty_store_is_unmeasurable_naming_every_missing_key(
         self, store: LocalStore
     ) -> None:
-        """§7.4. No producer files a fault record today; the clause says
-        exactly which key it looked for, per fault."""
+        """With no records, the clause names the key it looked for, per fault."""
         clause = gate_module._clause_fault_injection_against_scheduled_path(store)
         assert clause.unmeasurable and not clause.met
         for fault in PHASE2_SCRIPTED_FAULTS:
@@ -361,8 +327,7 @@ class TestFaultInjectionAgainstScheduledPath:
     def test_a_record_naming_a_manifest_the_store_does_not_hold_is_unmet(
         self, store: LocalStore
     ) -> None:
-        """A claim the store contradicts is evidence, read positively — never
-        the same reading as no record at all."""
+        """A claim the store contradicts is not the same as no record at all."""
         for index, fault in enumerate(PHASE2_SCRIPTED_FAULTS):
             _induced(store, fault, discriminator=f"f{index}")
         _fault_record(
@@ -393,8 +358,7 @@ class TestFaultInjectionAgainstScheduledPath:
         assert "is not an alert bus key" in clause.detail
 
     def test_a_record_missing_a_field_is_unmet(self, store: LocalStore) -> None:
-        """A non-conforming record is UNMET naming the field, never graded on
-        whichever fields happen to be populated."""
+        """An invalid record is refused by field name, not graded on the fields it has."""
         for index, fault in enumerate(PHASE2_SCRIPTED_FAULTS):
             _induced(store, fault, discriminator=f"f{index}")
         _put(
@@ -405,11 +369,7 @@ class TestFaultInjectionAgainstScheduledPath:
         assert "does not conform to fault_record.v1" in clause.detail
 
     def test_met_for_an_absorbed_fault_with_no_bus_row(self, store: LocalStore) -> None:
-        """`alpha-engine-config-I10327`. Fault 1's designed outcome is a spot
-        interruption the runner ABSORBS, so its manifest reads `ok` and no page
-        fires. This clause required a `bus_key` of every record, which made it
-        unsatisfiable for exactly the fault whose point is that the system
-        survived."""
+        """Requiring a `bus_key` of every record would fail exactly the fault the runner absorbs."""
         for index, fault in enumerate(PHASE2_SCRIPTED_FAULTS[1:], start=1):
             _induced(store, fault, discriminator=f"f{index}")
         _absorbed(store, PHASE2_SCRIPTED_FAULTS[0])
@@ -418,11 +378,9 @@ class TestFaultInjectionAgainstScheduledPath:
         assert "(absorbed)" in clause.detail
 
     def test_an_absorbed_record_carrying_a_bus_row_is_unmet(self, store: LocalStore) -> None:
-        """The refusal `-I10327` names: a page on an absorbed fault would mean
-        the retry did NOT work, so a `bus_key` here is a contradiction the
-        reader reports rather than tolerates — and it is the route by which a
-        bus row borrowed from an unrelated incident would have satisfied this
-        clause."""
+        """A page means the retry did not work, or that the row was borrowed from another
+        incident.
+        """
         for index, fault in enumerate(PHASE2_SCRIPTED_FAULTS[1:], start=1):
             _induced(store, fault, discriminator=f"f{index}")
         manifest = _manifest(store, "weekly")
@@ -438,8 +396,7 @@ class TestFaultInjectionAgainstScheduledPath:
         assert "must not carry `bus_key`" in clause.detail
 
     def test_met_for_an_unreachable_fault_naming_no_store_key(self, store: LocalStore) -> None:
-        """Fault 4's state cannot be entered, so there is no manifest and no
-        page. The evidence is the executed probes, and the reading names them."""
+        """There is no manifest and no page, so the reading names the executed probes."""
         for index, fault in enumerate(PHASE2_SCRIPTED_FAULTS[:-1]):
             _induced(store, fault, discriminator=f"f{index}")
         _fault_record(store, PHASE2_SCRIPTED_FAULTS[-1], outcome="unreachable")
@@ -448,8 +405,7 @@ class TestFaultInjectionAgainstScheduledPath:
         assert "pin_refuses_an_unpublished_sha" in clause.detail
 
     def test_an_unreachable_record_with_no_closed_paths_is_unmet(self, store: LocalStore) -> None:
-        """The evidence cannot be empty: a record claiming a state is
-        unreachable while naming not one closed path is an attestation."""
+        """A record that names no closed path has no evidence."""
         for index, fault in enumerate(PHASE2_SCRIPTED_FAULTS[:-1]):
             _induced(store, fault, discriminator=f"f{index}")
         _fault_record(store, PHASE2_SCRIPTED_FAULTS[-1], outcome="unreachable", closed_paths=[])
@@ -458,8 +414,7 @@ class TestFaultInjectionAgainstScheduledPath:
         assert "does not conform to fault_record.v1" in clause.detail
 
     def test_an_unreachable_record_carrying_a_run_id_is_unmet(self, store: LocalStore) -> None:
-        """It must be STRUCTURALLY incapable of excusing a manifest, and the
-        reader refuses the shape rather than trusting the producer to have."""
+        """Such a record could excuse a manifest, so the reader refuses it too."""
         for index, fault in enumerate(PHASE2_SCRIPTED_FAULTS[:-1]):
             _induced(store, fault, discriminator=f"f{index}")
         _fault_record(store, PHASE2_SCRIPTED_FAULTS[-1], outcome="unreachable", run_id=_RUN_ID)
@@ -468,8 +423,7 @@ class TestFaultInjectionAgainstScheduledPath:
         assert "must not carry `run_id`" in clause.detail
 
     def test_the_declared_fault_list_matches_the_suite_that_exercises_them(self) -> None:
-        """`PHASE2_SCRIPTED_FAULTS` is the plan's list, not a scan of the suite — so
-        this is the guard that stops the two drifting apart silently."""
+        """`PHASE2_SCRIPTED_FAULTS` is written by hand, so this stops it drifting from the suite."""
         tree = ast.parse(FAULT_SUITE.read_text(encoding="utf-8"))
         cases = [
             node.name
@@ -505,8 +459,7 @@ class TestRunbookInReadme:
     def test_an_absent_readme_is_unmet_with_the_path_named(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A wheel install ships no README. UNMET, never a pass — this reader
-        knows exactly which file it wanted and that it is not there."""
+        """A wheel install ships no README, which must not read as a pass."""
         missing = tmp_path / "nope" / "README.md"
         monkeypatch.setattr(gate_module, "README_PATH", missing)
         clause = gate_module._clause_runbook_in_readme()
@@ -523,7 +476,7 @@ class TestRunbookInReadme:
     def test_a_missing_procedure_is_unmet_naming_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """§7.4 for this clause: drop one of the five and it refuses."""
+        """Dropping any one of the five procedures is refused."""
         body = gate_module.README_PATH.read_text(encoding="utf-8")
         victim, _reserved = RUNBOOK_PROCEDURES[0]
         _readme(tmp_path, body.replace(f"### {victim}", "### something else"), monkeypatch)
@@ -534,8 +487,7 @@ class TestRunbookInReadme:
     def test_a_command_that_no_longer_parses_is_unmet(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The parser is the oracle. A renamed flag fails here rather than in
-        an operator's terminal at the moment they reached for the runbook."""
+        """A renamed flag fails here, not when an operator needs the runbook."""
         body = gate_module.README_PATH.read_text(encoding="utf-8")
         _readme(
             tmp_path,
@@ -572,11 +524,9 @@ class TestRunbookInReadme:
     def test_a_reserved_procedure_publishing_another_jobs_command_is_unmet(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The reserved half, refusing. `unseal` is a human ruling (plan §9.4)
-        and the ruled command is the ONLY one its section may publish — a
-        second command here is one an operator reaches for instead of the
-        ruled path, and a clause that graded "has a command that parses"
-        would reward it."""
+        """A reserved section may publish only the ruled command; any other is one an operator might
+        use instead.
+        """
         reserved = [verb for verb, is_reserved in RUNBOOK_PROCEDURES if is_reserved]
         assert reserved, "no procedure is declared reserved — this test grades nothing"
         body = gate_module.README_PATH.read_text(encoding="utf-8")
@@ -592,15 +542,9 @@ class TestRunbookInReadme:
 
 
 class TestReservedMechanismIsGradedOnItsRefusal:
-    """`alpha-engine-config-I10599`. Reserved-ness used to be graded as an
-    ABSENCE — the section names no command and the CLI carries no such job.
-    Since `alpha-engine-config-I10502` the mechanism EXISTS and is reserved
-    because it refuses without a ruling, so the old predicate graded the
-    wrong property and would have gone red the day someone documented the
-    ruled command correctly.
+    """A reserved action is graded on refusing without a ruling, not on being undocumented.
 
-    Every case below drives the grader from a STUB, because a detector nobody
-    has made fail is a detector nobody knows works.
+    Each case drives the grader from a stub.
     """
 
     @staticmethod
@@ -614,17 +558,14 @@ class TestReservedMechanismIsGradedOnItsRefusal:
             assert mechanism.problem() is None
 
     def test_a_mechanism_that_ACCEPTS_a_missing_ruling_is_a_finding(self) -> None:
-        """The issue's own self-test: a stub whose unseal accepts an empty
-        ruling. A reserved action that proceeds without a ruling has not been
-        reserved — it has been announced."""
+        """An unseal that accepts an empty ruling is not reserved."""
         problem = self._mechanism(lambda ruling, *, action: ruling or "").problem()
         assert problem is not None
         assert "ACCEPTED" in problem
         assert "no ruling at all" in problem
 
     def test_a_mechanism_that_takes_a_bare_issue_number_is_a_finding(self) -> None:
-        """Refusing `None` is not enough. A bare number identifies no ruling
-        anybody can look up later, and the tracker is not this repository."""
+        """A bare number names no repository, so nobody could look the ruling up."""
 
         def refuse(ruling: str | None, *, action: str) -> str:
             if not ruling:
@@ -636,8 +577,7 @@ class TestReservedMechanismIsGradedOnItsRefusal:
         assert "a bare issue number" in problem
 
     def test_a_mechanism_that_refuses_EVERYTHING_is_a_finding(self) -> None:
-        """A blanket `raise` is broken, not reserved — and a clause satisfied
-        by one would be satisfied by a mechanism nobody can use."""
+        """A mechanism that always raises is broken, not reserved."""
 
         def refuse(ruling: str | None, *, action: str) -> str:
             raise UnsealRulingRequiredError(action)
@@ -657,9 +597,7 @@ class TestReservedMechanismIsGradedOnItsRefusal:
         assert "must be the one it was given" in problem
 
     def test_a_mechanism_the_cli_cannot_reach_is_a_finding(self) -> None:
-        """The inversion of the old predicate: the CLI must CARRY the reserved
-        job. A reservation nobody can reach is a missing capability wearing a
-        reservation's clothes."""
+        """A reserved job missing from the CLI is a missing capability, not a reservation."""
         mechanism = ReservedMechanism(
             job="not-a-job", refuse=lambda ruling, *, action: ruling or ""
         )
@@ -668,8 +606,7 @@ class TestReservedMechanismIsGradedOnItsRefusal:
         assert "carries no" in problem
 
     def test_the_probe_reference_is_well_formed(self) -> None:
-        """The grader's positive case has to be a reference the real refusal
-        accepts, or "refuses everything" would fire on a correct mechanism."""
+        """Otherwise the grader would report "refuses everything" on a correct mechanism."""
         from crucible.holdout import assert_ruling_reference
 
         ruled = f"alpha-engine-config-I{UNSEAL_RESERVATION_ISSUE}"
@@ -678,9 +615,9 @@ class TestReservedMechanismIsGradedOnItsRefusal:
     def test_the_whole_clause_goes_unmet_when_the_mechanism_stops_refusing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """End to end: the README is untouched and correct, and the clause
-        still refuses — because the property it grades is the refusal, not the
-        prose."""
+        """The README is correct here, and the clause still fails because the mechanism no longer
+        refuses.
+        """
         patched = tuple(
             (verb, self._mechanism(lambda ruling, *, action: ruling or "") if m else None)
             for verb, m in RUNBOOK_PROCEDURES
@@ -701,8 +638,7 @@ class TestReservedMechanismIsGradedOnItsRefusal:
 
 class TestPhase2GradesEveryDeliverable:
     def test_the_coverage_line_names_no_ungraded_deliverable(self, store: LocalStore) -> None:
-        """`alpha-engine-config-I10314`'s own closes-when, asserted here rather
-        than left to a live read: every phase-2 deliverable names a clause."""
+        """Every phase-2 deliverable has a clause."""
         note = gate_module.coverage_note(
             "phase2",
             [

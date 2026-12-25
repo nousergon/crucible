@@ -1,19 +1,9 @@
-"""The aim book and partial adjustment (`alpha-engine-config-I12024`).
+"""The aim book and partial adjustment.
 
-Brian's ruling of 2026-11-10: v2 should run "a longer-term portfolio managed
-daily with small adjustments, not rebuilt daily". `aim_adjustment_rate` (k)
-makes the session's solve, without the daily turnover constraint, the AIM, and
-the session trades k of the way from the held book toward it. Null (or absent,
-during rollout) keeps today's behaviour exactly.
-
-The replay classes are built from the two order books the v1→v2 optimizer
-parity audit read (decision days 2026-11-06 and 2026-11-09): the fourteen
-highest-alpha names the engine was handed each day, whether each was in the U
-cut, and the held weight carried in. The covariance is a one-factor stand-in
-(the panel is not in this repository), so the solved weights are not the
-traded ones; what is asserted is the SHAPE the ruling asks for — the held book
-moves part of the way, a higher-tier exit is never slowed, and the day's
-budget still caps the step.
+`aim_adjustment_rate` (k) makes the session's solve, without the daily turnover constraint, the
+aim, and the session trades k of the way there from the held book. Null or absent changes
+nothing. The replays use two real decision days' alphas and holdings with a one-factor
+covariance, so they assert the shape of the moves, not the traded weights.
 """
 
 from __future__ import annotations
@@ -30,8 +20,7 @@ from crucible.portfolio import (
 
 #: (ticker, engine alpha, in the U cut, held weight carried in)
 _REPLAY: dict[str, tuple[list[tuple[str, float, bool, float]], float]] = {
-    # Decision day 2026-11-06 (traded Mon 11-09): 48% idle cash and SNDK held
-    # at 47.9% outside the cut, above the 25% per-name cap.
+    # 48% idle cash, and SNDK held at 47.9% outside the cut, above the 25% per-name cap.
     "2026-11-06": (
         [
             ("SNDK", 0.09721, False, 0.47915),
@@ -51,8 +40,7 @@ _REPLAY: dict[str, tuple[list[tuple[str, float, bool, float]], float]] = {
         ],
         0.47937,
     ),
-    # Decision day 2026-11-09 (traded Tue 11-10): the book the 11-06 plan
-    # built, with CVLT held one day and slipping from rank 3 to rank 5.
+    # The book the previous day's plan built: CVLT held one day and slipping from rank 3 to 5.
     "2026-11-09": (
         [
             ("SNDK", 0.09435, False, 0.24645),
@@ -74,8 +62,7 @@ _REPLAY: dict[str, tuple[list[tuple[str, float, bool, float]], float]] = {
     ),
 }
 
-#: The S slot's parameter shape as of 2026-11-10, with the participation cap
-#: off (no ADV in a replay) and k supplied per test.
+#: The S slot's parameters with the participation cap off (a replay has no ADV); k is set per test.
 _PARAMS: dict[str, object] = {
     "risk_aversion": 5.0,
     "cash_sleeve_pct": 0.03,
@@ -100,8 +87,7 @@ _PARAMS: dict[str, object] = {
     "book_notional_usd": 1_000_000.0,
 }
 
-#: About 3 bp per unit traded: the audit's reading of the sqrt-impact model on
-#: a $1M book of liquid names.
+#: About 3 bp per unit traded: the sqrt-impact model on a $1M book of liquid names.
 _COST = CostModel(
     name="flat_bps_v0",
     placeholder=True,
@@ -259,7 +245,7 @@ class TestStepsNeverDelayAHigherTierExit:
         assert "SNDK" in on.diagnostics["aim_adjustment"]["forced_moves"]
 
     def test_a_forced_eligibility_exit_is_taken_in_full(self) -> None:
-        """Under `forced`, a held name the cut drops is pinned to zero — never halved."""
+        """Under `forced`, a held name the cut drops goes to zero, never halfway."""
         tickers, w_prev, on = _solve(
             "2026-11-09", aim_adjustment_rate=0.5, ineligible_held_exit="forced"
         )
@@ -297,8 +283,7 @@ class TestFinishTheExitAndDeferTheEntry:
         w_prev, alpha = self._book()
         names = [r[0] for r in _REPLAY["2026-11-09"][0]]
         manh = names.index("MANH")
-        # A 0.8% MANH holding, carried as an under-ranked stub: its aim is 0,
-        # and half of 0.8% is below the 0.5% floor.
+        # A 0.8% MANH stub: its aim is 0, and half of 0.8% is below the 0.5% floor.
         w_prev[manh] = 0.008
         w_prev[names.index("ANF")] -= 0.008
         tickers, _w, on = _solve("2026-11-09", w_prev=w_prev, alpha=alpha, aim_adjustment_rate=0.5)
@@ -344,8 +329,9 @@ class TestTheBudgetStillCapsTheDay:
 
 
 class TestIdleCashIsPacedToo:
-    """Brian 2026-11-10, "Pace cash too": idle cash deploys at the same pace as
-    every other move toward the aim, except at inception."""
+    """Idle cash deploys at the same pace as every other move toward the aim, except at
+    inception.
+    """
 
     def test_the_11_06_cash_deploys_k_of_the_gap_not_all_of_it(self) -> None:
         """11-06 carried 47.9% cash against a 3% sleeve. Off, the whole ~45
@@ -514,14 +500,14 @@ def _mask(tickers: list[str], names: set[str]) -> np.ndarray:
 
 
 class TestComposesWithTheHardRiskLayer:
-    """crucible#496's hard-risk layer outranks the pace (hard risk > eligibility
-    > optimizer > timing): a forced exit leaves in full at any ``k``, past any
-    churn floor, and the drawdown throttle bounds the STEPPED book."""
+    """Hard risk outranks the pace: a forced exit leaves in full at any ``k``, past any churn floor,
+    and the drawdown throttle bounds the stepped book.
+    """
 
     def test_a_hard_exit_leaves_in_full_under_the_pace_and_a_minimum_hold(self) -> None:
-        """MU: held 24.9%, eligible, positive alpha, one session old under a
-        three-session minimum hold -- every timing rule would keep it. A
-        caller hard exit (loss floor, drawdown exit, lockout) sells it whole."""
+        """MU is eligible with positive alpha and inside its minimum hold, so every timing rule
+        would keep it; a caller's hard exit still sells it whole.
+        """
         rows, cash = _REPLAY["2026-11-09"]
         tickers = [r[0] for r in rows] + ["SPY", "__CASH__"]
         w_prev = np.array([r[3] for r in rows] + [0.0, cash])
@@ -576,10 +562,9 @@ class TestComposesWithTheHardRiskLayer:
     def test_a_capped_name_turning_negative_raises_the_budget_instead_of_the_session(
         self,
     ) -> None:
-        """alpha-engine-config-I13712: MU held at the 25% cap turns to -0.1%
-        alpha under a 20% budget. Its sale is a forced move, so pace 0 alone
-        trades ~25% one-way; the budget used to admit no pace and the governor
-        raised TurnoverBudgetError for the whole book."""
+        """MU at the 25% cap turns negative under a 20% budget. Its sale is forced and exceeds the
+        budget even at pace 0; without a raise, TurnoverBudgetError would stop the whole book.
+        """
         rows, _cash = _REPLAY["2026-11-09"]
         alpha = np.array([r[1] for r in rows] + [0.0, -1e-6])
         mu = [r[0] for r in rows].index("MU")
@@ -683,11 +668,10 @@ class TestTheSteppedBookAlwaysSumsToOne:
 
     @pytest.mark.parametrize("held", ["cash_only", "benchmark_only"])
     def test_inception_at_a_slow_pace_builds_the_full_aim(self, held: str) -> None:
-        """Full solve. A book holding only cash, or only the benchmark fill, at
-        k=0.1 under a 3% minimum position and the default daily budget. Stepped
-        at k every entry would land at 2.5% and be deferred, and the book would
-        stay in cash forever; Brian's ruling builds a first book to the aim IN
-        FULL. No name the aim holds at zero is bought."""
+        """A first book is built to the aim in full. Stepped at k=0.1, every entry would land at
+        2.5%, below the 3% minimum, and be deferred forever. No name the aim holds at zero is
+        bought.
+        """
         rows, _cash = _REPLAY["2026-11-06"]
         n = len(rows) + 2
         w_prev = np.zeros(n)
@@ -695,9 +679,8 @@ class TestTheSteppedBookAlwaysSumsToOne:
             w_prev[-1] = 1.0
         else:
             w_prev[-2], w_prev[-1] = 0.97, 0.03
-        # The all-cash book runs under the default 20% budget: its idle cash is
-        # inside the mandatory floor. The benchmark-only book needs a budget
-        # that can carry the build (see the next test).
+        # All cash fits the default 20% budget because its idle cash is inside the mandatory floor;
+        # benchmark-only needs a budget that can carry the build (see the next test).
         budget = 0.20 if held == "cash_only" else None
         tickers, _w, on = _solve(
             "2026-11-06",
@@ -739,11 +722,9 @@ class TestTheSteppedBookAlwaysSumsToOne:
         assert on.weights.sum() == pytest.approx(1.0, abs=1e-9)
 
     def test_the_residual_never_spills_onto_a_name_the_aim_does_not_hold(self) -> None:
-        """``_aim_step`` directly, unpaced sleeve (the inception branch of the
-        step; the full solve now builds inception at pace one and never takes
-        it with a deferral). The deferred entry's weight waits in cash; the
-        name with cap room but zero aim is not bought (Brian: conviction in
-        few names)."""
+        """``_aim_step`` directly, with an unpaced sleeve: a deferred entry's weight waits in cash
+        rather than buying a zero-aim name that has cap room.
+        """
         from crucible.portfolio import _aim_step
 
         prev = np.array([0.0, 0.0, 1.0])
@@ -759,9 +740,9 @@ class TestTheSteppedBookAlwaysSumsToOne:
         assert unplaced == 0.0
 
     def test_a_deferred_entry_no_cap_can_take_waits_in_cash(self) -> None:
-        """``_aim_step`` directly with an unpaced sleeve, no throttle: both
-        entries step below the floor and are deferred, and no cap has room for their weight. Before
-        the fix that weight was dropped and the book summed to 0.988."""
+        """``_aim_step`` directly, with an unpaced sleeve: both entries are deferred and no cap has
+        room. Dropping their weight would leave the book summing to 0.988.
+        """
         from crucible.portfolio import _aim_step
 
         prev = np.array([0.0, 0.0, 1.0])
@@ -834,10 +815,9 @@ class TestABookAboveOneIsTrimmed:
             _aim_step(1.0, aim, prev, np.ones(3), floors, none, none, 2, 0.005, pace_cash=True)
 
     def test_a_solve_never_hands_the_step_floors_above_one(self) -> None:
-        """Four protected names at 25% each leave no room for the 3% sleeve.
-        :func:`_churn_floors` scales the floors down so the aim program stays
-        feasible, so the solve never reaches the raise: the step is taken, every
-        name stays at or above its scaled floor, and the book sums to one."""
+        """Four protected names at 25% leave no room for the 3% sleeve; :func:`_churn_floors` scales
+        the floors down so the aim stays feasible and the book sums to one.
+        """
         rows, _cash = _REPLAY["2026-11-09"]
         tickers = [r[0] for r in rows] + ["SPY", "__CASH__"]
         w_prev = np.array([0.25 if t in {"MU", "FSLR", "ANF", "NTNX"} else 0.0 for t in tickers])

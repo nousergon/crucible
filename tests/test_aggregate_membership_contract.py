@@ -1,25 +1,7 @@
-"""No aggregate hides a member — `alpha-engine-config-I10417`.
+"""No aggregate hides a member: the parent is never greener than its worst member.
 
-Two measured v1 failures, one class: the evaluator's report card disagreed
-with itself by 37.8 points (two graders writing one field name), and a
-weighted tile scored RED/F was silently excluded from the headline grade.
-Both are reductions that dropped a member.
-
-One contract test per reducer, per the issue's closes-when:
-
-* `crucible.report.attribution_grade` — the report-card grade.
-* `crucible.board._read_attribution` — board status, reduced from the same
-  rows.
-* `crucible.gate.GateResult` — one gate's clause reading.
-* `crucible.gate.Ladder` / `build_ladder` — the phase ladder.
-
-Each test asserts (1) `members[]` is present and shaped `id`/`value`/`status`,
-(2) a member that is failed/unmeasured/null propagates — the parent is never
-greener than its worst member, and (3) the parent is reconstructible from
-`members[]` alone. `TestBoardNeverRendersMetOverARedMember` is the fixture the
-issue's own closes-when names: it fails against the reader as it stood before
-this PR (a RED row did not prevent `attribution_table_is_complete` reading
-MET) and passes against the fix in `crucible/board.py`.
+Covers the report-card grade, the board's reading of it, one gate's clauses and the phase ladder.
+Each lists its `members[]` and can be rebuilt from them.
 """
 
 from __future__ import annotations
@@ -41,8 +23,7 @@ from crucible.store import LocalStore
 
 class TestWorstMember:
     def test_an_empty_reduction_raises_rather_than_returning_a_verdict(self) -> None:
-        """Principle 7: a reduction over nothing has nothing to be
-        no-greener-than, so it must never render a parent status at all."""
+        """A reduction over nothing has no worst member, so it returns no status."""
         with pytest.raises(ValueError, match="zero members"):
             worst_member([], rank={"GREEN": 0})
 
@@ -82,17 +63,14 @@ class TestAttributionGrade:
         assert grade == "GREEN"
 
     def test_a_red_member_forces_the_grade_red_not_green(self) -> None:
-        """The exact class the issue names: a red tile must never be
-        excluded from the headline grade."""
+        """A red row must never be left out of the headline grade."""
         rows = _rows("GREEN", "GREEN", "RED", "GREEN", "GREEN")
         grade, reason = attribution_grade(rows)
         assert grade == "RED"
         assert "row2" in reason
 
     def test_an_unverified_member_ranks_worse_than_red_never_better(self) -> None:
-        """`null`/`UNVERIFIED` must never render better than a real failure
-        (I10417 clause 2) — "we could not check" is not "we checked and it
-        passed"."""
+        """An unverified row must never look better than a real failure."""
         rows = _rows("RED", "N/A-NOT-RUN")
         grade, _ = attribution_grade(rows)
         assert grade == "UNVERIFIED"
@@ -115,9 +93,7 @@ class TestAttributionGrade:
         assert worst.status == grade
 
     def test_every_krepis_status_is_ranked(self) -> None:
-        """`GRADE_RANK` must cover the whole vocabulary `_row` can emit — an
-        unranked status must raise (`worst_member`), not silently sort as
-        best."""
+        """A status missing from `GRADE_RANK` must raise, not sort as best."""
         from typing import get_args
 
         from krepis.metrics import StatusLiteral
@@ -139,8 +115,7 @@ class TestAttributionGrade:
         assert "grade" in document
         assert "grade_reason" in document
         assert [m["id"] for m in document["members"]] == [r["name"] for r in document["rows"]]
-        # An empty store: every row is not-measured, so the grade must read
-        # UNVERIFIED, never GREEN — principle 7 restated for the grade field.
+        # Nothing was measured in an empty store, so the grade is never GREEN.
         assert document["grade"] == "UNVERIFIED"
 
 
@@ -148,14 +123,7 @@ class TestAttributionGrade:
 
 
 class TestBoardNeverRendersMetOverARedMember:
-    """The issue's own fixture: a member is failed and the parent must not
-    render green.
-
-    Before this PR, `crucible.board._read_attribution` asked only "did every
-    row report a non-null, non-N/A value" — a row that reported RED still
-    counted as "measured" and the reader returned MET. This fails against
-    that prior behaviour and passes against the fix.
-    """
+    """A RED row is measured but failed, so the board must not read MET."""
 
     @staticmethod
     def _declaration() -> Declaration:
@@ -199,9 +167,7 @@ class TestBoardNeverRendersMetOverARedMember:
     def test_the_readers_verdict_is_reconstructible_from_the_documents_own_rows(
         self, tmp_path
     ) -> None:
-        """Clause 3, at the board layer: the same rows the artifact carries,
-        run back through `attribution_grade`, reproduce whether the board
-        reader called it MET."""
+        """Running the artifact's rows through `attribution_grade` gives the board's verdict."""
         from crucible.report import ROWS, attribution_grade
 
         store = LocalStore(tmp_path)
@@ -291,8 +257,7 @@ class TestPhaseLadderMembers:
         assert document["phases_total"] == len(rows)
 
     def test_an_unmet_phase_keeps_current_phase_from_reading_complete(self) -> None:
-        """The fixture shape at the ladder layer: one failed member (an
-        UNMET phase) must stop `current_phase` from reading `complete`."""
+        """One UNMET phase must stop `current_phase` from reading `complete`."""
         rows = [
             _phase_row(GATE_PHASES[0], gate_state="MET"),
             _phase_row(GATE_PHASES[1], gate_state="UNMET"),

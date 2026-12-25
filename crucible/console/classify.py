@@ -1,22 +1,12 @@
-"""The fourteen-state classifier. Total, with no fall-through.
+"""The fourteen-state classifier. Total, with no fall-through (`observability-policy.md` §8.3; plan
+§9.2).
 
-Normative source: `observability-policy.md` §8.3; plan §9.2.
+Every component registered in `components.yaml` resolves to exactly one state. One the classifier
+cannot place renders `UNREPORTED`, which is loud. **There is no `else: HEALTHY` and no fifteenth
+state**: absence of evidence is never green.
 
-**Two properties, not one.** The population comes from `components.yaml`;
-this module supplies the totality. Every registered component resolves to
-exactly one of fourteen states, and a component the classifier cannot place
-renders `UNREPORTED` — which is loud, and is the transparency-gap count whose
-objective is zero.
-
-**There is no `else: HEALTHY` and no fifteenth state.** `UNKNOWN`, `OTHER`,
-`PENDING` and `N/A` are the fall-through the vocabulary exists to remove. The
-one thing this classifier will never do is render the absence of evidence as
-green.
-
-**`DISABLED`, `DEPRECATED` and `RETIRED` are read from the registry**, never
-inferred from silence. A job inferred to be retired because it stopped
-producing is indistinguishable from one that broke, and the two want opposite
-responses.
+**`DISABLED`, `DEPRECATED` and `RETIRED` are read from the registry**, never inferred from
+silence, which looks the same as a broken job.
 """
 
 from __future__ import annotations
@@ -31,8 +21,7 @@ from crucible.components import Component
 
 __all__ = ["NOT_YET_DUE_STATES", "STATES", "Classification", "classify", "not_yet_due"]
 
-#: The closed vocabulary, exhaustive and add-by-PR-only. Ordered as the policy
-#: lists them so a reader can check this against §8.3 line by line.
+#: The closed vocabulary, in §8.3's order.
 STATES: tuple[str, ...] = (
     "HEALTHY",
     "RUNNING",
@@ -50,12 +39,9 @@ STATES: tuple[str, ...] = (
     "ARMED",
 )
 
-#: The states that are SCHEDULE PHASE rather than a reading
-#: (`alpha-engine-config-I10872`). `RUNNING` is "the deadline has not passed";
-#: `ARMED` is "on-demand, silence claims nothing". Both render `UNMEASURED` on
-#: the board, which is true about today, but a row going MET -> UNMEASURED
-#: because it is 21:30Z and the job is due at 02:00Z is not a change in the
-#: system. The 2026-09-15 morning report counted 30 such rows as "moved".
+#: The states that are SCHEDULE PHASE rather than a reading: `RUNNING` is "the deadline has not
+#: passed", `ARMED` is "on-demand, silence claims nothing". A row entering one of them has not
+#: changed.
 NOT_YET_DUE_STATES: tuple[str, ...] = ("RUNNING", "ARMED")
 
 
@@ -76,22 +62,15 @@ class _Manifest(TypedDict):
 def not_yet_due(*component_states: str | None) -> bool:
     """True when any of the given classifier states is not yet due.
 
-    The ONE predicate every board-to-board comparison uses
-    (`crucible.board.board_delta`, `crucible.morning`), so the page digest and
-    the morning count cannot disagree about what a move is. `None` — a row that
-    is not a component, or a board rendered before the field existed — is never
-    not-yet-due: an unknown is counted, never excused.
+    The ONE predicate every board-to-board comparison uses (`crucible.board.board_delta`,
+    `crucible.morning`). `None` is never not-yet-due: an unknown is counted, never excused.
     """
     return any(state in NOT_YET_DUE_STATES for state in component_states)
 
 
 @dataclass(frozen=True)
 class Classification:
-    """A state plus why. A dot that cannot say how it knows is not trustworthy.
-
-    §8.3: "each state is decision-shaped — the row says what is broken, who
-    owns it, and what happens next, not a raw status token."
-    """
+    """A state plus why: what is broken, who owns it and what happens next (§8.3)."""
 
     component: str
     state: str
@@ -119,26 +98,14 @@ def classify(
 ) -> Classification:
     """Place one component in exactly one state.
 
-    ``manifest`` is the component's manifest for the current trading day, or
-    None when there is none. ``unreadable`` is set instead when a manifest for
-    this component EXISTS and could not be read — the fault, naming the key.
-    That is a third input, not a variant of ``manifest=None``: an unreadable
-    manifest is a producer we cannot trust, and rendering it as "no run today"
-    would send an operator to the trigger when the artifact is the problem
-    (`alpha-engine-config-I9900`). ``history`` says whether the component has ever
-    produced a manifest — that is the whole difference between `MISSED` (its
-    schedule fired and no run started) and `NEVER_RAN` (registered, in
-    service, never executed, so its first failure is still ahead of it), and
-    collapsing the two reports a defect as a decision.
+    ``manifest`` is the component's manifest for the current trading day, or None. ``unreadable``
+    is set instead when one EXISTS and could not be read, naming the key: that is a producer we
+    cannot trust, not "no run today". ``history`` says whether the component has ever produced a
+    manifest, which is the difference between `MISSED` and `NEVER_RAN`.
 
-    The branch order is load-bearing. Declared lifecycle first, because a
-    DISABLED component must not be evaluated against a deadline it was
-    deliberately taken off. Then the unreadable branch, because a fault we
-    cannot read past outranks both the evidence we do not have and the
-    absence we would otherwise infer. Then evidence, then the absence
-    branches, then
-    `UNREPORTED` as the resolved placement for everything left — never as a
-    default that means "probably fine".
+    The branch order is load-bearing: declared lifecycle, because a DISABLED component has no
+    deadline; then unreadable, which outranks both evidence and absence; then evidence; then
+    absence; then `UNREPORTED` for everything left.
     """
     # 1. Declared dispositions. Read, never inferred.
     if component.lifecycle == "DISABLED":
@@ -156,12 +123,8 @@ def classify(
             "so the absence is stated rather than silent.",
         )
 
-    # 2. An artifact exists and we could not read it. Ahead of every evidence
-    #    and absence branch because it is the one case where we know something
-    #    was filed and know nothing about what it says. UNREPORTED, which is
-    #    red and counts toward the §8.4 transparency gap: principle 7 — a
-    #    component whose record we cannot parse is unobserved, never healthy,
-    #    and never quietly reported as not having run.
+    # 2. An artifact exists and we could not read it. Ahead of every evidence and absence branch:
+    #   something was filed and we do not know what it says.
     if unreadable:
         return Classification(
             component.name,
@@ -173,8 +136,8 @@ def classify(
 
     # 3. Evidence. A manifest exists, so the run's own record decides.
     if manifest is not None:
-        # JSON boundary: crucible.documents parses each manifest to an object but
-        # does not schema-validate it; these are the fields classify reads.
+        # JSON boundary: the manifest is parsed but not schema-validated; these are the fields
+        # classify reads.
         typed_manifest = cast(_Manifest, manifest)
         status = typed_manifest.get("status")
         run_id = typed_manifest.get("run_id")
@@ -190,39 +153,19 @@ def classify(
             )
         if status == "ok":
             note = " after one transient-class retry" if retried else ""
-            # alpha-engine-config-I9757 (C5): the run's own exit status is
-            # not the whole story — its metrics can carry no value even
-            # though the run "succeeded". Reading only `manifest["status"]`
-            # let a drift cycle whose inputs were structurally present but
-            # empty (feature_psi_max_ratio and ic_decay_ratio both
-            # UNREPORTED) render HEALTHY, which is principle 7 violated:
-            # a component emitting nothing is unobserved, not healthy.
+            # The run's exit status is not the whole story: a run can succeed while its metrics
+            # carry no value, and that must not render HEALTHY.
             metrics = typed_manifest.get("metrics") or []
             unreported_metrics = [
                 m.get("name", "?") for m in metrics if m.get("status") == "UNREPORTED"
             ]
-            # alpha-engine-config-I9798 (round 2, adversarial review): a
-            # `status: ok` manifest can carry a metric whose OWN status is
-            # `BREACH` — `crucible.release_lock_sweep`'s
-            # `release_objects_unlocked` inside `alerts.sweep` is the first
-            # producer of one — and reading only `manifest["status"]` (or
-            # only the UNREPORTED branch above) let it render HEALTHY: a
-            # correctness failure hidden inside a run that otherwise
-            # succeeded, the same C5 shape as the UNREPORTED case, one
-            # status word over.
+            # A `status: ok` manifest can also carry a metric whose OWN status is `BREACH`, which
+            # must not render HEALTHY either.
             breached_metrics = [m.get("name", "?") for m in metrics if m.get("status") == "BREACH"]
             if metrics and len(unreported_metrics) == len(metrics):
-                # Total blindness: the run reports OK and declared metrics,
-                # and every one of them carries no value. Its own status is
-                # not evidence when nothing behind it was actually
-                # measured, so this renders the same as an unreadable
-                # producer — UNREPORTED, never green. (`drift_metrics`
-                # already refuses to let this combination reach the
-                # manifest for the drift job specifically, by raising
-                # before the caller can record `status: ok`; this branch is
-                # the systemic backstop for every other metric-emitting
-                # component, present or future, that has not been given
-                # the same producer-side guard.)
+                # Total blindness: the run reports OK and none of its metrics carries a value.
+                # UNREPORTED, never green. `drift_metrics` refuses this at the producer; this is the
+                # backstop for every other component.
                 return Classification(
                     component.name,
                     "UNREPORTED",
@@ -234,11 +177,8 @@ def classify(
                     run_id=run_id,
                 )
             if breached_metrics or unreported_metrics:
-                # Partial blindness, a breached ceiling, or both: the run
-                # did measure something, so this is not the total-blindness
-                # case above — but it is not a clean HEALTHY either, or the
-                # breached/silent metric is invisible on the one row that
-                # owns it.
+                # Partial blindness, a breached ceiling, or both: something was measured, but this
+                # is not a clean HEALTHY.
                 clauses: list[str] = []
                 if breached_metrics:
                     clauses.append(
@@ -266,9 +206,8 @@ def classify(
                 trading_day=day,
                 run_id=run_id,
             )
-        # A manifest with a status outside the closed set is not a run whose
-        # outcome we can read — it is a producer we cannot trust. UNREPORTED,
-        # loudly, rather than a guess in either direction.
+        # A status outside the closed set comes from a producer we cannot trust. UNREPORTED, not a
+        # guess.
         return Classification(
             component.name,
             "UNREPORTED",
@@ -281,10 +220,8 @@ def classify(
 
     # 4. No manifest. The four absence branches, each distinct on the surface.
     if not component.scheduled:
-        # An on-demand job's silence is not a fact about the system. It is
-        # ARMED when something still triggers it, and that trigger is the CLI,
-        # which is verified by the CLI's own job table containing it — the
-        # anchor §8.3 requires, resolved rather than asserted.
+        # An on-demand job's silence is not a fact about the system. It is ARMED when the CLI's job
+        # table contains it.
         return Classification(
             component.name,
             "ARMED",

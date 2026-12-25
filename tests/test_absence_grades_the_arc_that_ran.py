@@ -1,23 +1,8 @@
-"""An arc member is due on the days the arc that RAN declared it — not on
-every day before the registry row existed.
+"""An arc stage is due only on days when the arc that ran declared it.
 
-**The measured defect (alpha-engine-config-I10711).** `promote` joined the
-weekly arc in crucible-PR257, merged 2026-09-13T19:29Z. The arc for trading
-day 2026-09-11 had already run, at 2026-09-12T11:01Z under release
-4da73b1, whose registry declared `promote` with `dispatch: null`; its manifest
-reads "9 of 9 declared arc stages completed" and lists no `promote` input.
-`alerts.sweep` then graded 2026-09-11 against the CURRENT registry and paged
-`promote: no manifest under runs/promote/2026-09-11/` — an absence for a
-stage no dispatcher in force on that day was ever going to start, and one
-that would recur for every future row that joins the arc.
-
-The arc's own manifest is the dispatcher's record of what it declared: a
-`weekly` run that is `ok` completed every stage it planned (`run_arc` raises
-on the first stage that does not), and records each one as an input. So an
-`ok` arc naming no manifest for a member did not declare that member. Every
-other shape — no arc manifest, a failed arc, an unreadable one — grades the
-member exactly as before, because none of them is evidence of what was
-declared.
+Otherwise every stage added to the arc pages as absent for past days. An `ok` arc manifest lists
+every stage it planned as an input, so a stage it does not name was not declared. A missing,
+failed or unreadable arc manifest proves nothing, and the stage is graded as usual.
 """
 
 from __future__ import annotations
@@ -34,12 +19,10 @@ from crucible.store import LocalStore
 from crucible.weekly import ARC_JOB, arc_stages
 
 FRIDAY = dt.date(2026, 9, 11)
-#: Monday 2026-09-14 01:02Z — the instant the live page fired; every Saturday
-#: deadline for Friday's session is past, and it still resolves to Friday.
+#: Every Saturday deadline for Friday's session has passed, and this still resolves to Friday.
 PAGED_AT = dt.datetime(2026, 9, 14, 1, 2, 1, tzinfo=dt.UTC)
 
-#: The input keys of the LIVE `runs/weekly/2026-09-11/run.json`, verbatim
-#: (read 2026-09-14 as ne-admin). Nine stages, no `promote`.
+#: The input keys of a real `ok` weekly manifest: nine stages, no `promote`.
 LIVE_ARC_INPUTS = (
     "runs/data.weekly/2026-09-11/run.json",
     "runs/experiment.run/2026-09-11/u/run.json",
@@ -100,8 +83,7 @@ class TestTheLiveShape:
 
 
 class TestEveryOtherShapeGradesTheMemberAsBefore:
-    """The other half. A narrowing that only ever suppressed would be a
-    suppression collection (§11.1) wearing a manifest read."""
+    """Only an `ok` arc manifest can excuse a stage; every other case is graded as usual."""
 
     def test_no_arc_manifest_means_the_current_declaration_is_graded(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -174,13 +156,11 @@ class TestAnUnreadableArcManifestIsAnAccessFault:
 
 
 class TestEveryAbsenceGradedRowHasAStarter:
-    """The class check alpha-engine-config-I10711 asked for: a row the
-    absence condition grades must be started by something this tree can
-    show. `ComponentRow` already refuses a scheduled row with `dispatch:
-    null`; this proves the `arc` value is backed by `arc_stages` itself, and
-    `nous-ergon-ops/tests/crossrepo/test_crucible_dispatch_lockstep.py`
-    proves `scheduler` and `github-actions` against the template and the
-    workflows."""
+    """Something must start every row the absence condition grades.
+
+    This proves `arc` against `arc_stages`; a cross-repository test in nous-ergon-ops proves
+    `scheduler` and `github-actions`.
+    """
 
     def test_every_graded_row_names_a_dispatcher(self) -> None:
         for name, component in load_registry().items():

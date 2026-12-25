@@ -1,23 +1,6 @@
-"""The money-path hash chain, and `explain`'s verification of it.
-
-`alpha-engine-config-I10414`; plan §9.5 (Tamper-evident money-path
-artifacts) and §10.8 (`explain`). Written before the implementation (fleet
-TDD rule) and seen failing.
-
-The v1 NAV series was manually restated over four sessions after sitting
-built-but-never-run for five days. A restatement is legitimate; an unnoticed
-one is not, and S3 versioning records only that *a change happened*. The
-chain is what makes "the history now present is the history that was
-written" machine-checkable — so every test here asserts that something is
-DETECTED, not that a happy path serialises. A chain that only ever verifies
-intact histories has not been shown to constrain anything.
-
-**The one thing that must never regress** is the digest's provenance. The
-incident is `nous-ergon-ops-I1145`: an S3 ETag written into a field named
-`sha256` agreed with every local test — the local backend's token happens to
-be a content hash — and was wrong on S3 the moment an object went multipart.
-`TestTheDigestIsContentNotAVersionToken` fails if any chain code path so
-much as calls `Store.etag`.
+"""The hash chain over money-path manifests, and `explain`'s check of it. A changed historical
+record must be detected, so most tests tamper with one. Digests must be content hashes and never
+a store's version token.
 """
 
 from __future__ import annotations
@@ -133,9 +116,9 @@ def store(tmp_path: Path) -> LocalStore:
 
 
 class TestWhatIsOnTheMoneyPath:
-    """`MONEY_PATH_PREDICATES` is a POSITIVE membership rule, pinned here so
-    widening or narrowing it is a deliberate edit with a test diff, not a
-    silent change to what the chain makes a claim about."""
+    """Pins `MONEY_PATH_PREDICATES`, so changing what the chain covers takes a deliberate test
+    edit.
+    """
 
     @pytest.mark.parametrize(
         "key",
@@ -147,12 +130,10 @@ class TestWhatIsOnTheMoneyPath:
             predictions_key(TRADING_DAY),
             strategy_holdout_key(),
             holdout_unseal_key(TRADING_DAY, "I10414"),
-            # Phase 4, `alpha-engine-config-I10651`: the broker reconciliation
-            # result (plan §9.5 by name) and the per-session fills record.
+            # The broker reconciliation result and the per-session fills record.
             trader_reconciliation_key(TRADING_DAY),
             execution_shortfall_key(TRADING_DAY),
-            # `alpha-engine-config-I12024`: the ruled M bench, which decides the
-            # M champion's alpha reaches the book at weight zero.
+            # The M bench decides whether the M champion's alpha reaches the book at weight zero.
             slot_bench_key("m"),
         ],
     )
@@ -162,26 +143,21 @@ class TestWhatIsOnTheMoneyPath:
     @pytest.mark.parametrize(
         "key",
         [
-            # `alpha-engine-config-I9822`: what ONE arm predicted is a
-            # different artifact answering a different question. It shared
-            # `predictions/` until 2026-09-11 and a prefix literal here would
-            # have chained every arm's output along with the serving feed.
+            # One arm's predictions are not the serving feed and must not be chained with it.
             "arm_predictions/m__baseline__abc/2026-08-28.json",
             manifest_key("promote", TRADING_DAY),
             "report/2026-08-28/attribution.json",
             "board/current.json",
             "releases/current",
-            # SIMULATED paper books: evidence beside a promotion, never money
-            # (`alpha-engine-config-I10653` deliverable 5).
+            # Simulated paper books are evidence beside a promotion, never money.
             shadow_books_key(TRADING_DAY),
-            # The reconciliation's INPUT, content-hashed into that run's
-            # manifest already; the result is what §9.5 chains.
+            # The reconciliation's input is already hashed into that run's manifest; its result is
+            # chained.
             trader_broker_statement_key(TRADING_DAY),
             TRADER_EVIDENCE_KEY,
             # A sibling under `slots/` is not the bench record.
             "slots/m/bench.json.bak",
-            # Not a day: the predicate rebuilds the key from the basename and
-            # must refuse rather than let the key helper's date check raise.
+            # Not a day: the predicate must refuse, not let the key helper's date check raise.
             "trader/reconciliation/notaday.json",
             "trader/reconciliation/2026-08-28.json.bak",
         ],
@@ -190,16 +166,15 @@ class TestWhatIsOnTheMoneyPath:
         assert not on_money_path(key)
 
     def test_a_rogue_serving_feed_key_is_still_money_path(self) -> None:
-        """`predictions/notaday.json` matches. Deliberately: whether the date
-        component is a real NYSE session is `Store.assert_keys_bind_to_trading_days`'
-        question, and a membership rule that EXEMPTED a malformed key would
-        exempt exactly the object an attacker would write."""
+        """Exempting a malformed key would exempt exactly what an attacker would write. Whether the
+        date is a real session is checked by `Store.assert_keys_bind_to_trading_days`.
+        """
         assert on_money_path("predictions/notaday.json")
 
     def test_reading_a_money_path_artifact_does_not_join_the_chain(self, store) -> None:
-        """Outputs only. A run that READ the champion pointer changed nothing
-        about where money goes; a chain that grew a record per reader would
-        make its own length meaningless."""
+        """Only outputs join: a run that read the champion pointer did not change where money
+        goes.
+        """
         reader = _manifest("01JG000000000000000000000R")
         reader["inputs"] = [
             {
@@ -319,9 +294,9 @@ class TestTheLinkModelRefusesHalfALink:
             validate(manifest)
 
     def test_the_published_schema_alone_refuses_a_linkless_record(self) -> None:
-        """Plain `jsonschema` against the committed file, no model import —
-        the case the published schema is FOR (PR123 review finding 3's
-        shape)."""
+        """Plain `jsonschema` against the committed file, for a consumer that does not import the
+        model.
+        """
         import pathlib
 
         from jsonschema import Draft202012Validator, ValidationError
@@ -349,9 +324,9 @@ class TestTheLinkModelRefusesHalfALink:
 
 
 class TestTheChainDetectsTamperingAndAcceptsHonestAppends:
-    """Issue `alpha-engine-config-I10414`, deliverable 4, verbatim: *a mutated
-    historical record is detected; an appended record with a correct
-    `prev_digest` is accepted*."""
+    """A changed historical record is detected; a record appended with a correct link is
+    accepted.
+    """
 
     def _three_record_chain(self, store: LocalStore) -> list[str]:
         return [
@@ -408,9 +383,8 @@ class TestTheChainDetectsTamperingAndAcceptsHonestAppends:
 
     def test_a_mutated_historical_record_is_detected(self, store) -> None:
         keys = self._three_record_chain(store)
-        # The restatement: record 1's cost is edited in place, exactly the
-        # shape of the v1 NAV series being manually restated. The record is
-        # still a perfectly valid v2 manifest — that is the point.
+        # Edit record 1's cost in place. It is still a valid manifest, so only the chain can catch
+        # it.
         tampered = json.loads(store.get_bytes(keys[1]))
         tampered["cost_usd"] = 41.99
         validate(tampered)
@@ -419,8 +393,7 @@ class TestTheChainDetectsTamperingAndAcceptsHonestAppends:
         verdict = verify_money_path_chain(store)
         assert verdict.status == "failed"
         assert "CHAIN BROKEN at record 2" in verdict.reason
-        # Both digests named, per the issue: "with the record index and both
-        # digests named". A bare "chain is broken" is not actionable.
+        # The verdict must give the record's index and both digests, or nobody can act on it.
         broken = [r for r in verdict.records if not r.intact]
         assert len(broken) == 1
         assert broken[0].prev_sha256 in verdict.reason
@@ -430,15 +403,14 @@ class TestTheChainDetectsTamperingAndAcceptsHonestAppends:
     def test_a_forked_index_names_the_claimed_and_positional_predecessors_apart(
         self, store
     ) -> None:
-        """Two writers that read the same head both take its next index
-        (alpha-engine-config-I12187, the 2026-10-07 fork). The verdict stays
-        `failed`; the CHAIN BROKEN line must name the run the record was
-        written against and the positional predecessor separately, never one's
-        run id beside the other's key and digest, which reads as corruption."""
+        """Two writers that read the same head take the same next index. The message must name the
+        claimed and the positional predecessor separately, because mixing their ids and digests
+        looks like corruption.
+        """
         keys = self._three_record_chain(store)
         head = json.loads(store.get_bytes(keys[2]))
-        # A sibling that read the same head as record 2, so carries the same
-        # link, and finished a second earlier: it sorts ahead of record 2.
+        # A sibling with the same link as record 2, finished a second earlier, so it sorts ahead of
+        # it.
         sibling = {
             **_manifest(
                 "01JG0000000000000000000009",
@@ -500,9 +472,7 @@ class TestTheChainDetectsTamperingAndAcceptsHonestAppends:
         assert "two different histories" in verdict.reason
 
     def test_a_store_with_money_path_manifests_and_no_chain_at_all_fails(self, store) -> None:
-        """Not a quiet pass. "every link was removed" and "these runs predate
-        the chain" are indistinguishable from inside the store, and grading
-        the pair `ok` would make the first one invisible."""
+        """Removed links and runs that predate the chain look the same, so neither passes."""
         manifest = _manifest("01JG0000000000000000000001", outputs=[champion_key("m")])
         store.put_bytes(
             manifest_key("promote", TRADING_DAY),
@@ -519,8 +489,7 @@ class TestTheChainDetectsTamperingAndAcceptsHonestAppends:
         assert verdict.records == ()
 
     def test_two_statuses_only(self, store) -> None:
-        """Plan §4.2 / `AGENTS.md` rule 2. No `degraded`, no `unverified` —
-        the state a tampered history would otherwise settle into."""
+        """A `degraded` or `unverified` status is where a tampered history would settle."""
         self._three_record_chain(store)
         assert verify_money_path_chain(store).status in ("ok", "failed")
 
@@ -529,14 +498,9 @@ class TestTheChainDetectsTamperingAndAcceptsHonestAppends:
 
 
 class TestTheDigestIsContentNotAVersionToken:
-    """`nous-ergon-ops-I1145`. An S3 ETag in a field named `sha256` agreed
-    with every local test — `LocalStore.etag` returns a content hash — and was
-    wrong on S3 the moment an object went multipart. `Store.etag`'s own
-    docstring calls itself "an opaque version token"; the local agreement is
-    a coincidence of the backend, not a property of the field.
-
-    So this does not test that the value is right on LocalStore, which proves
-    nothing. It tests that no chain code path CALLS `etag` at all.
+    """`LocalStore.etag` happens to be a content hash, but an S3 ETag is not one for a multipart
+    object. A correct local value proves nothing, so this checks that no chain code calls `etag`
+    at all.
     """
 
     def test_no_chain_code_path_calls_store_etag(self, store, monkeypatch) -> None:
@@ -614,9 +578,7 @@ class TestExplainVerifiesTheChain:
         assert node.to_dict()["money_path_chain"]["status"] == "ok"
 
     def test_a_walk_that_does_not_cross_the_money_path_carries_no_verdict(self, store) -> None:
-        """`None`, not `ok`. "this walk touched no money-path artifact" and
-        "the chain verified" are different answers, and rendering the second
-        for the first would be a green light nobody earned."""
+        """`None`, not `ok`: nothing was verified."""
         self._chain(store)
         _write(
             store,
@@ -659,10 +621,9 @@ class TestExplainVerifiesTheChain:
         verify_money_path_chain(store).raise_if_broken()
 
     def test_explain_itself_never_raises_on_a_break(self, store) -> None:
-        """An operator holding a broken chain needs to SEE the walk that
-        reaches it; a command that refused to print the lineage at the moment
-        the lineage became interesting would be the wrong trade. The refusal
-        belongs to the caller, via `raise_if_broken`."""
+        """An operator with a broken chain needs to see the walk; the caller refuses via
+        `raise_if_broken`.
+        """
         keys = self._chain(store)
         tampered = json.loads(store.get_bytes(keys[0]))
         tampered["seed"] = 999
@@ -691,7 +652,7 @@ class _FakeClock:
 
 
 def _promote(run_id: str, slot: str, *, finished: str) -> dict[str, Any]:
-    """A `promote` manifest for one slot — the shape of the 2026-10-07 pair."""
+    """A `promote` manifest for one slot."""
     manifest = _manifest(run_id, outputs=[champion_key(slot)], finished=finished)
     manifest["discriminator"] = slot
     return manifest
@@ -708,11 +669,9 @@ def _claim(store: LocalStore, index: int) -> dict[str, Any]:
 
 
 class TestConcurrentWritersCannotShareAnIndex:
-    """The 2026-10-07 fork: `promote` for slots m and s, dispatched ~3 s
-    apart, both read head index 10 and both wrote index 11. The verifier
-    caught it and the trader refused its session. Every test here replays an
-    interleaving DETERMINISTICALLY — by running the winner's whole write
-    inside the loser's head read — rather than hoping two threads collide."""
+    """Two `promote` runs seconds apart can read the same head. Each test replays the interleaving
+    by running the winner's whole write inside the loser's head read, not by racing threads.
+    """
 
     GENESIS_RUN = "01JG0000000000000000000001"
 
@@ -786,10 +745,9 @@ class TestConcurrentWritersCannotShareAnIndex:
     def test_a_loser_that_would_sort_before_the_winner_is_restamped_forward(
         self, store, monkeypatch
     ) -> None:
-        """Same `finished` second, and the LOSER's run_id sorts first (it
-        started first). Without a restamp it would hold index 2 and sort
-        before index 1 — the verifier orders by `(finished, run_id)` and
-        would call that a fork one step later."""
+        """The verifier orders by `(finished, run_id)`. With the same `finished` second and an
+        earlier run_id, the loser would sort before the winner and read as a fork.
+        """
         clock = _FakeClock("2026-08-31T14:00:00.400000Z")
         self._genesis(store, clock)
         winner = _promote("01JG0000000000000000000003", "m", finished="2026-08-31T14:00:00Z")
@@ -828,10 +786,9 @@ class TestConcurrentWritersCannotShareAnIndex:
     def test_an_index_that_stays_claimed_exhausts_the_retries_and_writes_nothing(
         self, store
     ) -> None:
-        """A writer that claimed index 1 and died before its manifest landed.
-        Every attempt reads head 0, every attempt loses index 1; after the
-        bounded budget the write RAISES — it never writes over an index it
-        does not own — and the message names the holder and the remedy."""
+        """A writer claimed index 1 and died before writing. After bounded retries the write raises,
+        naming the holder and the remedy, and never overwrites an index it does not own.
+        """
         clock = _FakeClock("2026-08-31T14:00:00Z")
         self._genesis(store, clock)
         orphan = _promote("01JG0000000000000000000009", "s", finished="2026-08-31T13:30:00Z")
@@ -856,8 +813,8 @@ class TestConcurrentWritersCannotShareAnIndex:
             MONEY_PATH_CLAIM_BACKOFF_S * 2**n for n in range(MONEY_PATH_CLAIM_ATTEMPTS - 1)
         ]
 
-        # The remedy the message names: re-running the claim holder's job for
-        # that day rewrites the same key, reuses its claim and unblocks.
+        # The remedy: rerunning the holder's job for that day reuses its claim and unblocks the
+        # chain.
         write_manifest(store, _key_of(orphan), orphan, sleep=clock.sleep, clock=clock)
         write_manifest(store, _key_of(blocked), blocked, sleep=clock.sleep, clock=clock)
         verdict = verify_money_path_chain(store)
@@ -870,9 +827,9 @@ class TestConcurrentWritersCannotShareAnIndex:
 
 
 class TestARerunReplacesItsOwnRecordAtItsOwnIndex:
-    """Same job, same trading day, same key: the rerun replaces its record
-    rather than following it, so it must be allowed to reuse the index its
-    first run claimed."""
+    """A rerun writes the same key and replaces its own record, so it may reuse the index it
+    claimed.
+    """
 
     def test_a_rerun_of_the_head_reuses_its_claim_and_the_chain_verifies(self, store) -> None:
         clock = _FakeClock("2026-08-31T15:00:00Z")
@@ -895,10 +852,9 @@ class TestARerunReplacesItsOwnRecordAtItsOwnIndex:
         assert [r.run_id for r in verdict.records] == [first_m["run_id"], rerun_s["run_id"]]
 
     def test_a_rerun_of_a_head_somebody_has_claimed_past_is_refused(self, store) -> None:
-        """A successor that claimed index 1 computed its `prev_sha256` over
-        the head's CURRENT bytes. Rewriting the head under it would break that
-        link, so the rerun does not get its old index while the successor's
-        claim stands."""
+        """The successor's `prev_sha256` covers the head's current bytes, so rewriting the head
+        would break that link.
+        """
         clock = _FakeClock("2026-08-31T15:00:00Z")
         first_m = _promote("01JG0000000000000000000001", "m", finished="2026-08-31T13:00:00Z")
         write_manifest(store, _key_of(first_m), first_m, sleep=clock.sleep, clock=clock)
@@ -922,8 +878,7 @@ class TestARerunReplacesItsOwnRecordAtItsOwnIndex:
 
 
 class TestARerunCannotOverwriteAChainedRecord:
-    """`alpha-engine-config-I15039`: a same-day rerun of a record with
-    successors overwrote its bytes at a fresh index and broke the chain."""
+    """Overwriting a record that has successors, at a new index, would break the chain."""
 
     def _chain_abc(self, store, clock):  # noqa: ANN001, ANN202
         docs = [
@@ -964,9 +919,9 @@ class TestARerunCannotOverwriteAChainedRecord:
 
 
 class TestTheLocalBackendCreatesAtomically:
-    """The claims rest on create-if-absent. On S3 that is `IfNoneMatch='*'`;
-    locally it is an `os.link` exclusive create, which is atomic at the
-    filesystem rather than a check-then-write."""
+    """Claims rely on an atomic create-if-absent: `IfNoneMatch='*'` on S3, an exclusive `os.link`
+    here.
+    """
 
     def test_a_create_over_an_existing_key_loses_and_leaves_the_bytes(self, store) -> None:
         store.compare_and_swap(money_path_claim_key(1), ETAG_ABSENT, b'{"a": 1}')

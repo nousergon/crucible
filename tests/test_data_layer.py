@@ -1,4 +1,4 @@
-"""The data layer's refusals — the behaviour that matters is what it will not do."""
+"""What the data layer refuses to do."""
 
 from __future__ import annotations
 
@@ -71,12 +71,8 @@ class TestMissingSourceIsFailedNeverZeroFilled:
     def test_a_present_but_empty_per_ticker_frame_is_raised_not_dropped(
         self, frames, cycle_date
     ) -> None:
-        """Defect #14 (2026-09-01 adversarial review): a partial outage was invisible.
-
-        `normalize_panel` used to `continue` past any per-ticker frame that
-        was `None` or empty, while raising loudly only when ZERO tickers
-        survived. A dropped ticker among many is exactly a partial source
-        outage — a well-formed, thin panel with nothing to say it happened.
+        """Dropping one empty ticker would hide a partial outage behind a well-formed, thinner
+        panel.
         """
         import pandas as pd
 
@@ -89,13 +85,8 @@ class TestMissingSourceIsFailedNeverZeroFilled:
     def test_a_partial_arctic_outage_that_omits_a_ticker_key_is_raised(
         self, frames, cycle_date, monkeypatch
     ) -> None:
-        """The other shape of the same defect: `load_universe_ohlcv` "drops
-        per-ticker read failures at WARNING and returns what it got" (its
-        own docstring) — the failed ticker's key is entirely absent from the
-        returned dict, not present with an empty value. `ArcticPriceSource`
-        used to check nothing against `symbols` and hand the thinned dict
-        straight to `normalize_panel`, which had no way to know a ticker was
-        even requested.
+        """`load_universe_ohlcv` leaves out a ticker it could not read, so the source must compare
+        what it got with what it asked for.
         """
         from crucible.data.sources import ArcticPriceSource
 
@@ -115,15 +106,8 @@ class TestCoverage:
     def test_no_expected_set_fails_rather_than_reporting_a_flattering_ratio(
         self, store, source, cycle_date
     ) -> None:
-        """Defect #2 (2026-09-01 adversarial review), restored and re-closed.
-
-        `expected_symbols=None` used to write `status: "OK"` with
-        `value: None` and skip `COVERAGE_FLOOR_RATIO` entirely — the ONLY
-        path that runs in production, since nothing resolves a universe
-        automatically and `--symbols` is hand-typed. A run declaring no
-        universe must fail loudly, not report a coverage metric that looks
-        benign, and it must fail BEFORE writing a panel, coverage record or
-        feature layer at all.
+        """With no declared universe there is no coverage to report, so the run fails before writing
+        anything.
         """
         with pytest.raises(UndeclaredUniverseError, match="no --symbols"):
             run_job(
@@ -251,27 +235,14 @@ class TestArtifacts:
 
 
 class TestFeatureVersionIsDerivedNeverCallerSupplied:
-    """`alpha-engine-config-I9816`: `--feature-version` set the layer PREFIX
-    while `registry_payload()` always recomputed the body's own
-    `feature_version` from the catalogue, so `data.daily --feature-version
-    v1` wrote `features/v1/registry.json` whose declared version was the
-    unrelated derived hash — key and content disagreed, and the overwrite
-    hazard the derived version exists to close was still reachable through
-    the flag.
-
-    The fix removes the parameter rather than reconciling the two values:
-    there is no longer anywhere in `run_daily`, `run_weekly`, `run_heal` or
-    `build_features` for a caller to hand in a version, so key and content
-    are both derived from the same `feature_version(catalog)` call inside
-    `run_daily` and cannot name two different things.
+    """No caller can pass a feature version, so the key and the registry body always name the same
+    one.
     """
 
     def test_run_daily_accepts_no_feature_version_override(self) -> None:
         import inspect
 
-        # A `feature_version` parameter on `run_daily` is exactly the reintroduced
-        # write-prefix override alpha-engine-config-I9816 closed (historical
-        # citation, not a phase pointer — alpha-engine-config-I9839).
+        # Such a parameter would let the write prefix differ from the derived version.
         assert "feature_version" not in inspect.signature(run_daily).parameters, (
             "the version is derived inside the function and there is nothing for a "
             "caller to pass in"
@@ -299,9 +270,7 @@ class TestFeatureVersionIsDerivedNeverCallerSupplied:
         )
 
     def test_cli_no_longer_declares_feature_version_for_any_data_job(self) -> None:
-        """The write-side half of the flag's removal: no subcommand can even
-        construct a namespace carrying `feature_version` for `run_daily` to
-        (no longer can) receive."""
+        """No subcommand accepts `--feature-version`."""
         from crucible.cli import build_parser
 
         for job in ("data.daily", "data.weekly", "data.heal"):
@@ -311,9 +280,7 @@ class TestFeatureVersionIsDerivedNeverCallerSupplied:
     def test_a_real_run_writes_the_same_version_in_the_key_and_the_registry_body(
         self, store, source, frames, cycle_date
     ) -> None:
-        """Not merely a unit assertion that the two calls take one value —
-        an end-to-end run, reading the artifact the write path actually
-        produced, the way the reviewer demonstrated the original defect."""
+        """End to end, on the artifact a real run writes."""
         ctx = run_job(
             "data.daily",
             lambda c: run_daily(
@@ -335,9 +302,6 @@ class TestFeatureVersionIsDerivedNeverCallerSupplied:
             "the parquet was actually keyed under"
         )
         registry = json.loads(store.get_bytes(feature_registry_key(written_version)))
-        # A document whose body names a different version than its own key is the
-        # exact contradiction alpha-engine-config-I9816 found (historical citation,
-        # not a phase pointer — alpha-engine-config-I9839).
         assert registry["feature_version"] == written_version, (
             "the registry document living under features/{written_version}/registry.json "
             "must itself declare written_version"
@@ -377,15 +341,7 @@ class TestWeekly:
     def test_a_gap_fails_the_week_even_though_no_flag_exists_to_suppress_it(
         self, store, source, frames, cycle_date
     ) -> None:
-        """Defect #3 (2026-09-01 adversarial review): `--allow-week-gap` is gone.
-
-        There used to be a `require_full_week` parameter that let a gap
-        write a `FAIL` `week_sessions_compiled` MetricRecord inside an `ok`
-        manifest — the excluded third state, reintroduced at the only level
-        a human actually reads (§2 row 4, §4.6). `run_weekly` now has no
-        parameter that can suppress the raise; this test pins that the
-        signature itself no longer accepts one.
-        """
+        """A missing session raises, and `run_weekly` has no parameter that could suppress it."""
         import inspect
 
         assert "require_full_week" not in inspect.signature(run_weekly).parameters

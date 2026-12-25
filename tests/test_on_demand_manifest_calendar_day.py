@@ -1,18 +1,7 @@
-"""An on-demand run's own calendar day is answerable from `runs/` alone.
+"""An on-demand run's own calendar day can be read from its `runs/` key.
 
-`alpha-engine-config-I10999`.
-
-Measured 2026-09-17: the seven arm registrations of that day ran
-`experiment.new --trading-day 2026-09-11`, so every manifest landed under
-`crucible/runs/experiment.new/2026-09-11/` carrying `calendar_date:
-2026-09-17`. `runs/experiment.new/2026-09-17/` did not exist, and "what
-mutated the store on 2026-09-17" had no answer in `runs/` at all — recovering
-the true day took S3 object-version `LastModified` archaeology.
-
-The decision and its rationale live at the key-construction site
-(`crucible.keys.calendar_day_discriminator` and the block above it). These
-are its tests, including the one that pins the ASYMMETRY: a job whose absence
-`crucible.alerts` grades keeps its key shape exactly.
+Such a run is filed under the trading day it was asked for, so without this nobody could list
+what ran on a given day. A job whose absence `crucible.alerts` grades keeps its key shape.
 """
 
 from __future__ import annotations
@@ -29,7 +18,7 @@ from crucible.keys import (
     manifest_ran_on,
 )
 
-#: The measured case. A Friday session, registered on the following Thursday.
+#: A Friday session, registered on the following Thursday.
 TRADING_DAY = dt.date(2026, 9, 11)
 RAN_ON = dt.date(2026, 9, 17)
 
@@ -39,10 +28,9 @@ class TestTheDiscriminator:
         assert calendar_day_discriminator(RAN_ON) == "2026-09-17"
 
     def test_a_suffix_is_appended_never_replaced(self) -> None:
-        """`experiment.new`'s `{slot}-{run_id}` is what keeps seven
-        registrations on one day from overwriting each other
-        (`alpha-engine-config-I10967`). This adds an axis; it must not take
-        that one away."""
+        """`{slot}-{run_id}` keeps same-day registrations apart, so the calendar day must not
+        replace it.
+        """
         assert (
             calendar_day_discriminator(RAN_ON, suffix="u-01M2R98M9FMCVPPFQRXHV23FKF")
             == "2026-09-17-u-01M2R98M9FMCVPPFQRXHV23FKF"
@@ -57,9 +45,7 @@ class TestTheDiscriminator:
         assert key == "runs/experiment.new/2026-09-11/2026-09-17-u-0/run.json"
 
     def test_an_unusable_suffix_is_refused_where_that_refusal_lives(self) -> None:
-        """Not re-validated here: `manifest_key` is the one place a
-        discriminator is checked against the path-segment charset, and a
-        second copy of that check is the one that drifts."""
+        """`manifest_key` is the only place that checks a discriminator's characters."""
         with pytest.raises(ValueError, match="path segment"):
             manifest_key(
                 "experiment.new",
@@ -78,11 +64,9 @@ class TestReadingTheCalendarDayBackOffTheKey:
         assert manifest_calendar_day(key) == RAN_ON
 
     def test_a_bare_calendar_date_discriminator_reads_too(self) -> None:
-        """`alerts.sweep` and `report.morning` already discriminate by
-        `ctx.calendar_date`, and `data.daily`'s holiday no-op by the
-        wall-clock date, all for this same "when did this actually fire"
-        purpose. One predicate answers for all of them rather than one per
-        writer."""
+        """`alerts.sweep`, `report.morning` and `data.daily`'s holiday run already use the bare
+        date.
+        """
         key = manifest_key("alerts.sweep", "2026-09-11", discriminator="2026-09-12")
         assert manifest_calendar_day(key) == dt.date(2026, 9, 12)
 
@@ -94,8 +78,7 @@ class TestReadingTheCalendarDayBackOffTheKey:
         assert manifest_calendar_day(manifest_key("data.daily", "2026-09-11")) is None
 
     def test_a_date_shaped_prefix_that_is_not_a_whole_segment_is_not_read(self) -> None:
-        """`2026-09-11x` is not a calendar day followed by a suffix. Reading
-        its first ten characters as one would invent a fact."""
+        """`2026-09-11x` is not a date with a suffix, so no day is read from it."""
         key = manifest_key("experiment.new", "2026-09-11", discriminator="2026-09-11x")
         assert manifest_calendar_day(key) is None
 
@@ -113,7 +96,7 @@ class TestWhatMutatedTheStoreOnADay:
 
     def _keys(self) -> list[str]:
         return [
-            # the measured case: registered on the 17th, about the 11th
+            # registered on the 17th, about the 11th
             manifest_key(
                 "experiment.new",
                 TRADING_DAY.isoformat(),
@@ -124,8 +107,7 @@ class TestWhatMutatedTheStoreOnADay:
                 TRADING_DAY.isoformat(),
                 discriminator=calendar_day_discriminator(RAN_ON, suffix="r-DEF"),
             ),
-            # an ordinary scheduled run, keyed by the session it is about and
-            # stating no calendar day
+            # Ordinary scheduled runs, whose keys state no calendar day.
             manifest_key("data.daily", "2026-09-17"),
             manifest_key("experiment.run", "2026-09-11", discriminator="u"),
         ]
@@ -139,8 +121,7 @@ class TestWhatMutatedTheStoreOnADay:
         ]
 
     def test_they_are_still_discoverable_under_the_day_they_are_about(self) -> None:
-        """Both, not either: the trading-day prefix is unchanged, which is
-        what keeps every trading-day-axis reader working."""
+        """The trading-day prefix is unchanged, so its readers keep working."""
         prefix = manifest_prefix("experiment.new", TRADING_DAY.isoformat())
         assert all(key.startswith(prefix) for key in self._keys()[:2])
 
@@ -155,13 +136,10 @@ class TestWhatMutatedTheStoreOnADay:
 
 class TestTheAsymmetryIsReal:
     def test_a_scheduled_jobs_key_shape_is_untouched(self) -> None:
-        """The binding constraint: `crucible.alerts` grades absence off a
-        predictable manifest key per trading day. Change the key for a job
-        with a `schedule`/`deadline` and the absence checker reads nothing
-        where the job in fact ran — blinded in the direction that never pages.
+        """Absence is graded on a predictable key, so a changed key would make the checker miss the
+        run.
 
-        Derived from `components.yaml` itself rather than from a list written
-        here, so a job that GAINS a schedule is covered the day it does.
+        Derived from `components.yaml`, so a job that gains a schedule is covered.
         """
         from crucible.alerts import scheduled_components
 
@@ -171,8 +149,7 @@ class TestTheAsymmetryIsReal:
             assert manifest_key(job, "2026-09-11") == f"runs/{job}/2026-09-11/run.json"
 
     def test_experiment_new_is_the_on_demand_case_components_yaml_declares(self) -> None:
-        """The premise the whole asymmetry rests on, asserted against
-        `components.yaml` rather than quoted from the issue."""
+        """`experiment.new` has no schedule, which is why its key may change."""
         from crucible.alerts import scheduled_components
 
         assert "experiment.new" not in scheduled_components()
@@ -182,15 +159,7 @@ class TestEndToEndThroughTheCli:
     def test_experiment_new_with_a_trading_day_files_under_the_day_it_ran(
         self, tmp_path, monkeypatch, strategy_dir
     ) -> None:
-        """The measured case, run for real: `--date` three sessions in the
-        past (the flag the issue calls `--trading-day`; `crucible.cli`
-        resolves `--date` onto `args.trading_day`), on a calendar day of its
-        own.
-
-        The clock is pinned rather than read: a test whose subject moves with
-        the wall clock stops testing the same thing, and this one is entirely
-        about which day is which.
-        """
+        """A real run with `--date` three sessions back, on a pinned clock."""
         import crucible.runner as runner_module
         from crucible.cli import main
         from crucible.store import LocalStore

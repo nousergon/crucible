@@ -1,18 +1,7 @@
-"""The write-capturing store: `--dry-run` executes the real job body.
+"""The write-capturing store: `--dry-run` runs the real job body and records its writes.
 
-`alpha-engine-config-I11012`.
-
-The defect this closes, measured: a laptop `--dry-run` of
-`experiment.backfill --slot u --arm attractiveness --from 2025-11-17 --to
-2026-09-09` reported "would produce 205 session(s)". The real dispatch died
-in under two minutes on the FIRST session. No dry run in this CLI executed a
-job body, because executing it writes — `crucible.store.read_only` made a dry
-run safe by refusing at the first write — so no rehearsal could fail the way
-its run fails, and one certified a command that was structurally broken.
-
-The fix is a store whose writes are RECORDED rather than performed, so the
-real body runs against real reads and reports the exact key set it would
-write. These are the store-level properties; the per-job coverage matrix is
+A dry run that skips the body can approve a command that fails on its first session. These are
+the store-level properties; coverage per job is in
 `tests/test_cli_and_alerts.py::TestDryRunNeverWrites`.
 """
 
@@ -47,7 +36,7 @@ def backing(tmp_path) -> LocalStore:
 
 
 class TestNoWriteReachesTheBackend:
-    """The whole point. A dry run writes nothing — structurally."""
+    """A dry run cannot write, by structure."""
 
     def test_put_bytes_records_and_the_directory_stays_empty(self, backing, tmp_path) -> None:
         store = capturing(backing)
@@ -77,15 +66,7 @@ class TestNoWriteReachesTheBackend:
         assert write.schema_version is None  # the payload declares none
 
     def test_there_is_no_flag_that_re_enables_the_write(self, backing) -> None:
-        """The constraint stated in the issue: impossible BY TYPE, not by
-        branch. A real `Store` with writes disabled by a flag is one `if`
-        away from a production write; the capturing override never calls the
-        backend's write at all, so there is no `if` to get wrong.
-
-        Asserted by construction rather than by prose: the overriding
-        functions' bytecode names no `put_bytes`/`compare_and_swap` on the
-        base class, and the only `super`-ish reference in the class is on the
-        READ path."""
+        """No override's bytecode mentions `super`, so no flag can turn a real write back on."""
         store = capturing(backing)
         for name in Store.MUTATORS:
             override = type(store).__dict__[name]
@@ -98,10 +79,7 @@ class TestNoWriteReachesTheBackend:
     def test_a_mutator_with_no_capture_override_is_refused_at_class_build(
         self, backing, monkeypatch
     ) -> None:
-        """A third mutator added to the interface without a capture override
-        would write to the real backend under `--dry-run`. It is refused when
-        the capturing class is built, which is the first moment it can be
-        seen — the same shape as `Store.MUTATORS` existing at all."""
+        """A new store mutator without a capture override would write for real under `--dry-run`."""
         from crucible import store as store_module
 
         monkeypatch.setattr(store_module, "_CAPTURING_CLASS_CACHE", {})
@@ -119,10 +97,7 @@ class TestTheReadsAreReal:
         assert store.exists("features/2026-09-11.json")
 
     def test_the_run_reads_back_what_it_would_have_written(self, backing) -> None:
-        """A job that writes a key and then reads it back is the ordinary
-        shape (the arm register, the board, every pointer). A rehearsal whose
-        read raised `KeyError` where the real run succeeds would fail in a way
-        the run does not — the mirror image of the defect being closed."""
+        """A job that reads back its own write must not fail only in rehearsal."""
         store = capturing(backing)
         store.put_bytes("arms/u/register.json", b'{"arms": []}')
 
@@ -132,9 +107,7 @@ class TestTheReadsAreReal:
         assert "arms/u/register.json" in list(store.list_keys("arms/"))
 
     def test_a_missing_key_still_raises(self, backing) -> None:
-        """Absence stays a first-class fact. A capturing store that answered
-        `b""` for an absent key would make every dry run of a job whose input
-        is missing read as a job whose input is empty."""
+        """Answering `b""` for an absent key would make a missing input read as an empty one."""
         store = capturing(backing)
         with pytest.raises(KeyError):
             store.get_bytes("nothing/here.json")
@@ -151,25 +124,18 @@ class TestItFailsTheWayTheRunFails:
             store.compare_and_swap("champions/u/current.json", ETAG_ABSENT, b'{"arm": "new"}')
 
     def test_a_key_the_backend_would_refuse_is_refused(self, backing) -> None:
-        """`LocalStore._path` refuses an absolute or traversing key. A dry run
-        that never reaches the write path never reaches that refusal either —
-        so it would report `/etc/hosts` as a key it would write, and the real
-        run would raise on it."""
+        """The real store refuses an absolute or traversing key, so the dry run must too."""
         store = capturing(backing)
         with pytest.raises(ValueError, match="never traverse"):
             store.put_bytes("/etc/hosts", b"x")
         assert capture_ledger_of(store).keys == ()
 
     def test_a_local_object_lock_request_is_still_unimplemented(self, backing) -> None:
-        """Recorded, not silently accepted: `LocalStore` has no Object Lock
-        concept, and a capture that swallowed the request would make a dry run
-        of a release publish green over a guarantee the backend cannot give.
+        """The capture records `object_lock_mode`, so the rehearsal reports the lock request.
 
-        The capture records the REQUEST — `object_lock_mode` is on the
-        `CapturedWrite` — which is what a rehearsal should report; the
-        backend's own `NotImplementedError` belongs to the real write and is
-        not re-raised here, because the real run against S3 (the only backend
-        a locked publish uses) would not raise it either."""
+        It does not raise `LocalStore`'s `NotImplementedError`: the real run is against S3 and
+        would not.
+        """
         store = capturing(backing)
         store.put_bytes("releases/abc/wheel", b"x", object_lock_mode="COMPLIANCE")
         (write,) = capture_ledger_of(store).writes
@@ -178,10 +144,9 @@ class TestItFailsTheWayTheRunFails:
 
 class TestIsinstanceStaysTrue:
     def test_a_capturing_s3_store_is_still_an_s3_store(self) -> None:
-        """`release_retention.py`, `release.py` and `release_lock_sweep.py`
-        each do `isinstance(store, S3Store)` to refuse a laptop directory
-        outright. A composition wrapper would fail every one of those checks
-        under `--dry-run`, trading this bug for a wrong-backend-type one."""
+        """The release modules check `isinstance(store, S3Store)`, which a wrapper object would
+        fail.
+        """
         store = capturing(S3Store("some-bucket", "prefix"))
         assert isinstance(store, S3Store)
         assert isinstance(store, Store)
@@ -195,9 +160,9 @@ class TestIsinstanceStaysTrue:
 
 class TestTheInvocationLedger:
     def test_begin_capture_is_re_entrant(self) -> None:
-        """`crucible weekly --dry-run` re-enters `crucible.cli.main` once per
-        stage in the same process. A nested `begin_capture` that started a
-        fresh ledger would throw away every stage before it."""
+        """`crucible weekly --dry-run` re-enters `main` per stage; a fresh ledger would lose earlier
+        stages.
+        """
         try:
             first = begin_capture()
             assert begin_capture() is first
@@ -256,8 +221,9 @@ class TestOpenStoreResolvesACapturingStore:
         assert not is_capturing(open_store(str(tmp_path), dry_run=False))
 
     def test_settings_store_resolves_the_same_way(self, tmp_path) -> None:
-        """Two entry points into the same decision that disagreed is what let
-        a `--dry-run` reach a production bucket through one of them."""
+        """If the two entry points disagreed, a `--dry-run` could reach a production bucket through
+        one.
+        """
         from crucible.config import Settings
 
         def settings(*, dry_run: bool) -> Settings:
@@ -274,10 +240,7 @@ class TestOpenStoreResolvesACapturingStore:
 
 class TestPresignedUrlOverACapturedKey:
     def test_a_captured_key_presigns_to_a_visibly_unopenable_url(self, backing) -> None:
-        """Raising `KeyError` here would make the rehearsal fail where the
-        real run succeeds; returning a `file://` or `https://` URL would put a
-        dead link in front of whoever reads the rehearsal. The scheme says
-        what it is."""
+        """Raising would fail where the real run succeeds, and a normal URL would be a dead link."""
         store = capturing(backing)
         store.put_bytes("board/board.html", b"<html></html>")
         url = store.presigned_url("board/board.html", 3600)
@@ -292,9 +255,7 @@ class TestPresignedUrlOverACapturedKey:
 
 class TestTheTradingDayWalkStillHolds:
     def test_a_capturing_store_walks_its_captured_keys_too(self, backing) -> None:
-        """`assert_keys_bind_to_trading_days` is inherited and lists through
-        the overlay-aware `list_keys`, so a dry run that would write a
-        non-session key is caught by the same walk the real store is."""
+        """A dry run that would write a non-session key is caught by the same walk as a real one."""
         from crucible.calendar import NonTradingDayKeyError
 
         store = capturing(backing)
@@ -304,13 +265,7 @@ class TestTheTradingDayWalkStillHolds:
 
 
 def test_a_dry_run_records_the_manifest_run_job_would_have_written(tmp_path) -> None:
-    """`run_job(dry_run=True)` against a CAPTURING store takes the ordinary
-    write path: the manifest is assembled, validated, and recorded.
-
-    This is what makes the reported key set equal the set a real run writes —
-    the manifest is one of those keys, and a dry run that skipped it would
-    report a set no real run ever produces.
-    """
+    """Without the manifest, the reported key set would differ from any real run's."""
     from crucible.keys import manifest_key
     from crucible.runner import run_job
 
@@ -333,11 +288,9 @@ def test_a_dry_run_records_the_manifest_run_job_would_have_written(tmp_path) -> 
 
 
 def test_a_dry_run_against_a_plain_store_still_writes_no_manifest(tmp_path) -> None:
-    """The unchanged path: a direct library/test `run_job(dry_run=True)`
-    holding a plain backend. Refusing it would be wrong — its contract is
-    that `run_job` makes exactly zero writes of its own, and that is still
-    true. Every CLI job reaches the capturing path instead, because
-    `--dry-run` resolves a capturing store."""
+    """Called directly with a plain store, `run_job(dry_run=True)` writes nothing. The CLI always
+    passes a capturing store.
+    """
     from crucible.runner import run_job
 
     store = LocalStore(tmp_path / "store")

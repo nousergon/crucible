@@ -1,18 +1,7 @@
-"""The S cycle job drives the real path, end to end (`alpha-engine-config-I10512`).
+"""The S cycle job drives the real path end to end: a price panel on disk, the real loaders,
+`run_job`, and a manifest read back from the store.
 
-`crucible-PR210` shipped `crucible.portfolio` and `construct_book` and
-deliberately gave `crucible/slots/strategy.py` no `produce`/`grade`, because
-`crucible.slots.dispatchable_slots()` reads those two names off each slot
-module. The cost of the gap: the construction evidence reached no manifest any
-scheduled job wrote, and the phase-3 clause wired to read it could only read
-UNMEASURABLE.
-
-Everything here runs the REAL path — a real price panel on disk, the real
-loaders, the real `run_job` wrapper, a real manifest read back off the store —
-for the same reason `tests/test_slot_model_cycle_job.py` does: the claim under
-test is that a scheduled run produces these artifacts, and a mocked run cannot
-make that claim. Real NYSE sessions throughout (`tests/conftest.py`'s
-`sessions_ending`), never `weekday() < 5`.
+A mocked run could not prove that a scheduled run produces these artifacts.
 """
 
 from __future__ import annotations
@@ -134,11 +123,8 @@ def _recipe_yaml(name: str, *, registered_at: str | None, cost: str = FLAT_COST)
 def _price_rows(
     days: list[dt.date], *, ticker: str, seed: int, start_price: float = 500.0
 ) -> pd.DataFrame:
-    """One ETF proxy's synthetic OHLCV rows — `_benchmark_rows`'s shape, any ticker.
-
-    `ATTRIBUTION_YAML`'s factor proxies (and the SPY benchmark) all need a real
-    panel row, exactly the way the benchmark itself does — a different `seed`
-    per ticker so the series are not degenerate copies of one another.
+    """One ticker's synthetic OHLCV rows. Each ticker needs its own `seed`, or the series would be
+    copies of one another.
     """
     rng = random.Random(seed)
     price = start_price
@@ -163,11 +149,8 @@ def _benchmark_rows(days: list[dt.date]) -> pd.DataFrame:
     return _price_rows(days, ticker="SPY", seed=7)
 
 
-#: The minimal factor spec the fixture writes to `strategy/slots/attribution.yaml`
-#: — one proxy per required category (`ATTRIBUTION_FACTOR_CATEGORIES`), rather
-#: than production's six, so a settled window of a handful of sessions clears
-#: `nousergon_lib.quant.factor_risk.estimate_factor_model`'s `n >= k + 2`
-#: identification floor (k=3 factors here, so 5 settled sessions suffice).
+#: One proxy per required category, fewer than production's six. `estimate_factor_model` needs
+#: `n >= k + 2` observations, so 3 factors need only 5 settled sessions.
 ATTRIBUTION_FACTOR_PROXIES: dict[str, str] = {"market": "SPY", "size": "IWM", "sector_tech": "XLK"}
 
 ATTRIBUTION_YAML = """\
@@ -190,12 +173,9 @@ attribution:
 def _write_features(
     store, *, days: list[dt.date], tickers: list[str], dollar_volume_usd: float = 5e8
 ) -> None:
-    """Compile a minimal `dollar_volume_20d_raw` feature artifact per day.
+    """Write a minimal `dollar_volume_20d_raw` feature artifact per day.
 
-    Enough to exercise `crucible.slots.strategy._read_session_adv` — it reads
-    `ticker` and the ADV column and nothing else — without pulling in the
-    full feature-compilation pipeline, which is `crucible/features/compute.py`
-    and out of scope for this job's own tests.
+    `_read_session_adv` reads only `ticker` and that column.
     """
     for day in days:
         frame = pd.DataFrame(
@@ -213,21 +193,16 @@ def _write_features(
 
 @pytest.fixture
 def world(tmp_path):
-    """A store carrying everything an S cycle needs, and the strategy tree beside it.
+    """A store with everything an S cycle needs, and the strategy tree beside it.
 
-    The M champion's own `arm_predictions` are the alpha vector and the U
-    champion's cut is the eligibility mask, because that is where the S job
-    reads them from in production — a fixture that injected a vector directly
-    would test a function this job does not call.
+    The alpha comes from the M champion's `arm_predictions` and the eligibility mask from the U
+    champion's cut, because the S job reads them there.
     """
     store = LocalStore(tmp_path / "store")
     days = sessions_ending(AS_OF, 60)
     frames = synthetic_frames(end=AS_OF, n_tickers=12, sessions=60)
-    # Every attribution factor proxy (`ATTRIBUTION_FACTOR_PROXIES`) needs a real
-    # panel row, exactly the way the SPY benchmark already does — the factor
-    # model is fit from these series, not stubbed. Fixed per-ticker seeds
-    # (never `hash(ticker)`, which is process-randomized) so the panel is
-    # byte-identical across runs.
+    # Every factor proxy needs a real panel row, because the factor model is fitted on them. The
+    # seeds are fixed, because `hash(ticker)` differs per process.
     proxy_seeds = {"SPY": 7, "IWM": 17, "XLK": 23}
     proxy_rows = [
         _price_rows(days, ticker=ticker, seed=proxy_seeds[ticker])
@@ -247,9 +222,8 @@ def world(tmp_path):
                 {"schema_version": "champion_pointer.v1", "slot": slot, "arm_id": champion}
             ).encode("utf-8"),
         )
-    # 7 decision days -> 6 settled sessions (the last is always unsettled) —
-    # enough to clear `estimate_factor_model`'s `n >= k + 2` floor for the
-    # fixture's 3-factor spec (k=3, floor 5).
+    # 7 decision days give 6 settled sessions, because the last never settles. The factor model
+    # needs 5.
     decision_days = sessions_ending(AS_OF, 7)
     rng = np.random.default_rng(3)
     for day in decision_days:
@@ -333,11 +307,8 @@ def _run_grade(store, settings, *, trading_day: dt.date = AS_OF):
 
 class TestTheSlotBecomesDispatchable:
     def test_dispatchable_slots_now_carries_s(self) -> None:
-        """The whole reason this PR is gated: there is no list to update.
-
-        `crucible.weekly.arc_stages` and both phase-1 gate clauses derive
-        their expected stage set from this function, so S joins the arc the
-        moment these two names exist.
+        """The weekly arc and the phase-1 clauses take their stages from this function, so S joins
+        them by defining `produce` and `grade`.
         """
         assert SLOT in dispatchable_slots()
         assert callable(strategy_module.produce)
@@ -351,7 +322,7 @@ class TestTheSlotBecomesDispatchable:
 
 
 class TestTheEvidenceReachesARealManifest:
-    """`-I10512`'s closes-when, on artifacts a real run wrote."""
+    """The evidence is on artifacts that a real run wrote."""
 
     def test_a_graded_run_carries_the_portfolio_construction_document(self, world) -> None:
         store, settings, _root, days = world
@@ -372,7 +343,7 @@ class TestTheEvidenceReachesARealManifest:
         assert result["strategy_grades"]
 
     def test_the_phase_three_clause_reads_met_off_that_manifest(self, world) -> None:
-        """The clause `-I10510` wired, run against this job's own output."""
+        """The phase-3 construction clauses read this job's own output."""
         from crucible.gate import PHASE3_DELIVERABLES
 
         store, settings, _root, days = world
@@ -387,8 +358,7 @@ class TestTheEvidenceReachesARealManifest:
         assert manifest_records_portfolio_engine(manifest) is not None
 
     def test_a_graded_run_carries_the_factor_attribution_document(self, world) -> None:
-        """`alpha-engine-config-I10678`'s own closes-when: the call site this
-        issue adds, verified on the manifest a real run wrote."""
+        """The call site is verified on the manifest that a real run wrote."""
         from crucible.attribution import manifest_records_factor_attribution
 
         store, settings, _root, days = world
@@ -409,9 +379,7 @@ class TestTheEvidenceReachesARealManifest:
         assert result["strategy_grades"]
 
     def test_the_phase_three_attribution_clause_reads_met_off_that_manifest(self, world) -> None:
-        """`crucible-PR229`'s clause, run against this job's own output — the
-        deliverable's own closes-when: `crucible gate --gate phase3` moves off
-        UNMEASURABLE the moment a real S-slot grading run carries the evidence."""
+        """The phase-3 gate clause is met by this job's own output."""
         from crucible.gate import _clause_factor_neutral_attribution
 
         store, settings, _root, days = world
@@ -440,11 +408,8 @@ class TestTheEvidenceReachesARealManifest:
             assert len(document["stances"]) == len(document["tickers"])
 
     def test_the_grade_is_point_in_time_not_reconstructed(self, world) -> None:
-        """The property `session_inputs_key` exists for.
-
-        Revise the upstream alpha AFTER the sessions were recorded. The grade
-        is unchanged, because it walks what the sessions recorded — and the
-        contamination attestation FAILS, because the two passes now disagree.
+        """Revising the upstream alpha after the sessions were recorded leaves the grade unchanged
+        and makes the contamination attestation fail.
         """
         store, settings, _root, days = world
         _run_produce(store, settings, days)
@@ -475,15 +440,11 @@ class TestTheEvidenceReachesARealManifest:
 
 
 class TestTheAttestationMeasuresRevisionNotAChampionChange:
-    """The 2026-10-09 S grade rendered every arm `FAIL` ("MATERIAL
-    contamination", mean delta +0.0296/session) with not one recorded input
-    revised: M's champion had moved from `v3meta_volatility_head` to
-    `residual_momentum` and U's from `attractiveness_momzero` to
-    `attractiveness`, and the re-resolution read the CURRENT pointers — so the
-    second pass built its book on a different model's alpha and a different
-    selection's cut. `re_resolve_session` re-reads the sources each session
-    RECORDED; a revision of those still moves the delta
-    (`test_the_grade_is_point_in_time_not_reconstructed`)."""
+    """A new M or U champion must not read as contamination.
+
+    `re_resolve_session` re-reads the sources that each session recorded, not the current
+    pointers.
+    """
 
     NEW_M = "m:fixture_successor:dddddddddddd"
     NEW_U = "u:fixture_successor:eeeeeeeeeeee"
@@ -561,10 +522,9 @@ class TestTheAttestationMeasuresRevisionNotAChampionChange:
 
 
 class TestTheGradeFilesEachArmsAttestation:
-    """The arena cycle records only the arms a precondition REFUSED, so a
-    PASS existed nowhere a pointer writer could read it. Each graded arm's
-    verdict is now a row on the grade run's own manifest, which
-    `crucible.promote.read_graded_attestation` reads back."""
+    """The arena cycle records only refused arms, so each arm's verdict is also a row on the grade
+    manifest, where `crucible.promote.read_graded_attestation` reads it.
+    """
 
     def test_every_graded_arm_has_one_attestation_row(self, world) -> None:
         from crucible.champion import ATTESTATION_METRIC
@@ -586,13 +546,8 @@ class TestTheGradeFilesEachArmsAttestation:
 
 
 class TestParticipationAwareGradingEndToEnd:
-    """`alpha-engine-config-I10669`'s own closes-when, on a real cycle.
-
-    A `sqrt_impact_v1` arm registers, `experiment.run`/`experiment.grade`
-    complete over it, and its `portfolio_construction` evidence carries a
-    non-placeholder cost model priced with a real ADV vector and a real book
-    notional — not the `GRADING_NOTIONAL = 1.0` unit placeholder every arm,
-    flat or participation-priced, was constructed against before this fix.
+    """A `sqrt_impact_v1` arm registers and grades with a real ADV vector and a real book notional,
+    not a placeholder cost model.
     """
 
     def test_a_sqrt_impact_arm_grades_with_real_adv_and_notional(self, world) -> None:
@@ -635,21 +590,15 @@ class TestParticipationAwareGradingEndToEnd:
             "is exactly the fallback-cost-model defect this arm's refusal exists to prevent"
         )
 
-        # And the sibling flat arm's grade is UNCHANGED by a participation
-        # arm existing beside it: `book_notional_usd` now prices every book,
-        # but a flat cost model's charge is a function of weight deltas
-        # alone and never reads the notional.
+        # A flat cost model never reads the notional, so the flat arm's grade is unchanged.
         flat_evidence = next(e for e in evidences if e["cost_model"]["name"] == "flat_bps_v0")
         assert flat_evidence["cost_model"]["placeholder"] is True
 
 
 class TestRefusalsAreRecordedFirstAndPerArm:
     def test_an_arm_with_no_oos_clock_registers_stamped_from_its_first_run(self, world) -> None:
-        """`alpha-engine-config-I10634` (Brian ruling 2026-09-13, option (b)):
-        the clock starts at the first cycle that produced scorable evidence,
-        never at a filing date. A recipe declaring no `registered_at` is NOT
-        refused — it registers, and the register row it gets is stamped from
-        THIS run's own trading day, not left unset or defaulted elsewhere.
+        """A recipe without `registered_at` registers and is stamped with this run's trading day.
+        The clock starts at the first scorable cycle, not at a filing date.
         """
         store, settings, root, days = world
         (root / "arms" / SLOT / "no_clock.yaml").write_text(
@@ -675,9 +624,7 @@ class TestRefusalsAreRecordedFirstAndPerArm:
         assert record.created_date == days[-1].isoformat()
 
     def test_an_already_registered_undeclared_arm_keeps_its_first_stamp(self, world) -> None:
-        """A SECOND cycle over an arm that still declares no `registered_at`
-        does not re-stamp it: the register row already carries a first date,
-        and that is what resolves — never `today` again."""
+        """A second cycle keeps the first date and never stamps the arm again."""
         store, settings, root, days = world
         (root / "arms" / SLOT / "no_clock.yaml").write_text(
             _recipe_yaml("no_clock", registered_at=None), encoding="utf-8"
@@ -705,10 +652,9 @@ class TestRefusalsAreRecordedFirstAndPerArm:
         assert record.created_date == days[0].isoformat()
 
     def test_no_registered_at_and_no_cycle_context_still_refuses(self, world) -> None:
-        """`load_strategy_slot` called directly, with no register and no
-        `today` — the shape `crucible.track_a`'s manual `experiment.new`
-        path uses. Pre-`alpha-engine-config-I10634` behaviour: nothing to
-        stamp the clock with, so the recipe still refuses."""
+        """Called without a register and a `today`, `load_strategy_slot` has nothing to stamp the
+        clock with.
+        """
         store, settings, root, days = world
         (root / "arms" / SLOT / "no_clock.yaml").write_text(
             _recipe_yaml("no_clock", registered_at=None), encoding="utf-8"
@@ -743,12 +689,7 @@ class TestRefusalsAreRecordedFirstAndPerArm:
         assert any(m["name"] == "arms_produced" and m["value"] == 1.0 for m in ctx.metrics)
 
     def test_a_registered_at_moved_after_the_first_register_row_is_refused(self, world) -> None:
-        """The second refusal case: a clock that can be moved is not a clock.
-
-        First cycle registers the arm with no declared `registered_at`,
-        stamped from that run's trading day. Declaring a LATER date on a
-        later cycle is refused rather than silently re-dating an arm already
-        serving."""
+        """Declaring a later date than the first stamp must not re-date an arm."""
         store, settings, root, days = world
         (root / "arms" / SLOT / "mover.yaml").write_text(
             _recipe_yaml("mover", registered_at=None), encoding="utf-8"
@@ -790,13 +731,7 @@ class TestRefusalsAreRecordedFirstAndPerArm:
         assert unchanged == days[0].isoformat()
 
     def test_a_participation_model_registers_once_adv_and_notional_are_wired(self, world) -> None:
-        """`alpha-engine-config-I10669`: the refusal used to fire on EVERY
-        non-flat cost model unconditionally, before `_build_sessions` wired a
-        real ADV vector and `construct_book` was handed a real book
-        notional. Both are wired now — `dollar_volume_20d_raw` is in the
-        feature catalog and `book_notional_usd` is a declared portfolio-params
-        field — so a participation-aware arm registers instead of being
-        refused forever."""
+        """A participation-aware arm registers because its ADV and book notional both exist."""
         store, settings, root, days = world
         (root / "arms" / SLOT / "impact.yaml").write_text(
             _recipe_yaml("impact", registered_at=days[0].isoformat(), cost=IMPACT_COST),
@@ -841,11 +776,8 @@ class TestRefusalsAreRecordedFirstAndPerArm:
         assert [a.name for a in loaded.registered] == ["stock_registry"]
 
     def test_the_raise_that_guards_the_same_substitution_still_fires(self) -> None:
-        """§7.4: the refusal above is one of TWO guards, and the other is live.
-
-        A book with no per-date cost, handed to a participation-aware recipe,
-        raises rather than being charged a flat rate. The registration refusal
-        stops the arm reaching this; this stops it if it ever does.
+        """A participation-aware recipe given a book without a per-date cost raises. It is never
+        charged a flat rate.
         """
         from crucible.portfolio import CostModelInputError
         from crucible.slots.strategy import Book, grade_arm
@@ -874,10 +806,8 @@ class TestRefusalsAreRecordedFirstAndPerArm:
             grade_arm(recipe, book, as_of="2026-08-28")
 
     def test_every_arm_refused_makes_the_whole_slot_unservable_and_pages(self, world) -> None:
-        """The rows are on the manifest BEFORE the raise, and the raise pages.
-
-        Asserted through `crucible.alerts.evaluate_failure` on the manifest the
-        failed run actually wrote, not by construction.
+        """The rows are on the manifest before the raise, and `crucible.alerts.evaluate_failure`
+        pages on that manifest.
         """
         from crucible.alerts import evaluate_failure
 
@@ -909,14 +839,12 @@ class TestRefusalsAreRecordedFirstAndPerArm:
         assert [page.job for page in pages] == ["experiment.run"]
 
     def test_an_arm_with_no_settled_session_is_refused_per_arm_not_slot_wide(self, world) -> None:
-        """The warm-up. A decision date is held through the NEXT session, so the
-        most recent one is never settled — and an arm whose only session is
-        today has no book yet. That is a per-arm row, not a dead slot.
+        """A decision is held through the next session, so an arm whose only session is today has no
+        book yet.
 
-        And since `alpha-engine-config-I11452`, not a dead ARC either: when the
-        arc day's own session is the only one recorded, the grade completes
-        `ok` with a declared `unmeasurable` row and writes no arena cycle —
-        the first Saturday after M seats a champion used to die here."""
+        When today's is the only recorded session, the grade completes `ok` with a declared
+        `unmeasurable` row and writes no arena cycle.
+        """
         store, settings, _root, days = world
         _run_produce(store, settings, [days[-1]])
         result, manifest, _ctx = _run_grade(store, settings)
@@ -941,9 +869,9 @@ class TestRefusalsAreRecordedFirstAndPerArm:
             _run_grade(store, settings)
 
     def test_an_unsettled_session_other_than_today_is_not_a_warm_up(self, world) -> None:
-        """A recorded session BEFORE the arc day that did not settle means the
-        panel lacks a session it should carry — a missing session, not a
-        warm-up, so the declared outcome must not mask it."""
+        """An earlier session that did not settle means the panel lacks a session, and the warm-up
+        outcome must not hide that.
+        """
         store, settings, _root, days = world
         _run_produce(store, settings, [days[-2]])
         panel = pd.read_parquet(
@@ -970,19 +898,10 @@ class TestTheEngineSeamsAreAdditiveAndNotDisplaceable:
             run_grade(_Ctx(store), slot=SLOT, settings=settings, series={})
 
     def test_the_control_exclusion_survives_a_caller_supplied_precondition(self, world) -> None:
-        """§10.1 is the harness's rule, not a slot's.
+        """A caller's precondition must not replace a control's exclusion from the pointer.
 
-        A caller that passed a precondition for a control must not be able to
-        displace the exclusion — that is a look-ahead arm one dict key away
-        from the pointer.
-
-        This fixture's slot has NO champion pointer, so `run_grade`
-        substitutes §10.1's null control as the baseline incumbent and
-        exempts exactly that arm from the veto
-        (`alpha-engine-config-I10687`): it has to be eligible to BE the
-        incumbent. The planted control — the one that reads next-period
-        returns — is never exempt, and the substituted baseline is still
-        barred from the pointer, which is what the last two assertions pin.
+        This slot has no champion, so the null control is the baseline incumbent and is exempt
+        from the veto. It still cannot take the pointer, and the planted control is never exempt.
         """
         from nousergon_lib.arena.engine import ServingPrecondition
 
@@ -1092,8 +1011,7 @@ class TestLineageIsProvenanceUntilThereIsARowToLinkTo:
 
 
 def _remove_m_pointer(store) -> None:
-    """The production state `alpha-engine-config-I11452` was measured in:
-    `champions/` holds U (and R) pointers and no M pointer at all."""
+    """`champions/` holds U (and R) pointers and no M pointer."""
     (store.root / champion_key("m")).unlink()
     assert not store.exists(champion_key("m"))
 
@@ -1108,11 +1026,9 @@ def _declared_rows(manifest: dict, name: str) -> list[dict]:
 
 
 class TestNoMChampionIsADeclaredOutcome:
-    """`alpha-engine-config-I11452`: with no M champion pointer, S's three arc
-    stages complete `ok` and SAY why they measured nothing — per stage, never
-    as an arc-level skip, because the gate, the absence alert and track F all
-    read a skipped stage as a missing manifest. Every loud path that protects
-    serving is unchanged."""
+    """Without an M champion, S's three stages complete `ok` and say why they measured nothing. A
+    skipped stage would read as a missing manifest.
+    """
 
     def _assert_declared(self, manifest: dict) -> dict:
         assert manifest["status"] == "ok", manifest.get("reason")
@@ -1131,8 +1047,7 @@ class TestNoMChampionIsADeclaredOutcome:
         assert _run_produce(store, settings, [days[-1]]) == []
         self._assert_declared(_latest_manifest(store, "experiment.run", days[-1]))
         assert not [k for k in store.list_keys("experiments/") if "session_inputs" in k]
-        # No arm is registered in a week S could not construct: its
-        # out-of-sample clock would start with nothing to score.
+        # Registering an arm now would start its out-of-sample clock with nothing to score.
         assert not store.exists(arm_register_key(SLOT))
 
     def test_grade_completes_ok_and_writes_no_cycle(self, world) -> None:
@@ -1153,16 +1068,13 @@ class TestNoMChampionIsADeclaredOutcome:
         assert main(["promote", "--slot", SLOT, "--date", AS_OF.isoformat()]) == 0
         manifest = _latest_manifest(store, "promote", AS_OF)
         self._assert_declared(manifest)
-        # A slot that could not be graded has not held its pointer ON
-        # EVIDENCE: no `pointer_moved` row, so the phase-3 promotion clause
-        # cannot read this as a verdict-backed non-promotion.
+        # Without a grade there is no `pointer_moved` row, so the phase-3 promotion clause cannot
+        # read this as a verdict to hold.
         assert not _declared_rows(manifest, "pointer_moved")
         assert not store.exists(champion_key(SLOT))
 
     def test_the_arc_s_stages_all_complete_through_the_cli(self, world, monkeypatch) -> None:
-        """The exact argv the weekly arc dispatches for S, in the arc's order,
-        against a store with U and no M pointer. Every stage returns 0 and
-        files its own `ok` manifest carrying the declared row."""
+        """Runs the exact arguments that the weekly arc uses for S, in its order."""
         from crucible.cli import main
         from crucible.weekly import arc_stages
 
@@ -1184,12 +1096,9 @@ class TestNoMChampionIsADeclaredOutcome:
     def test_promote_after_m_seats_its_first_champion_in_the_same_arc(
         self, world, monkeypatch
     ) -> None:
-        """The Saturday M seats its FIRST champion. The arc runs
-        `experiment.run[s]` and `experiment.grade[s]` with no M pointer, then
-        `promote[m]` seats one, then `promote[s]` runs. The grade run's own
-        declaration stands in for the cycle it never constructed; before the
-        fix the ordinary path died `KeyError` on the empty S register and took
-        the rest of the arc with it (dry-run rehearsal of 2026-09-25)."""
+        """M seats its first champion after S was graded without one. `promote[s]` must accept the
+        grade run's declaration in place of a cycle, or it fails the rest of the arc.
+        """
         from crucible.cli import main
         from crucible.weekly import arc_stages
 
@@ -1229,9 +1138,7 @@ class TestNoMChampionIsADeclaredOutcome:
     def test_an_m_pointer_present_when_grade_ran_takes_the_ordinary_path(
         self, world, monkeypatch
     ) -> None:
-        """The same-arc reading is keyed on the GRADE run's own row, never on
-        promote's view of the pointer: a grade that constructed a cycle is
-        acted on, with its `pointer_moved` verdict and no declared row."""
+        """Promote follows the grade run's own row, not its own view of the pointer."""
         from crucible.cli import main
 
         store, settings, root, days = world
@@ -1297,9 +1204,9 @@ class TestNoMChampionIsADeclaredOutcome:
 
 
 class TestTheWarmUpReachesPromote:
-    """The week after M seats a champion: `experiment.grade[s]` declares the
-    warm-up on its manifest and `promote[s]` reads that declaration rather
-    than a cycle that was never written (`alpha-engine-config-I11452`)."""
+    """`promote[s]` reads the warm-up that the grade declared on its manifest, because no cycle was
+    written.
+    """
 
     def test_promote_after_a_declared_warm_up_completes_ok(self, world, monkeypatch) -> None:
         from crucible.cli import main
@@ -1337,9 +1244,7 @@ class TestTheWarmUpReachesPromote:
     def test_an_ok_grade_that_claims_no_cycle_and_declared_nothing_still_refuses(
         self, world, monkeypatch
     ) -> None:
-        """Only the grade run's OWN declaration stands in for a cycle. An `ok`
-        grade manifest that claims no cycle and declared no warm-up is the
-        refusal `read_graded_cycle` already makes, unchanged."""
+        """Only the grade run's own declaration stands in for a cycle."""
         from crucible.cli import main
         from crucible.promote import PromotionRefused
 
@@ -1356,10 +1261,8 @@ class TestTheWarmUpReachesPromote:
             main(["promote", "--slot", SLOT, "--date", AS_OF.isoformat()])
 
 
-#: Production's own factor spec SHAPE (`strategy/current/slots/attribution.yaml`
-#: on 2026-10-02): six factors, so `estimate_factor_model`'s `n >= k + 2` floor
-#: is EIGHT — one a weekly-cadence book's own sessions do not reach until its
-#: eighth arc.
+#: Six factors, as in production, so `estimate_factor_model` needs 8 observations. A weekly book has
+#: that many sessions of its own only after its eighth arc.
 PRODUCTION_SHAPED_ATTRIBUTION_YAML = """\
 attribution:
   benchmark_proxy: SPY
@@ -1388,16 +1291,10 @@ attribution:
 
 
 class TestAWeeklyBookIsAttributedOverTheSessionItEarned:
-    """`alpha-engine-config-I11964`: the 2026-10-02 weekly arc failed at
-    `experiment.grade[s]` with ``ValueError: need ≥ 8 observations for 6
-    factors, got 1``.
+    """A weekly book has too few sessions of its own to fit six loadings.
 
-    S records one decision per WEEKLY arc and a decision is held through the
-    next session, so on that arc each arm had exactly one settled session —
-    and `_attribute_book` fit six loadings on the book's own sessions. The
-    loadings are now fit over the trailing daily panel the book's covariance
-    is estimated on, and the book's return is decomposed over the session it
-    actually EARNED (the decision day's successor, not the decision day).
+    The loadings are fitted on the trailing daily panel, and the return is decomposed over the
+    session that earned it, the one after the decision day.
     """
 
     @pytest.fixture
@@ -1418,9 +1315,7 @@ class TestAWeeklyBookIsAttributedOverTheSessionItEarned:
         (root / "slots" / "attribution.yaml").write_text(
             PRODUCTION_SHAPED_ATTRIBUTION_YAML, encoding="utf-8"
         )
-        # Two arcs a week apart, the second being the arc day itself: one
-        # settled session, exactly the 2026-10-02 shape (09-18 settled, 10-02
-        # not).
+        # Two arcs a week apart, the second on the arc day itself, give one settled session.
         decision_days = [days[1], days[-1]]
         _run_produce(store, settings, decision_days)
         return store, settings, decision_days
@@ -1468,28 +1363,17 @@ class TestAWeeklyBookIsAttributedOverTheSessionItEarned:
 
 
 class TestANameThePanelDroppedIsAttributedOnlyIfHeld:
-    """`alpha-engine-config-I12020`: the 2026-10-09 S grade failed with
-    ``holding 'OLN' has no row in the price panel``.
-
-    The 10-09 panel carried no row for OLN, PSKY or WBD at all — their whole
-    history left with them when they left the price universe — while the
-    09-18 and 10-02 sessions had recorded all three as PRICED names. The S
-    universe is the union of every recorded session's priced names, so all
-    three entered the attribution loop; every one of them was ineligible and
-    carried weight 0.0 on every session.
-
-    `alpha-engine-config-I12287` narrowed the skip once the panel stopped
-    dropping departed names' history: a panel-absent name is now skipped only
-    when it was never held AND the day's compile names it as a departed name
-    with no stored history anywhere. Any other absence is a panel that should
-    carry the name and does not, and fails the slot.
+    """A name absent from the panel is skipped only when it was never held and the day's compile
+    names it as departed with no stored history. Any other absence fails the slot.
     """
 
     @staticmethod
     def _drop_from_panel(store, tickers, *, without_history: list[str] | None = None) -> None:
-        """Drop ``tickers`` from the panel; with ``without_history``, also
-        write the day's coverage record naming those as departed names with
-        no stored history — the statement `data.daily` makes."""
+        """Drop ``tickers`` from the panel.
+
+        ``without_history`` also writes the day's coverage record, naming those tickers as
+        departed with no stored history.
+        """
         key = data_panel_key(AS_OF.isoformat())
         panel = pd.read_parquet(__import__("io").BytesIO(store.get_bytes(key)))
         store.put_bytes(key, panel[~panel["ticker"].isin(tickers)].to_parquet(index=False))
@@ -1559,9 +1443,9 @@ class TestANameThePanelDroppedIsAttributedOnlyIfHeld:
     def test_a_never_held_name_the_compile_did_not_declare_missing_fails_the_grade(
         self, world, monkeypatch, statement
     ) -> None:
-        """The panel dropped a name the data layer holds history for — the
-        I12287 defect itself. That is no longer absorbed by the skip: it is a
-        panel to recompile, and the refusal names the heal."""
+        """The panel must be recompiled when the data layer still has the name's history. The
+        refusal says so.
+        """
         store, settings, _root, days = world
         ineligible = self._never_held(monkeypatch, store, settings, days)
         self._drop_from_panel(
@@ -1578,8 +1462,7 @@ class TestANameThePanelDroppedIsAttributedOnlyIfHeld:
         _run_produce(store, settings, days)
         held = sorted(self._held_names(monkeypatch, store, settings))
         assert held, "the fixture's book must hold at least one name"
-        # Even a compile that declared it history-less does not excuse a
-        # position: a held name with no return series cannot be attributed.
+        # A held name without a return series cannot be attributed, whatever the compile declared.
         self._drop_from_panel(store, held, without_history=held)
 
         with pytest.raises(MissingArtifactError, match="has no row in the price panel"):
@@ -1627,9 +1510,9 @@ class TestTheInputsAreNamedWhenTheyAreAbsent:
     def test_a_benchmark_the_panel_does_not_carry_is_refused_not_proxied(
         self, world, tmp_path
     ) -> None:
-        """S is the one slot graded against a market index, and no proxy is
-        substituted: grading against a benchmark the recipe did not declare
-        inverts wins and losses outright."""
+        """Grading against a benchmark that the recipe did not declare can invert wins and
+        losses.
+        """
         store, settings, _root, days = world
         _run_produce(store, settings, days)
         panel = pd.read_parquet(
@@ -1643,9 +1526,7 @@ class TestTheInputsAreNamedWhenTheyAreAbsent:
             _run_grade(store, settings)
 
     def test_a_factor_proxy_the_panel_does_not_carry_is_refused_not_stubbed(self, world) -> None:
-        """S is graded against a market index, and a decomposition with no
-        factors is not the deliverable: no proxy is substituted and no figure
-        is stubbed for a missing factor series (module rule 5)."""
+        """No proxy or figure stands in for a missing factor series."""
         store, settings, _root, days = world
         _run_produce(store, settings, days)
         panel = pd.read_parquet(
@@ -1723,13 +1604,11 @@ portfolio:
 
 
 class TestARuledMBenchServesZeroAlphaAtOneChokepoint:
-    """`alpha-engine-config-I12024` (Brian's ruling of 2026-10-18, option (a)):
-    the M slot benched at zero weight, recording "no lift".
+    """A benched M slot keeps its pointer, its feed and its priced universe. Only the alpha is zero,
+    under a named record.
 
-    `resolve_session` is the one place S's construction inputs are resolved,
-    so the S grade and the traded book stay the same object. The bench keeps
-    the M pointer and its feed in force — the priced universe is still the
-    champion's — and zeroes only the alpha, under a named record."""
+    `resolve_session` applies this, so the S grade and the traded book stay the same.
+    """
 
     @staticmethod
     def _bench(store, days, *, champion: str = M_CHAMPION, effective_index: int = -3):
@@ -1788,9 +1667,9 @@ class TestARuledMBenchServesZeroAlphaAtOneChokepoint:
             re_resolve_session(store, recorded=recorded)
 
     def test_the_s_cycle_records_and_grades_on_the_benched_vector(self, world) -> None:
-        """The whole S path, end to end: produce records the bench as each
-        covered session's alpha source, and the grade constructs on the zero
-        vector and still files `ok` with a passing attestation."""
+        """Produce records the bench as each covered session's alpha source. The grade uses the zero
+        vector and files `ok` with a passing attestation.
+        """
         from crucible.keys import slot_bench_key
 
         store, settings, _root, days = world

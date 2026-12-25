@@ -1,17 +1,7 @@
-"""The five LLM failure classes `test_four_scripted_faults.py` never induced.
+"""The LLM failure classes that `test_four_scripted_faults.py` does not induce.
 
-`TestFaultThreeRouterReturns500` (in the sibling module) covers exactly one
-`krepis` LLM failure class: an unclassified transport error that
-`crucible.runner.classify_transient` recognises as `provider_5xx`. `krepis`
-distinguishes five more, each requiring different behaviour from a crucible
-run, and none of them had an induced test — alpha-engine-config-I9973.
-
-Same discipline as the sibling module: nothing here is mocked except the LLM
-transport (`krepis.llm.LLMClient`), replaced with a stub whose `complete()`
-raises (or returns) exactly what the real transport would for the induced
-class. The cap reservation, the registry lookup, the ceiling check and the
-retry/paging path in `crucible.llm.call` / `crucible.runner.run_job` all run
-unmocked.
+Only the LLM client and routing are stubbed. The cap, registry lookup, ceiling check, retry and
+paging paths run for real.
 """
 
 from __future__ import annotations
@@ -41,7 +31,7 @@ def _run_and_capture(store, job, body, *, retry=True):
 
 
 def _assert_full_telemetry(manifest: dict) -> None:
-    """All five §9.2 signal classes, under one correlation id, and valid."""
+    """All five telemetry signal classes, under one correlation id, and valid."""
     validate(manifest)
     assert manifest["run_id"]
     assert manifest["resource"]["instance_type"]
@@ -51,29 +41,23 @@ def _assert_full_telemetry(manifest: dict) -> None:
 
 
 def _failure_pages(store, transport) -> int:
-    """How many FAILURE pages the alerter emits for the state a fault left.
+    """How many failure pages the alerter emits for the state a fault left.
 
-    Same convention as `test_four_scripted_faults.py::_failure_pages`: each
-    test here runs one or two jobs in an otherwise empty store, so counting
-    only `source == "crucible-v2/failure"` keeps "exactly one page" (or
-    "exactly N pages" for the multi-job cases below) assertable.
+    Absence pages are not counted: these stores hold one or two jobs, so every other job is
+    absent.
     """
     sweep(store, now=AFTER_EVERY_DEADLINE, transport=transport, sweep_run_id="0" * 26)
     return sum(1 for call in transport.calls if call.kwargs.get("source") == "crucible-v2/failure")
 
 
 def _stub_router(monkeypatch) -> None:
-    """The registry/router edge stubbed the same way as `test_llm_router_route.py`
-    and `TestFaultThreeRouterReturns500`: irrelevant to every fault below, so
-    it is faked identically rather than re-derived per test."""
+    """Stub the model registry and router, which no fault below concerns."""
     monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
     monkeypatch.setattr("krepis.router.resolve_group_spec", lambda *a, **k: (object(), {}))
     monkeypatch.setattr("krepis.router.route_is_degraded", lambda _route: False)
 
 
-# --------------------------------------------------------------------------
-# Deliverable 1: 429 / rate limit stays in the AVAILABILITY class.
-# --------------------------------------------------------------------------
+# A 429 stays in the availability class.
 
 _RATE_LIMIT_SITE = CallSite(
     callsite_id="faults.rate_limit_probe",
@@ -85,10 +69,9 @@ _RATE_LIMIT_SITE = CallSite(
 
 
 class _RateLimitError(RuntimeError):
-    """Text and `status_code` match what `litellm.RateLimitError` carries on
-    a real 429 — a router-level fallback chain already exhausted, so what
-    reaches `crucible.llm.call` is what is left after `krepis`'s own
-    failover gave up."""
+    """Carries the text and `status_code` of `litellm.RateLimitError` once every fallback has
+    failed.
+    """
 
     def __init__(self) -> None:
         super().__init__(
@@ -142,10 +125,8 @@ class TestFaultRateLimit429StaysAvailability:
         assert _failure_pages(store, transport) == 1
 
 
-# --------------------------------------------------------------------------
-# Deliverable 2: permanent contract 4xx — never retried, champion's cause
-# surfaces, the fallback's own noise survives only as a labelled aside.
-# --------------------------------------------------------------------------
+# A permanent 4xx is never retried. The champion's cause is reported, and the fallback's noise
+# is only a labelled aside.
 
 _PERMANENT_4XX_SITE = CallSite(
     callsite_id="faults.permanent_contract_probe",
@@ -155,8 +136,7 @@ _PERMANENT_4XX_SITE = CallSite(
     owner="tests.faults",
 )
 
-#: The exact shape alpha-engine-config-I7904 measured: a 400 that litellm
-#: decorates with the fallback chain it went on to try.
+#: A 400 that litellm decorates with the fallback chain it tried next.
 _CHAMPION_CAUSE = "OpenAIException - Thinking mode does not support this tool_choice."
 _FALLBACK_NOISE = (
     "Error doing the fallback: litellm.RateLimitError - Rate limit reached\n"
@@ -206,9 +186,7 @@ class TestFaultPermanentContract4xx:
                 registry={_PERMANENT_4XX_SITE.callsite_id: _PERMANENT_4XX_SITE},
             )
 
-        # `retry=True`: transient_retry is ON, so the assertion that only one
-        # attempt happened is about classify_transient refusing this
-        # exception, not about the retry path being disabled at the call.
+        # Retry is on, so a single attempt means `classify_transient` refused this exception.
         manifest = _run_and_capture(store, "experiment.run", permanent_4xx, retry=True)
 
         assert manifest["status"] == "failed"
@@ -230,9 +208,7 @@ class TestFaultPermanentContract4xx:
         assert _failure_pages(store, transport) == 1
 
 
-# --------------------------------------------------------------------------
-# Deliverable 3: stream idle vs stream total timeout — distinguishable.
-# --------------------------------------------------------------------------
+# A stream idle timeout and a stream total timeout are told apart.
 
 _STREAM_IDLE_SITE = CallSite(
     callsite_id="faults.stream_idle_probe",
@@ -327,19 +303,12 @@ class TestFaultStreamTimeoutsAreDistinguishable:
         )
         _assert_full_telemetry(idle_manifest)
         _assert_full_telemetry(total_manifest)
-        # One `transport` shared across both sweeps (each store its own —
-        # the failure-page filter's absence condition needs an otherwise
-        # empty store per §"_failure_pages"'s own docstring), so the second
-        # reading is CUMULATIVE: one page for the idle job's failure, plus
-        # one more, distinct, for the total job's.
+        # Both sweeps share one `transport`, so the second count is cumulative: one page per job.
         assert _failure_pages(idle_store, transport) == 1
         assert _failure_pages(total_store, transport) == 2
 
 
-# --------------------------------------------------------------------------
-# Deliverable 4: budget exhausted — fails, and books no spend for a call
-# that produced nothing.
-# --------------------------------------------------------------------------
+# An exhausted budget fails, and books no spend for a call that produced nothing.
 
 _BUDGET_SITE = CallSite(
     callsite_id="faults.budget_exhausted_probe",
@@ -396,13 +365,7 @@ class TestFaultBudgetExhausted:
         assert _failure_pages(store, transport) == 1
 
 
-# --------------------------------------------------------------------------
-# Deliverable 5: degraded route — a fallback-served call is marked degraded
-# on the manifest's `llm_calls` row, distinguishable from a primary-served
-# one. Depends on alpha-engine-config-I9969 (fixed, crucible-PR100) and
-# alpha-engine-config-I10006 / crucible-PR108 (`fallback_used` and
-# `served_deployment` stamped from `krepis.llm.LLMResult`).
-# --------------------------------------------------------------------------
+# A call served by a fallback is marked degraded on the manifest's `llm_calls` row.
 
 _DEGRADED_SITE = CallSite(
     callsite_id="faults.degraded_route_probe",
@@ -422,8 +385,7 @@ class _Usage:
 
 
 class _DegradedResult:
-    """Stands in for `krepis.llm.LLMResult` — same shape
-    `test_llm_router_route.py::_Result` stands in for."""
+    """Stands in for `krepis.llm.LLMResult`, like `test_llm_router_route.py::_Result`."""
 
     def __init__(self, *, fallback_used: bool, served_deployment: str | None) -> None:
         self.model = "some-vendor-model-the-router-picked"

@@ -1,32 +1,8 @@
-"""Every recipe under `strategy/arms/` loads through EXACTLY ONE loader.
+"""Every recipe under `strategy/arms/` loads through exactly one loader.
 
-`alpha-engine-config-I9961`. `strategy/arms/` holds four sibling directories
-and three recipe schemas, and until this module existed nothing asserted
-which loader owned which directory. The consequence was measured, not
-hypothetical: `crucible.slots.arms.REQUIRED_ARM_FIELDS` demands `ranker` and
-`params`, no M recipe on `alpha-engine-config` `origin/main` carries either,
-so `load_arm_specs("m", …)` raised against the real tree and
-`crucible experiment.new --slot m` was broken for the whole life of the
-command. Nothing surfaced it, because the M path has no production caller at
-all (`alpha-engine-config-I9957`) and the only thing that would have
-exercised the wrong loader is a command nobody runs.
-
-**The assertion is a PARTITION, not a list of acceptances.** For each slot the
-recipe shape that slot declares is offered to ALL THREE loaders, and exactly
-one must accept it. A test that only showed the right loader accepting would
-pass just as happily if a second loader also accepted — and two readers
-disagreeing about one directory, with nothing saying which is authoritative,
-is precisely the defect. Zero acceptances is the other half, and is what a
-new slot directory with no declared reader looks like.
-
-**These are FIXTURES, not the live tree.** `strategy/arms/` is private
-strategy content (`repository-tiering-policy` test 2) and this repository is
-public; it holds the shape, never the values. The fixtures below mirror the
-structure of the real recipes — an `ArmSpec` for U and R, a `ModelRecipe` for
-M, a `StrategyRecipe` for S. The same property is asserted against the REAL
-files by `alpha-engine-config`'s
-`cross-repo-checks/test_strategy_arms_crucible_contract.py`, which installs
-this package and runs these very loaders over the private tree.
+Each slot's recipe shape is offered to all three loaders, because a test of the right loader
+alone would pass if a second one also accepted. These are fixtures: the real recipes are private
+and are checked by the same loaders in their own repository.
 """
 
 from __future__ import annotations
@@ -44,14 +20,10 @@ from crucible.slots.arms import (
 from crucible.slots.model import load_model_recipes
 from crucible.slots.strategy import load_strategy_recipes
 
-#: `slot -> the ONE loader that reads `strategy/arms/{slot}/`.
+#: The one loader that reads each `strategy/arms/{slot}/`.
 #:
-#: The mapping lives here rather than in the package on purpose: a production
-#: dict holding these three callables would make `crucible.slots.model` and
-#: `crucible.slots.strategy` reachable from production code as an `ast.Name`,
-#: and `tests/test_slot_inputs_wiring.py` pins the M path's total
-#: unreachability as a measured phase-3 gap. Wiring a registry to satisfy a
-#: test would report that gap closed while nothing had changed about it.
+#: Kept out of the package: a production dict of these callables would make the M path look
+#: reachable to `tests/test_slot_inputs_wiring.py`.
 SLOT_LOADERS: dict[str, str] = {
     "u": "load_arm_specs",
     "r": "load_arm_specs",
@@ -59,10 +31,8 @@ SLOT_LOADERS: dict[str, str] = {
     "s": "load_strategy_recipes",
 }
 
-#: The one feature column the M fixtures declare. Stated so `load_model_recipes`
-#: is handed an explicit catalogue rather than the live one — the loader takes
-#: the parameter for exactly this reason, and never so a caller can opt out of
-#: the producibility check.
+#: The one feature column the M fixtures declare, passed as an explicit catalogue in place of the
+#: live one.
 _LAYER = ("mom_21d_ratio",)
 
 
@@ -149,15 +119,8 @@ def _write(root: Path, slot: str, payload: dict) -> Path:
 def _accepting_loaders(strategy: Path, slot: str) -> list[str]:
     """Which of the three loaders read `{strategy}/arms/{slot}/` without refusing.
 
-    Every loader is offered every directory. Asking only the declared one
-    would make this a test of acceptance, and the defect under repair is a
-    directory two loaders both believed they owned.
-
-    An EMPTY result is not an acceptance. `load_strategy_recipes` globs and
-    returns a tuple, so a directory of documents it cannot recognise could
-    come back as `()` rather than as a raise — and "walked away quietly" must
-    not read as "reads this slot", which is the same class of blindness the
-    whole partition exists to remove.
+    An empty result is not an acceptance: `load_strategy_recipes` can return `()` for documents
+    it does not recognise.
     """
     arms = strategy / "arms" / slot
     accepted: list[str] = []
@@ -178,9 +141,9 @@ def _accepting_loaders(strategy: Path, slot: str) -> list[str]:
 
 
 def _assert_exactly_one_loader(strategy: Path, slot: str, expected: str | None) -> None:
-    """The contract itself, as one callable both the real rows and the §7.4
-    demonstrations below run — so what the demonstrations prove is what the
-    rows assert, and not a second implementation that resembles it."""
+    """The contract as one callable, so the failure demonstrations run the same check as the real
+    rows.
+    """
     accepted = _accepting_loaders(strategy, slot)
     assert accepted == ([expected] if expected else []), (
         f"slot {slot!r}: `strategy/arms/{slot}/` is read by "
@@ -198,11 +161,8 @@ def test_every_slots_recipe_is_read_by_exactly_one_loader(slot: str, tmp_path: P
 
 
 def test_the_contract_goes_red_when_a_recipe_matches_no_loader(tmp_path: Path) -> None:
-    """Policy §7.4, half one: the same assertion, against a recipe nothing reads.
-
-    A file carrying only the fields every schema shares — `name` and `slot` —
-    is what a new slot directory looks like before anything exists to read
-    it. The check must report zero rather than shrug.
+    """A recipe with only the shared fields, `name` and `slot`, is read by no loader and must
+    fail.
     """
     strategy = _write(tmp_path, "m", {"name": "orphan", "slot": "m"})
     assert _accepting_loaders(strategy, "m") == []
@@ -213,25 +173,10 @@ def test_the_contract_goes_red_when_a_recipe_matches_no_loader(tmp_path: Path) -
 def test_the_contract_goes_red_when_two_loaders_accept_one_recipe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Policy §7.4, half two: `_assert_exactly_one_loader` must fail loud when
-    the partition it checks is violated.
+    """Two accepting loaders must fail the contract.
 
-    **The historical repro is gone, and that is `alpha-engine-config-I9944`,
-    not a regression in this test.** A file carrying an `ArmSpec`'s
-    `ranker`/`params` AND a `ModelRecipe`'s `spec` block used to satisfy both
-    `load_arm_specs` and `load_model_recipes`, because each loader read the
-    keys it knew and silently accepted-and-ignored the rest. I9944 gave every
-    loader a CLOSED top-level vocabulary — `load_arm_specs` now refuses
-    `spec` (not an `ArmSpec` field) and `load_model_recipes` now refuses
-    `ranker`/`params` (not `ModelRecipe` fields) — so the hybrid below is
-    refused by every loader, not merely read by one. That is a strictly
-    stronger fix than I9961's refuse-the-foreign-slot-by-name, applied here
-    to prove it holds rather than assumed.
-
-    The partition helper's own "two loaders" failure branch is still real
-    code that must still fire correctly, so it is exercised directly against
-    a fabricated acceptance list — the one shape closed vocabularies cannot
-    make untestable.
+    Each loader refuses keys it does not know, so no real document can be read by two. The hybrid
+    below proves that, and the failure branch is then driven with a made-up acceptance list.
     """
     hybrid = {
         **_model_recipe(name="momentum_sleeve"),
@@ -239,18 +184,14 @@ def test_the_contract_goes_red_when_two_loaders_accept_one_recipe(
     }
     hybrid["spec"] = _model_recipe()["spec"]
 
-    # The closed-vocabulary fix (see the docstring above) means a document
-    # naming a key outside a loader's closed vocabulary is refused by EVERY
-    # loader now, not merely by one.
+    # Every loader refuses the hybrid, because each finds a key it does not know.
     ambiguous = _write(tmp_path / "u-tree", "u", {**hybrid, "slot": "u"})
     accepted_u = _accepting_loaders(ambiguous, "u")
     assert accepted_u == [], f"expected every loader to refuse the hybrid; got {accepted_u}"
     with pytest.raises(AssertionError, match="NO loader"):
         _assert_exactly_one_loader(ambiguous, "u", SLOT_LOADERS["u"])
 
-    # The "two loaders accepted" branch, exercised directly: no real document
-    # can trigger it any more (that is the point above), so the branch itself
-    # is proved by monkeypatching what `_accepting_loaders` reports.
+    # No real document reaches the two-loader branch, so patch what `_accepting_loaders` reports.
     import sys
 
     monkeypatch.setattr(
@@ -278,18 +219,16 @@ class TestTheForeignSlotRefusalNamesItsLoader:
         assert "crucible.slots.strategy.load_strategy_recipes" in str(exc.value)
 
     def test_the_refusal_is_about_the_slot_not_about_what_is_on_disk(self, tmp_path: Path) -> None:
-        """Before the fix the failure depended on the files: an absent
-        directory raised `FileNotFoundError` and a present one raised on
-        `ranker`. Neither said "wrong loader", and an operator reading either
-        went looking at the recipe."""
+        """The refusal says "wrong loader" whether or not the directory exists, so nobody debugs the
+        recipe.
+        """
         with pytest.raises(ForeignRecipeSchemaError):
             load_arm_specs("m", strategy_dir=tmp_path / "does-not-exist")
 
     def test_the_refusal_is_not_extended_to_the_slots_this_loader_serves(
         self, tmp_path: Path
     ) -> None:
-        """U and R are unaffected — a refusal that swallowed them would be a
-        far larger outage than the defect it repairs."""
+        """U and R still load."""
         assert set(FOREIGN_RECIPE_LOADERS) == {"m", "s"}
         strategy = _write(tmp_path, "u", _recipe_for("u"))
         (spec,) = load_arm_specs("u", strategy_dir=strategy)

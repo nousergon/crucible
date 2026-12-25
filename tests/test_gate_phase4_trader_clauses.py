@@ -1,11 +1,7 @@
-"""The three phase-4 trader clauses (`alpha-engine-config-I10651`, `-I10746`).
+"""The three phase-4 trader clauses, each reading an artifact the trader writes.
 
-Each reads an artifact the trader AGREED to write — the harness never reaches
-into the trader (plan §3) — and each is tested against the defect it exists
-to catch, not only against a clean week: a clause that trusted `status: ok`
-would pass a reconciler whose control arm was blind, a clause that read only
-the row's value would pass a week whose shortfall was never computed, and a
-clause that dropped a failed shadow book would pass a register it cannot see.
+Each is tested against the defect it exists to catch: a reconciler with a blind control arm, a
+shortfall that was never computed, and a shadow book that failed.
 """
 
 from __future__ import annotations
@@ -198,9 +194,7 @@ class TestBrokerReconciliationClause:
         assert "replay" in clause.detail
 
     def test_an_ok_run_whose_control_arm_missed_a_plant_is_unmet(self, store) -> None:
-        """The mutation this clause exists for: a producer that stopped raising
-        on a void cycle writes `status: ok`, and a clause trusting the status
-        would pass a reconciler that cannot see a planted discrepancy."""
+        """Trusting `status: ok` would pass a reconciler that cannot see a planted discrepancy."""
         _week(store, document=_reconciliation(SESSIONS[-1], passed=False, void=False))
         clause = _reconciliation_clause(store)
         assert not clause.met
@@ -326,8 +320,9 @@ class TestExecutionShortfallClause:
         assert "not a producer failure" in clause.detail
 
     def test_a_simulated_window_is_unmet_and_never_graded(self, store) -> None:
-        """`alpha-engine-config-I12685`: simulated fills are never a measured
-        execution, so a window of them reads UNMET naming why."""
+        """Simulated fills are not a measured execution, so a window of them reads UNMET and says
+        why.
+        """
         for day in SESSIONS:
             _put(
                 store,
@@ -440,7 +435,7 @@ class TestShadowBooksClause:
         assert shadow_books_key("2026-09-11") in clause.detail
 
     def test_ruled_controls_beside_advanced_challengers_are_met(self, store) -> None:
-        """alpha-engine-config-I12021: the clause requires books of challengers only."""
+        """The clause requires books of challengers only."""
         controls = _register_controls(store, "control_null_s", "control_planted_s")
         _put(store, TRADER_EVIDENCE_KEY, _evidence(self.SERVED))
         books = [_control(controls[0]), _control(controls[1]), _book(ARM), _book(CHALLENGER)]
@@ -473,15 +468,12 @@ def _dated_shadow_doc(day: str, days: list[str], *, skip: str | None = None) -> 
 
 
 class TestShadowBooksAreReadAtTheirSettlementLag:
-    """C29 (2026-10-03 run), `alpha-engine-config-I10653`: the book for ``D`` is
-    advanced only after ``D+1`` closes and the box runs it the morning after, so
-    the evening reading of ``D`` finds ``D-2`` at the newest. Before this the
-    clause asked for `shadow_books/{D}.json`, which no reading of ``D`` could find.
+    """The book for ``D`` is advanced the morning after ``D+1`` closes, so in the evening of ``D``
+    the newest is ``D-2``.
     """
 
-    #: Evening of Friday 2026-09-11 on the box schedule: the 09-10 session
-    #: (09-11 10:45 ET, bound to the last closed session) has served 09-10, and
-    #: the 09-11 11:00 ET shadow-book run advanced 09-09's book as of 09-10.
+    #: Evening of Friday 2026-09-11: 09-10 has been served, and the 11:00 ET run advanced 09-09's
+    #: book.
     SERVED = ["2026-09-08", "2026-09-09", "2026-09-10"]
     ADVANCED = ["2026-09-08", "2026-09-09"]
 
@@ -575,13 +567,11 @@ class TestRegistration:
 class TestFaultFive:
     def test_fault_five_is_scripted_and_recordable(self) -> None:
         assert RECONCILIATION_FAULT in SCRIPTED_FAULTS
-        # Fault 5 plus its sibling, the fire drill (`alpha-engine-config-I10650`).
+        # Fault 5 plus the fire drill.
         assert len(SCRIPTED_FAULTS) == 6
 
     def test_phase_two_still_grades_its_own_four(self, store) -> None:
-        """Fault 5 is a phase-4 gate. Phase 2's reading is in flight, and a
-        fifth member would move its denominator onto a deliverable it never
-        owned."""
+        """Fault 5 belongs to phase 4 and must not change phase 2's denominator."""
         assert RECONCILIATION_FAULT not in PHASE2_SCRIPTED_FAULTS
         assert len(PHASE2_SCRIPTED_FAULTS) == 4
         clause = gate_module._clause_fault_injection_against_scheduled_path(store)

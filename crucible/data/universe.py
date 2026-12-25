@@ -1,62 +1,21 @@
 """The declared universe a data job measures its coverage against.
 
-`run_daily` and `run_weekly` REFUSE to run without ``expected_symbols``: the
-coverage floor cannot fire with no denominator, and a denominator derived
-from whatever the source returned always reads 1.0 (the 901-of-903 class).
-That refusal is correct and stays. What it left open, measured 2026-09-04 on
-the first spot box that got as far as the runner, is that nothing on a
-SCHEDULED invocation ever supplied the denominator: the dispatcher passes
-``{"job": "data.daily"}``, the weekly arc's `Stage.argv` carries no
-``--symbols``, and a 903-name list is not something a schedule can type. So
-every scheduled data job — and the first stage of every weekly arc — failed
-by construction with `UndeclaredUniverseError`.
+`run_daily` and `run_weekly` REFUSE to run without ``expected_symbols``. When ``--symbols`` is
+absent the membership comes from the document ``CRUCIBLE_UNIVERSE_URI`` names, and is copied into
+the store beside the run so `explain` can name it. The price source's own symbol set is never the
+denominator: a name whose data stopped arriving would leave both sides of the ratio.
+Point-in-time constituents from a provider would replace the document (plan §9.6).
 
-**Two options were weighed** (plan §12 rule 5):
+Two document shapes are accepted, from ``s3://`` or a local path:
 
-(a) **Read the universe from a declared DOCUMENT**, resolved from
-    ``CRUCIBLE_UNIVERSE_URI`` when ``--symbols`` is absent, copied into the
-    store beside the run and recorded as an output so `explain` can name the
-    exact membership every panel was graded against.
-(b) Enumerate the price source's own symbol set at run time. Zero
-    maintenance — and exactly the denominator-equals-source shape the
-    refusal exists to forbid: a name whose data stopped arriving would leave
-    the denominator with the numerator and the floor would never fire.
+* a **membership document**: a JSON object with a non-empty ``tickers`` list of strings;
+* a **pointer**: a JSON object with ``s3_prefix`` and no ``tickers``, naming the prefix whose
+  ``constituents.json`` is the membership document. Followed exactly once.
 
-(a) is built here. The document today is the fleet's live constituents
-artifact — the same membership the v1 trading path declares its own daily
-append against, which is the right denominator for a parallel run. **SOTA**
-is point-in-time constituents from a provider (plan §9.6, phase 5). **Delta:**
-until then this reads a document another system writes; the run records that
-document's digest, so the dependency is visible on every manifest rather than
-implicit.
-
-Two document shapes are accepted, and nothing else:
-
-* a **membership document** — a JSON object with a non-empty ``tickers``
-  list of strings;
-* a **pointer** — a JSON object with ``s3_prefix`` (and no ``tickers``),
-  which names the prefix whose ``constituents.json`` is the membership
-  document. Followed exactly once; a pointer to a pointer is refused.
-
-A local path is accepted for the same shapes, so a laptop replay and a test
-exercise the identical code path as a box (the ``s3://`` branch differs only
-in how bytes are fetched).
-
-**The pointer has one writer, and it is not this repo.**
-``market_data/latest_weekly.json`` is written only by `nousergon-data`'s
-weekly Phase 1 (``weekly_collector._write_manifest``, run by the
-``ne-data-collection-weekly`` schedule at 09:00Z on Saturdays). Nothing in
-this package names the key, so nothing here can be a second writer;
-``tests/test_weekly_universe_pointer.py`` fails the day something does. What
-this repo was missing is ORDERING: the v2 weekly's ``data.weekly`` starts on
-its own schedule (11:00Z) and used to follow whatever the pointer named. On
-2026-10-24 and 2026-10-31 the collector rewrote it 334 s and ~10 min before
-the weekly started (nous-ergon-ops-I2018); had it run late or failed, the
-weekly would have graded last week's universe silently. So a caller that
-knows which week it is grading passes ``expected_date``, and a pointer whose
-``date`` disagrees is refused by name (`StaleUniversePointerError`) rather
-than followed. `data.daily` passes nothing: between Saturdays it
-legitimately reads last Friday's pointer.
+**The pointer has one writer, `nousergon-data`'s weekly Phase 1**, which runs on its own schedule
+before the v2 weekly. So a caller that knows which week it grades passes ``expected_date``, and a
+pointer with another ``date`` is refused by name (`StaleUniversePointerError`). `data.daily`
+passes nothing: between Saturdays it legitimately reads last Friday's pointer.
 """
 
 from __future__ import annotations
@@ -82,43 +41,30 @@ __all__ = [
     "universe_from_argv",
 ]
 
-#: The schema version stamped on the store copy a data job writes beside its
-#: run. Bumped when the document's shape changes, never for a membership change.
+#: Stamped on the store copy a data job writes beside its run. Bumped when the document's shape
+#: changes.
 DECLARED_UNIVERSE_SCHEMA_VERSION = "declared_universe.v1"
 
-#: The membership list's field name in the source document, and the file a
-#: pointer's prefix is joined with. Both are the constituents artifact's own
-#: contract, restated here once.
+#: The constituents artifact's own field names and the file a pointer's prefix is joined with.
 _TICKERS_FIELD = "tickers"
 _POINTER_FIELD = "s3_prefix"
-#: The pointer's own week label, written by its sole writer beside
-#: ``s3_prefix`` (`nousergon-data` ``weekly_collector._write_manifest``).
+#: The pointer's own week label, written beside ``s3_prefix``.
 _POINTER_DATE_FIELD = "date"
 _POINTER_TARGET = "constituents.json"
 
 
 class MalformedUniverseError(ValueError):
-    """The declared-universe document was read and is not a universe.
-
-    Distinct from `UndeclaredUniverseError` (nothing was declared) and from a
-    fetch failure (the document could not be read): this one was read and
-    says nothing usable. A run must fail on it, never fall back to the
-    source's own symbol set — that fallback is option (b) above, by the back
-    door.
+    """The declared-universe document was read and is not a universe. A run must fail on it, never
+    fall back to the source's own symbol set.
     """
 
 
 class DanglingUniversePointerError(FileNotFoundError):
     """A pointer was read and names a target that does not exist.
 
-    A data-pointer fault, not a crash and not a malformed document: the
-    producer advanced the pointer to a prefix it never wrote
-    ``constituents.json`` into (alpha-engine-config-I12410 — a weekly Phase 1
-    whose constituents collector failed). It used to surface as a raw
-    ``botocore`` ``NoSuchKey`` naming only the target, which read as a crash
-    in this repo; it carries BOTH keys so the fault is attributable to the
-    pointer's writer from the message alone. A ``FileNotFoundError`` so any
-    caller already treating a missing document as missing still does.
+    The producer advanced the pointer to a prefix it never wrote ``constituents.json`` into.
+    Carries BOTH keys, so the message points at the pointer's writer. A ``FileNotFoundError`` so
+    callers that treat a missing document as missing still do.
     """
 
     def __init__(self, pointer_uri: str, target_uri: str) -> None:
@@ -134,15 +80,8 @@ class DanglingUniversePointerError(FileNotFoundError):
 class StaleUniversePointerError(MalformedUniverseError):
     """A pointer was read and names a different week than the caller is grading.
 
-    nous-ergon-ops-I2018 / alpha-engine-config-I13065. The weekly pointer is
-    written by `nousergon-data`'s weekly Phase 1 on its own schedule, and the
-    v2 ``data.weekly`` reads it on another, with nothing ordering the two. A
-    pointer still dated last week means the collector has not advanced it
-    (late, failed, or refused its own advance); following it would grade this
-    week against last week's membership and report nothing wrong. Carries
-    both dates and the pointer URI so the message alone says which writer to
-    look at. A `MalformedUniverseError` because the run must fail on it the
-    same way, never fall back.
+    The collector has not advanced it, and following it would silently grade this week against
+    last week's membership. Carries both dates and the pointer URI.
     """
 
     def __init__(self, pointer_uri: str, pointer_date: object, expected_date: str) -> None:
@@ -170,10 +109,8 @@ class DeclaredUniverse:
     origin: str
 
     def record(self, ctx: RunContext) -> str:
-        """Copy the membership into the store beside the run and record it
-        as an output, so `explain` names the exact denominator.
-
-        Returns the store key written.
+        """Copy the membership into the store beside the run and record it as an output, so
+        `explain` names the exact denominator. Returns the store key written.
         """
         key = declared_universe_key(ctx.trading_day.isoformat())
         document = {
@@ -185,10 +122,8 @@ class DeclaredUniverse:
             "count": len(self.symbols),
             "symbols": list(self.symbols),
         }
-        # `alpha-engine-config-I10045` row 10: validated against
-        # `crucible.models.DeclaredUniverseDocument` before it is written — a
-        # producer that could emit a `count`/`symbols` mismatch would defeat
-        # the whole point of a declared denominator.
+        # Validated before it is written: a `count`/`symbols` mismatch would defeat a declared
+        # denominator.
         DeclaredUniverseDocument.model_validate(document)
         payload = json.dumps(document, indent=2, sort_keys=True).encode("utf-8")
         ctx.record_output(key, payload, schema_version=DECLARED_UNIVERSE_SCHEMA_VERSION)
@@ -205,8 +140,8 @@ def _normalise(raw: object, *, where: str) -> tuple[str, ...]:
     items = cast(list[object], raw)
     cleaned = {s.strip().upper() for s in items if isinstance(s, str) and s.strip()}
     if len(cleaned) != len({s for s in items if isinstance(s, str) and s.strip()}):
-        # Two spellings of one symbol would count twice in the denominator
-        # and once in the numerator, so the ratio could never reach 1.0.
+        # Two spellings of one symbol would count twice in the denominator and once in the
+        # numerator.
         raise MalformedUniverseError(f"{where}: duplicate symbols after normalisation")
     non_strings = [s for s in items if not isinstance(s, str) or not s.strip()]
     if non_strings:
@@ -220,8 +155,8 @@ def _normalise(raw: object, *, where: str) -> tuple[str, ...]:
 def universe_from_argv(raw: str) -> DeclaredUniverse:
     """The ``--symbols AAA,BBB`` form, with the same normalisation and the
     same provenance shape as a document."""
-    # A stray comma on a command line is not a malformed document; a
-    # non-string entry in a document is. Only the argv form drops empties.
+    # A stray comma on a command line is not a malformed document, so only the argv form drops
+    # empties.
     symbols = _normalise([s for s in raw.split(",") if s.strip()], where="--symbols")
     return DeclaredUniverse(
         symbols=symbols,
@@ -261,12 +196,9 @@ def _read_s3(uri: str) -> bytes:
         s3 = cast(_Boto3, boto3)
         return s3.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
     except ClientError as exc:
-        # A missing object reads as missing — the same `FileNotFoundError` the
-        # local branch raises — so a pointer's dangling target is recognisable
-        # by one type whichever branch fetched it. Anything else (denied,
-        # throttled) is not "missing" and propagates unchanged.
-        # botocore has no installed type information; this is its documented
-        # JSON-like error response boundary.
+        # A missing object raises the same `FileNotFoundError` the local branch does, so a dangling
+        # target is one type. Denied or throttled is not "missing" and propagates unchanged.
+        # botocore ships no types; this is its documented error shape.
         response = cast(dict[str, object], exc.response)
         error = response.get("Error")
         code = cast(dict[str, object], error).get("Code") if isinstance(error, dict) else None
@@ -288,10 +220,8 @@ def _sibling(uri: str, prefix: str) -> str:
     if uri.startswith("s3://"):
         bucket = uri.removeprefix("s3://").partition("/")[0]
         return f"s3://{bucket}/{target}"
-    # Local: the pointer's `s3_prefix` is relative to the bucket root, which
-    # for a local fixture is the directory holding the pointer's own
-    # top-level prefix. The pointer lives at `<root>/<prefix-head>/<name>`,
-    # so the root is two levels up from the file.
+    # Local: the pointer lives at `<root>/<prefix-head>/<name>`, and its `s3_prefix` is relative to
+    # `<root>`.
     root = Path(uri).expanduser().resolve().parent.parent
     return str(root / target)
 
@@ -305,17 +235,12 @@ def load_declared_universe(
 ) -> DeclaredUniverse:
     """Resolve ``uri`` to a universe, following a pointer at most once.
 
-    ``read`` is the fetch seam a test supplies; production reads S3 or a
-    local path by scheme. Every failure raises — a universe that could not
-    be read is a run that cannot grade coverage, and `run_daily` must see it
-    as such rather than as ``None``.
+    ``read`` is the fetch seam a test supplies; production reads S3 or a local path by scheme.
+    Every failure raises.
 
-    ``expected_date`` (ISO ``YYYY-MM-DD``) is the week the caller grades. When
-    given and ``uri`` is a POINTER, the pointer's ``date`` must equal it, or
-    `StaleUniversePointerError` is raised before the target is fetched; a
-    pointer with no ``date`` is refused the same way, since it cannot show it
-    is this week's. A membership document (no pointer) carries no week to
-    compare and is unaffected. ``None`` keeps the undated behaviour.
+    ``expected_date`` (ISO ``YYYY-MM-DD``) is the week the caller grades. When given and ``uri``
+    is a POINTER, a different or missing ``date`` raises `StaleUniversePointerError` before the
+    target is fetched. A membership document carries no week and is unaffected.
     """
     fetch = read or _read
     if not uri:

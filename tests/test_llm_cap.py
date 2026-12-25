@@ -1,20 +1,6 @@
-"""The per-weekly-run LLM spend cap: declared, enforced, and never overspent.
-
-Plan §2 row 3. The clause is not "a cap exists" — it is that *a run which
-would exceed it FAILS rather than overspending*, so the tests that matter here
-assert what did NOT happen: no provider was constructed, no cost was recorded,
-and the manifest says `failed` with the cap in its reason.
-
-Three ceilings are exercised separately because they failed separately. The
-per-call ceiling used to LOWER the reservation rather than refuse the call —
-`reserve(min(estimate, site.max_usd_per_call))` admitted a $100 call against
-$0.05 of headroom — and the actual cost was booked with no re-check at all, so
-a run finished `ok` having spent $9.85 against a declared $5.00 cap. The test
-that was supposed to cover the first computed the same `min` in its own body
-(`cap.reserve(min(1.0, cheap.max_usd_per_call), ...)`), which asserts the
-implementation against itself and passes for any implementation of it. It is
-replaced below by tests that go through `call()` — the only door — and that
-fail against the shape they describe.
+"""The weekly LLM spend cap: a run that would exceed it fails instead of overspending. The tests
+check what did not happen (no provider built, no cost recorded) and go through `call()`, the only
+way to reach a model.
 """
 
 from __future__ import annotations
@@ -68,10 +54,9 @@ class TestDeclaration:
         assert resolved.origins["llm_cap_usd"] == "environ:CRUCIBLE_LLM_CAP_USD"
 
     def test_the_untouched_default_is_machine_checkably_unmeasured(self) -> None:
-        """alpha-engine-config-I9778: the docstring beside `DEFAULT_LLM_CAP_USD`
-        already said this in prose ("A declared ceiling, not a measurement");
-        this is the field a manifest or a report can be compared against
-        instead of trusting the comment."""
+        """The default cap is declared, not measured, and a manifest or report can read that from a
+        field.
+        """
         from crucible.llm import DEFAULT_LLM_CAP_USD_MEASURED
 
         assert DEFAULT_LLM_CAP_USD_MEASURED is False, (
@@ -84,13 +69,9 @@ class TestDeclaration:
         assert resolved.to_dict()["llm_cap_usd_measured"] is False
 
     def test_an_operator_override_does_not_read_as_measured(self, monkeypatch) -> None:
-        """`alpha-engine-config-I9823` review: an operator ASSERTING a number
-        is not the same fact as the number having been MEASURED from a
-        phase-5 cost-sink cycle, and conflating them let an operator flip
-        `llm_cap_usd_measured` at will — including by re-declaring the
-        identical $5.00 default through the env var. `llm_cap_usd_measured`
-        now tracks `DEFAULT_LLM_CAP_USD_MEASURED` only; the override's own
-        provenance is still recorded, verbatim, in `origins["llm_cap_usd"]`."""
+        """An operator's number is not a measurement: the flag tracks only
+        `DEFAULT_LLM_CAP_USD_MEASURED`, and the override is recorded in `origins["llm_cap_usd"]`.
+        """
         monkeypatch.setenv("CRUCIBLE_LLM_CAP_USD", "1.25")
         resolved = settings()
         assert resolved.llm_cap_usd_measured is False
@@ -99,9 +80,7 @@ class TestDeclaration:
     def test_declaring_the_identical_default_through_the_env_var_stays_unmeasured(
         self, monkeypatch
     ) -> None:
-        """The exact scenario the review demonstrated: re-asserting the same
-        $5.00 number via `CRUCIBLE_LLM_CAP_USD` must not make the flag say
-        `True` — an identical number is still not a measurement."""
+        """Setting the same number through `CRUCIBLE_LLM_CAP_USD` is still not a measurement."""
         from crucible.llm import DEFAULT_LLM_CAP_USD
 
         monkeypatch.setenv("CRUCIBLE_LLM_CAP_USD", f"{DEFAULT_LLM_CAP_USD:.2f}")
@@ -139,7 +118,7 @@ class TestEnforcement:
         assert cap.headroom_usd() == pytest.approx(0.15)
 
     def test_record_refuses_to_book_an_overrun_in_silence(self) -> None:
-        """The cost IS booked — the money is gone — and then it raises."""
+        """The cost is booked, because the money is gone, and then it raises."""
         cap = SpendCap(cap_usd=5.0, spent_usd=0.0)
         reserved = cap.reserve(0.01, callsite_id="test.cap_probe")
         with pytest.raises(LlmSpendOverrun, match="0.0100"):
@@ -155,9 +134,9 @@ class TestEnforcement:
         assert cap.spent_usd == pytest.approx(1.05)
 
     def test_the_run_fails_and_the_provider_is_never_reached(self, tmp_path) -> None:
-        """The whole clause in one assertion set: `failed`, the cap named in
-        the reason, zero cost, no llm_calls row, and a client factory that
-        would have raised if the refusal had come one line too late."""
+        """The run is `failed` with the cap in its reason, no cost and no llm_calls row; the client
+        factory raises if the refusal comes too late.
+        """
         store = LocalStore(tmp_path)
         reached: list[str] = []
 
@@ -209,17 +188,13 @@ class TestEnforcement:
         [
             "claude-opus-4",
             "gpt-5",
-            # The five the nine-entry substring DENYLIST let straight through.
-            # Each of these reached a provider under the old shape; under an
-            # allowlist of the router's declared groups they are refused by
-            # membership, and so is the next vendor nobody has heard of yet.
+            # Model ids a list of forbidden name fragments would let through.
             "grok-4",
             "qwen3-max",
             "command-r-plus",
             "nova-pro",
             "kimi-k2",
-            # Not model ids at all — a base url and a provider name, neither
-            # of which a list of model-name fragments can see.
+            # Not model ids at all: a base URL and a provider name.
             "https://api.example.com/v1",
             "openrouter",
         ],
@@ -244,10 +219,9 @@ class TestEnforcement:
             run_job("report", body, store=store, trading_day=DAY, now=NOW, transient_retry=False)
 
     def test_the_allowlist_reads_the_router_rather_than_restating_it(self) -> None:
-        """A second copy of the router's groups is the copy that drifts, so
-        the registry's own declared groups are READ through
-        `krepis.router.registry_groups()`; the callsite registry file
-        declares only the classes this deployment serves beyond them."""
+        """Groups come from `krepis.router.registry_groups()`, since a copy would drift; the
+        callsite file declares only the extra classes.
+        """
         from krepis.router import registry_groups
 
         from crucible.llm import _capability_classes, load_capability_classes
@@ -260,12 +234,9 @@ class TestEnforcement:
         )
 
     def test_ultra_is_askable_and_mid_is_not(self) -> None:
-        """alpha-engine-config-I9971: the OLD approximation (a union of
-        `krepis.router.TIER_GROUPS`'s keys and values) admitted `mid` — a
-        complexity TIER, never a registry group — and dropped `ultra`, a
-        real registry group serving the fleet's Director and a phase-5
-        judge. `registry_groups()` reads the registry's own declared set,
-        so this must invert."""
+        """`ultra` is a registry group and `mid` is only a tier name; an allowlist built from
+        `TIER_GROUPS` gets both wrong.
+        """
         from crucible.llm import _capability_classes
 
         allowed = _capability_classes()
@@ -273,9 +244,7 @@ class TestEnforcement:
         assert "mid" not in allowed
 
     def test_mid_is_refused_at_the_call_boundary(self, tmp_path) -> None:
-        """The tier name `mid` must be refused by membership before it ever
-        reaches the router — not admitted here and left to fail downstream
-        at `capability_group`/the router edge."""
+        """`mid` must be refused here, not admitted and left to fail at the router."""
         store = LocalStore(tmp_path)
 
         def body(ctx):
@@ -295,18 +264,9 @@ class TestEnforcement:
     def test_an_unresolvable_registry_degrades_rather_than_crashing_import(
         self, monkeypatch, tmp_path
     ) -> None:
-        """`_capability_classes()` now reads `krepis.router.registry_groups()`,
-        which RAISES `FileNotFoundError` when no registry is reachable — the
-        correct contract for `registry_groups()` itself (an empty tuple would
-        make every membership check vacuously pass). But this function runs
-        at MODULE IMPORT (`LLM_CALLSITE_REGISTRY = load_registry()`), and
-        most environments that import `crucible.llm` — CI, a laptop outside
-        the private `alpha-engine-config` checkout — have no registry
-        reachable at all. Propagating the raise would make the package
-        unimportable there. It must instead degrade to the classes
-        `llm_callsites.yaml` declares on its own (registry-independent) and
-        defer the "not a router capability class" refusal to the point a
-        registry group is actually asked for."""
+        """The allowlist is read at import, and CI has no registry. It must fall back to the classes
+        in `llm_callsites.yaml` and refuse a registry group only when one is asked for.
+        """
         import crucible.llm as llm
         from crucible.llm import load_capability_classes
 
@@ -322,11 +282,8 @@ class TestEnforcement:
             llm._capability_classes.cache_clear()
 
     def test_a_registry_row_naming_an_undeclared_class_is_refused_at_load(self, tmp_path) -> None:
-        """The allowlist binds the REGISTRY too, not only the call.
-
-        A row could otherwise declare `capability_class: gpt-5`, and the
-        refusal would only fire at the call — after the row had passed review
-        as a registered, attributable call site.
+        """Otherwise a row with `capability_class: gpt-5` would pass review and fail only when
+        called.
         """
         import crucible.llm as llm
 
@@ -358,14 +315,8 @@ class TestEnforcement:
                 llm._capability_classes.cache_clear()
 
     def test_an_estimate_above_the_site_ceiling_is_REFUSED_not_shrunk(self, tmp_path) -> None:
-        """The E1 reproduction, as a test.
-
-        Measured against the shape this replaces: a $100 estimate at a site
-        with a $0.01 ceiling and $0.05 of headroom was ADMITTED, because
-        `reserve(min(estimate, ceiling))` shrank the reservation to something
-        that fit; the provider was constructed, the call billed $4.90, and the
-        run ended `ok` with the week at $9.85 against a $5.00 cap. Every
-        assertion below is false under that shape.
+        """Shrinking the reservation to the ceiling would admit a $100 estimate against $0.05 of
+        headroom.
         """
         store = LocalStore(tmp_path)
         cheap = CallSite(
@@ -405,11 +356,8 @@ class TestEnforcement:
         assert manifest["llm_calls"] == []
 
     def test_admission_is_on_the_site_ceiling_not_on_the_estimate(self) -> None:
-        """A cheap estimate does not buy a call whose worst case does not fit.
-
-        The ceiling is the largest bill the call may produce, so the cap is
-        checked against it. Admitting on an optimistic estimate is a cap
-        crossed every time an estimate is low.
+        """The ceiling is the largest bill a call may produce; admitting on the estimate would cross
+        the cap whenever an estimate is low.
         """
         site = CallSite("x", "p", "high", max_usd_per_call=0.40, owner="t")
         cap = SpendCap(cap_usd=1.0, spent_usd=0.80)
@@ -422,13 +370,7 @@ class TestEnforcement:
     def test_a_bill_above_the_admitted_ceiling_fails_the_run_and_is_recorded(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The second half of E1: the actual cost was never re-checked.
-
-        A provider that bills past the site ceiling used to be booked into
-        `spent_usd` and returned; the run finished `ok`. Now the call lands in
-        the manifest — the money is spent and the artifact says so — and the
-        run fails.
-        """
+        """The money is already spent, so the call is recorded in the manifest and the run fails."""
         store = LocalStore(tmp_path)
         site = CallSite("test.cap_probe", "p", "high", max_usd_per_call=0.10, owner="t")
         cap = SpendCap(cap_usd=5.00)
@@ -443,12 +385,8 @@ class TestEnforcement:
         class _Result:
             model = "router:high:primary"
             usage = _Usage()
-            # The call-time facts `krepis.llm.LLMResult` declares
-            # (`alpha-engine-config-I10006`). Carried on the stub with the
-            # real dataclass's own defaults — the adapter reads them as
-            # attributes rather than with a `getattr` default, so a stub
-            # missing them raises here instead of recording a plausible
-            # `false` on every call.
+            # Fields of `krepis.llm.LLMResult` with its own defaults. The adapter reads them as
+            # attributes, so a stub without them raises.
             fallback_used = False
             served_deployment = "router:high:primary"
 
@@ -459,10 +397,8 @@ class TestEnforcement:
         def factory(*args, **kwargs):
             return _Client()
 
-        # The router edge is stubbed at the adapter's own two imports rather
-        # than at a network boundary: this test is about what the cap does
-        # with a bill, and reaching a real router would make it a test of
-        # registry permissions instead.
+        # The router is stubbed at the adapter's own imports: this tests the cap, not registry
+        # access.
         monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
         monkeypatch.setattr("krepis.router.resolve_group_spec", lambda *a, **k: (object(), {}))
         monkeypatch.setattr("krepis.router.route_is_degraded", lambda _route: False)
@@ -540,9 +476,7 @@ class TestWindow:
         assert ok["status"] == "OK" and ok["value"] == 0.0
 
     def test_the_cap_metric_publishes_whether_the_cap_was_measured(self) -> None:
-        """`alpha-engine-config-I9823`: the flag reaches an artifact now —
-        the run's own `llm_spend_usd` metric — rather than only
-        `Settings.to_dict()`, which nothing in this package read."""
+        """The run's `llm_spend_usd` metric carries the flag, so it reaches an artifact."""
         declared = cap_metric(SpendCap(cap_usd=5.0), now=NOW, source_path="runs/")
         assert declared["cap_usd_measured"] is False
         assert "declared, not measured" in declared["status_reason"]
@@ -555,15 +489,11 @@ class TestWindow:
 
 
 class TestPaceAtCallTime:
-    """`alpha-engine-config-I9977`: the reading `spend_pace`'s own docstring
-    promises ("we were ahead of pace on Tuesday") consulted where it can still
-    change an outcome — inside `call`, on the same `SpendCap` admission just
-    used — not only after every call of the week has already billed.
+    """`call` checks spend pace while it can still change the outcome, not after the week is
+    billed.
     """
 
-    #: A tight per-call ceiling so `cap.spent_usd + reserved_usd` (the
-    #: worst-case reading `call` evaluates pace against) is easy to compute
-    #: by hand in each test below.
+    #: A small per-call ceiling keeps the worst-case spend in each test easy to compute by hand.
     _PACE_SITE = CallSite(
         callsite_id="test.pace_probe",
         purpose="exercise the call-time pace reading without a provider",
@@ -599,10 +529,7 @@ class TestPaceAtCallTime:
 
     def _call_once(self, *, cap: SpendCap, now: dt.datetime, tmp_path, monkeypatch) -> list[dict]:
         store = LocalStore(tmp_path)
-        # The router edge is stubbed at the adapter's own two imports, same
-        # as `TestEnforcement.test_a_bill_above_the_admitted_ceiling_...`:
-        # this is a test of the pace reading, not of a real router or
-        # provider.
+        # The router is stubbed at the adapter's own imports: this tests the pace reading only.
         monkeypatch.setattr("krepis.router.resolve_group_spec", lambda *a, **k: (object(), {}))
         monkeypatch.setattr("krepis.router.route_is_degraded", lambda _route: False)
         monkeypatch.setattr("krepis.llm.LLMClient", lambda *a, **k: self._free_client_factory())
@@ -627,9 +554,8 @@ class TestPaceAtCallTime:
     def test_a_front_loaded_burst_is_flagged_early_in_the_window(
         self, tmp_path, monkeypatch
     ) -> None:
-        # spent 3.49 + this call's 0.01 ceiling = 3.50 worst-case against a
-        # $5.00 cap -> used_frac=0.70; one day into a 7-day window ->
-        # elapsed_frac~=0.143; overrun~=0.557, well past PACE_OVERRUN_MARGIN.
+        # Worst case 3.49 + 0.01 = 3.50 of $5.00, so used_frac=0.70. One day into 7 gives
+        # elapsed_frac~=0.143 and overrun~=0.557, well past PACE_OVERRUN_MARGIN.
         monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
         cap = SpendCap(cap_usd=5.0, spent_usd=3.49, anchor=self._ANCHOR)
         metrics = self._call_once(
@@ -648,9 +574,8 @@ class TestPaceAtCallTime:
     def test_the_identical_spend_late_in_the_window_is_not_flagged(
         self, tmp_path, monkeypatch
     ) -> None:
-        # Same $3.50 worst-case spend, same $5.00 cap (used_frac=0.70), but
-        # now 6.5 of the 7 days have elapsed -> elapsed_frac~=0.929 >
-        # used_frac, so the run is BEHIND pace, not ahead of it.
+        # The same used_frac=0.70, but 6.5 of 7 days have elapsed (~0.929), so the run is behind
+        # pace.
         monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
         cap = SpendCap(cap_usd=5.0, spent_usd=3.49, anchor=self._ANCHOR)
         metrics = self._call_once(
@@ -665,14 +590,8 @@ class TestPaceAtCallTime:
     def test_a_trivial_spend_seconds_into_the_window_is_not_flagged(
         self, tmp_path, monkeypatch
     ) -> None:
-        """The early-window case `PACE_OVERRUN_MARGIN` exists for: a naive
-        `pace.exceeded` (`overrun > 0`) is TRUE here too — spending anything
-        at all one minute into a 7-day window is, by the raw linear-pace
-        arithmetic, "ahead of pace" — but it is not a materially ahead-of-pace
-        reading, and writing an artifact for it every week would be exactly
-        the fixed-threshold noise `spend_pace`'s own docstring exists to
-        replace. Deliberate handling: `call` only writes the artifact once
-        `pace.overrun` clears `PACE_OVERRUN_MARGIN`.
+        """Any spend a minute into the week is ahead of a linear pace, so `call` writes the artifact
+        only when `pace.overrun` passes `PACE_OVERRUN_MARGIN`.
         """
         monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
         cap = SpendCap(cap_usd=5.0, spent_usd=0.0, anchor=self._ANCHOR)
@@ -687,10 +606,9 @@ class TestPaceAtCallTime:
         assert pace_rows == [], "a trivial early reading does not clear the materiality margin"
 
     def test_a_cap_with_no_anchor_gets_no_pace_reading(self, tmp_path, monkeypatch) -> None:
-        """An opt-out, not a failure: `SpendCap.anchor` is `None` by default,
-        and `call` does not fabricate a pace reading for a cap that never
-        declared a weekly window to pace against. Cap enforcement itself is
-        unaffected — this only concerns the pace artifact."""
+        """With no anchor there is no window to pace against, so no artifact is written; the cap
+        still applies.
+        """
         monkeypatch.setenv("KREPIS_EXEC_CONTEXT", "ci")
         cap = SpendCap(cap_usd=5.0, spent_usd=3.49)
         metrics = self._call_once(

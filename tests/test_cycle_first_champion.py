@@ -1,20 +1,8 @@
-"""A first champion is won on evidence, in `experiment.grade`.
+"""A slot with no champion wins its first one on evidence, in `experiment.grade`.
 
-`alpha-engine-config-I9759` gave a slot with no champion a first champion
-won on evidence rather than seated on the library's §9.1 cold start, by
-substituting §10.1's NULL control as the baseline incumbent before calling
-`nousergon_lib.arena.engine.run_cycle`. That substitution lived inside
-`crucible.promote.run_promotion`, which called `run_cycle` itself.
-
-`alpha-engine-config-I10679` removed promote's `run_cycle` call — promote
-now acts on the cycle `experiment.grade` already computed — and the
-substitution went with it, leaving no slot able to win a first champion:
-grade produced a raw `bootstrap` decision and `promote` refused it.
-
-`alpha-engine-config-I10687` moves the substitution to the one writer that
-computes the cycle, `crucible.slots.cycle.run_grade`. These tests pin the
-WIN, the exemption that makes it possible, the record that makes it
-readable, and the regression that the baseline is never itself promoted.
+`crucible.slots.cycle.run_grade` puts the null control in as the baseline incumbent, so a real
+arm must beat it. The baseline is exempt from the control veto, is recorded as a substitute, and
+is never itself promoted.
 """
 
 from __future__ import annotations
@@ -50,11 +38,9 @@ def _control_ids(slot: str) -> dict[str, str]:
 
 
 class TestBaselineControlArm:
-    """The baseline is matched on the control's KIND, never on the
-    register's `control` flag — the flag says *whether* an arm is a control
-    and this needs *which kind*. The PLANTED control must never be the
-    baseline: it ranks on the realized forward return, so an arm that merely
-    beat it would still be a look-ahead-relative measurement."""
+    """The baseline is chosen by the control's kind, not the register's `control` flag. Never the
+    planted control: it ranks on realized forward returns, so beating it proves nothing.
+    """
 
     def test_the_null_control_is_the_baseline(self) -> None:
         spec = get_slot("u")
@@ -69,9 +55,9 @@ class TestBaselineControlArm:
         assert baseline_control_arm(spec, series_by_arm) is None
 
     def test_an_unscored_null_control_is_no_baseline(self) -> None:
-        """A slot with nothing scored yet is not an error, it is an empty
-        slot: `None` here, and the engine answers it with its own stated
-        reason rather than this function inventing a substitute."""
+        """Nothing scored yet means an empty slot, not an error; the engine states its own
+        reason.
+        """
         assert baseline_control_arm(get_slot("u"), {}) is None
 
     def test_the_baseline_kind_is_the_null_control(self) -> None:
@@ -95,9 +81,9 @@ def _pointer(slot: str, arm_id: str, *, as_of: str) -> ChampionPointer:
 
 
 class TestRunGradeSubstitutesTheBaseline:
-    """The integration seam, reusing `tests/test_cycle_incumbent.py`'s shape:
-    produce a few U-slot decision days, grade with and without a seated
-    champion, and assert on the cycle the job itself emitted."""
+    """Produce a few U-slot decision days, grade with and without a seated champion, and check the
+    cycle.
+    """
 
     def _grade(self, store, source, strategy_dir, cycle_date, tmp_path, *, seed_champion: bool):
         settings = Settings(
@@ -137,10 +123,7 @@ class TestRunGradeSubstitutesTheBaseline:
     def test_a_cold_slot_grades_against_the_null_control_not_a_cold_start(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """RED before `alpha-engine-config-I10687`: `run_grade` called
-        `run_cycle` with `incumbent=None`, so the library took §9.1 and the
-        decision read `bootstrap` — the one pointer kind §6 rejects by name.
-        """
+        """With `incumbent=None` the library decides `bootstrap`, which promotion refuses."""
         result, cycle = self._grade(
             store, source, strategy_dir, cycle_date, tmp_path, seed_champion=False
         )
@@ -152,9 +135,7 @@ class TestRunGradeSubstitutesTheBaseline:
     def test_the_cycle_records_that_the_incumbent_was_a_substituted_baseline(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """Transparency (`principles.md` §2.1): a reader of the artifact can
-        tell a slot that GRADED AGAINST NOISE from one that graded against a
-        seated champion, without reconstructing it from the arm id."""
+        """A reader can tell a slot graded against noise from one graded against a champion."""
         result, cycle = self._grade(
             store, source, strategy_dir, cycle_date, tmp_path, seed_champion=False
         )
@@ -168,10 +149,9 @@ class TestRunGradeSubstitutesTheBaseline:
     def test_the_baseline_is_exempt_from_the_control_veto(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """It has to be ELIGIBLE to be the incumbent: the engine forces the
-        pointer off an incumbent that fails a precondition, which would turn
-        a cold slot's first cycle into an unbarred promotion of whatever
-        ranked first. The PLANTED control is never exempt."""
+        """An ineligible incumbent would force the pointer to whatever ranked first. The planted
+        control is never exempt.
+        """
         _, cycle = self._grade(
             store, source, strategy_dir, cycle_date, tmp_path, seed_champion=False
         )
@@ -184,10 +164,7 @@ class TestRunGradeSubstitutesTheBaseline:
     def test_the_baseline_is_never_itself_promoted(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """Regression for §10.1 under the exemption. A challenger is never
-        compared to itself, so `moved` is false whenever the baseline
-        "wins"; and the baseline stays out of the promotable pool, so no
-        later job can seat it either."""
+        """`moved` is false when the baseline wins, and it stays out of the promotable pool."""
         result, cycle = self._grade(
             store, source, strategy_dir, cycle_date, tmp_path, seed_champion=False
         )
@@ -205,10 +182,7 @@ class TestRunGradeSubstitutesTheBaseline:
     def test_a_seated_champion_is_still_the_incumbent_and_the_null_is_vetoed(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """The substitution applies ONLY when there is no champion
-        (`alpha-engine-config-I10686` made the real read work; this must not
-        displace it), and with a champion seated the null control is a
-        control again — vetoed like any other."""
+        """The substitution applies only when the slot has no champion."""
         seeded = load_arm_specs("u", strategy_dir=strategy_dir)[0].arm_id
         _, cycle = self._grade(
             store, source, strategy_dir, cycle_date, tmp_path, seed_champion=True

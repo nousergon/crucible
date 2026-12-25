@@ -1,30 +1,7 @@
-"""The morning report's guards — `alpha-engine-config-I9896`, `-I9921`,
-`-I10123`.
-
-What is asserted here is what would make the report WORSE THAN NOTHING,
-which is the state it replaces: Brian believed a 6am PT report existed for
-weeks while nothing sent one (I9896), then that the six-section message it
-grew into was legible (I9921 — it was not, per Brian 2026-09-06: "the
-telegram message is not legible, too much information and its not formatted
-cleanly"). Since I10123 there are two documents:
-
-* `render_full_update` — everything the old six sections carried, now as
-  Markdown posted to the rolling `[v2 board] daily update` tracker issue;
-* `render_message` — the short Telegram headline that links to it.
-
-Failure modes asserted:
-
-* **A stale board reported as current**, in EITHER document.
-* **"Nothing moved" over a comparison that failed.**
-* **A delivery that did not happen, recorded as one.**
-* **An invented acceptance count.**
-* **A progress narrative.**
-* **The headline sent before its link exists**, or sent at all when the
-  tracker post failed.
-* **A second rolling issue picked silently**, or the wrong one commented on.
-
-Fixed date literals throughout (`crucible/AGENTS.md`, "a test whose subject
-moves with the clock stops testing the same thing").
+"""The morning report: a full Markdown update posted to the rolling tracker issue, and a short
+Telegram headline that links to it. The failures guarded against are the ones that make a
+report worse than none: a stale board shown as current, a failed comparison read as "nothing
+moved", a delivery recorded that never happened, or a headline sent without its link.
 """
 
 from __future__ import annotations
@@ -95,9 +72,9 @@ TRACKER_REPO = "nousergon/system-ops"
 
 
 def _message_output(manifest: dict) -> dict:
-    """The delivered HEADLINE's output row (`message.txt`), by suffix rather
-    than by position so a third artifact (`update.md`, the trigger evidence)
-    cannot silently change which one a test is asserting about."""
+    """The headline's output row (`message.txt`), found by suffix so another artifact cannot shift
+    it.
+    """
     (row,) = [o for o in manifest["outputs"] if o["key"].endswith("message.txt")]
     return row
 
@@ -114,19 +91,13 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "morning-report.yml"
 #: A Wednesday session, and the Tuesday before it. Both real NYSE sessions.
 DAY = dt.date(2026, 9, 2)
 PREVIOUS = dt.date(2026, 9, 1)
-#: `DELIVERY_CRON_UTC`'s hour, UTC, on the calendar day after DAY — the
-#: cron's own firing instant (recalibrated 2026-09-06, alpha-engine-config-
-#: I9966: was 13:00 UTC, now 10:00 UTC). Every board `generated_at` fixture
-#: and every handler path that reads wall clock is locked to this instant
-#: (see `_freeze_morning_now`) so the 24h staleness check cannot go red on a
-#: later calendar day (I9948).
+#: The cron's firing instant on the calendar day after DAY. Every board fixture and handler clock
+#: is locked to it, so the 24h staleness check cannot go red on a later calendar day.
 FIRED_AT = dt.datetime(2026, 9, 3, DELIVERY_CRON_UTC_HOUR, 0, tzinfo=dt.UTC)
-#: Render time relative to FIRED_AT, inside STALE_AFTER — never a naked
-#: absolute pin against wall clock.
+#: Render time relative to FIRED_AT, inside STALE_AFTER.
 GENERATED_AT = FIRED_AT - dt.timedelta(hours=15, minutes=24, seconds=56)
 GENERATED = GENERATED_AT.strftime("%Y-%m-%dT%H:%M:%SZ")
-#: Explicitly older than STALE_AFTER relative to FIRED_AT — the intentional
-#: stale-board case. Derived, not a second absolute calendar pin.
+#: Older than STALE_AFTER relative to FIRED_AT: the deliberately stale board.
 STALE_GENERATED_AT = FIRED_AT - STALE_AFTER - dt.timedelta(hours=1)
 STALE_GENERATED = STALE_GENERATED_AT.strftime("%Y-%m-%dT%H:%M:%SZ")
 #: Acceptance reading stamp — also relative to the frozen board clock.
@@ -138,12 +109,7 @@ HISTORY_URL = "https://github.com/nousergon/alpha-engine-config/issues/1"
 
 @pytest.fixture(autouse=True)
 def _freeze_morning_now(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Handler paths take `now` from wall clock via `run_job`.
-
-    Lock that clock to FIRED_AT so fixtures whose `generated_at` is relative
-    to FIRED_AT stay fresh without depending on the day CI runs. Tests that
-    pass an explicit `now=` to `run_report`/`render_message` are unaffected.
-    """
+    """Lock the handler's wall clock to FIRED_AT, so board fixtures stay fresh on any CI day."""
     import crucible.runner as runner
 
     real_run_job = runner.run_job
@@ -157,12 +123,9 @@ def _freeze_morning_now(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _refuse_real_tracker_calls(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test in this module may reach the network. Every test that drives
-    `morning_handler` down the live path stubs the tracker adapter's methods
-    explicitly (`_stub_tracker`); anything that reaches the real HTTP opener
-    without doing so fails loudly rather than trying a real socket. The
-    opener is the lib's module-level default, read when each adapter is
-    built — `crucible.gate.tracker_adapter` builds one per call."""
+    """Fail loudly if a test reaches the real tracker without `_stub_tracker`. The opener is the
+    lib's module-level default, read each time an adapter is built.
+    """
 
     def _refuse(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("a test reached the tracker adapter's real HTTP opener")
@@ -193,9 +156,8 @@ def _row(
         "artifact": f"{row_id}.json",
         "means_when_red": "x",
         "last_read": None,
-        # `None` — no reading was taken — is the default, because that is what
-        # a board rendered before `alpha-engine-config-I9921` carries, and the
-        # report has to stay honest against one.
+        # `None` (no reading taken) is what an older board carries; the report must stay honest on
+        # one.
         "clauses": clauses,
     }
 
@@ -253,10 +215,8 @@ def _seed(
     store = LocalStore(tmp_path)
     store.put_bytes(BOARD_CURRENT_KEY, json.dumps(board or _board()).encode())
     if page:
-        # The page the update links to. Seeded by default because the real
-        # `board` job writes it in the same run as `board/current.json`; the
-        # `page=False` case is a board render that published one and not the
-        # other, which the report must survive rather than die on.
+        # The page the update links to. `page=False` is a render that published the JSON and not the
+        # page, which the report must survive.
         store.put_bytes(BOARD_HTML_KEY, b"<html></html>")
     if previous is not None:
         store.put_bytes(board_key(PREVIOUS.isoformat()), json.dumps(previous).encode())
@@ -268,13 +228,8 @@ def _seed(
 
 
 class _DeniedKeyStore(LocalStore):
-    """A `LocalStore` that raises like an S3 caller denied `s3:ListBucket`
-    on specific keys — reproducing run 33766008781 (2026-09-03T14:18Z),
-    where `report.morning`'s first live run died on exactly this shape
-    reading `report/acceptance/{day}.json`. `ClientError` codes are asserted
-    by name (`AccessDenied`, `NoSuchKey`) rather than by constructing a real
-    `S3Store`, since the fact under test is how `crucible.morning` reacts to
-    the *code*, not how boto3 raises it.
+    """A `LocalStore` that raises like an S3 caller denied `s3:ListBucket` on specific keys. Tests
+    assert how `crucible.morning` reacts to the `ClientError` code, not how boto3 raises it.
     """
 
     def __init__(self, root: pathlib.Path, *, denied: dict[str, str]) -> None:
@@ -325,15 +280,12 @@ def _stub_tracker(
     create_raises: Exception | None = None,
     update_body_raises: Exception | None = None,
 ) -> dict[str, list[Any]]:
-    """Stub every tracker request `morning_handler`'s live path can make, and
-    record what each was called with. Returns the call log so a test can
-    assert on ORDER and ARGUMENTS without touching the network.
+    """Stub every tracker request the live path can make; return the call log, for order and
+    arguments.
 
-    The four primitives of `nousergon_lib.gates.tracker.Tracker` are
-    replaced; `find_or_create_issue`, which composes two of them, stays the
-    real method, and the repository each call logs is the one the ADAPTER
-    was configured with — so a wrong `repo` reaching `tracker_adapter` is
-    visible here exactly as it would be at GitHub."""
+    `find_or_create_issue` stays the real method, and each call logs the repository its adapter
+    was configured with, so a wrong `repo` is visible here.
+    """
     calls: dict[str, list[Any]] = {"find": [], "create": [], "post": [], "update_body": []}
 
     def _find(self: Any, title: str, **_: Any) -> int | None:
@@ -371,8 +323,7 @@ def _stub_tracker(
 
 class TestTheFullUpdate:
     def test_it_carries_every_section_the_old_message_did(self, tmp_path):
-        """`alpha-engine-config-I10123` deliverable 6: the update markdown
-        contains every section the old six-headed message did."""
+        """The update must carry every section, or content would be lost from the report."""
         rows = [
             *_board()["rows"],
             _row("schedule:day5", "schedule", "MET", "met — due 2026-09-04"),
@@ -775,9 +726,9 @@ class TestTheFullUpdate:
     def test_hostile_content_is_passed_through_unescaped_because_this_is_markdown_not_html(
         self, tmp_path
     ):
-        """The full update is a GitHub comment body, not a Telegram HTML
-        payload — running board free text through `report.escape` here would
-        print literal `&amp;` where the board said `&`."""
+        """The update is a GitHub comment, so HTML-escaping would print a literal `&amp;` for
+        `&`.
+        """
         hostile = "Tom & Jerry <ok> if 2<3"
         rows = [_row("phase0", "phase", "UNMET", hostile)]
         store = _seed(tmp_path, board=_board(rows=rows), previous=_board(rows=rows))
@@ -839,8 +790,9 @@ class TestTheBoardLinkInTheFullUpdate:
 
 
 class TestTheConsoleLinkReplacesThePresignedOneInTheFullUpdate:
-    """`alpha-engine-config-I9926`: when a console is configured, the Board
-    section carries its stable Decision-list address and nothing presigned."""
+    """With a console configured, the Board section links its stable address and nothing
+    presigned.
+    """
 
     CONSOLE = "https://console.example.test"
 
@@ -877,12 +829,8 @@ class TestTheConsoleLinkReplacesThePresignedOneInTheFullUpdate:
 
 
 class TestAReadThatFailedIsNotAPageThatIsAbsent:
-    """`_board_url` swallowed only `KeyError`, but `S3Store.presigned_url`
-    reaches absence through `exists()` → `head_object`, which re-raises every
-    non-404 `ClientError`. `alpha-engine-config-I9896` measured the shape live:
-    S3 answers **403 for a missing key** when the caller also lacks
-    `s3:ListBucket` on the prefix — and `board/index.html` is written only
-    under `if may_move:`, so its absence is a live possibility.
+    """S3 answers 403 for a missing key when the caller lacks `s3:ListBucket`, so a denied read of
+    the board page must not crash the report or be reported as the page being absent.
     """
 
     class _Store(LocalStore):
@@ -961,20 +909,17 @@ class TestTheHeadline:
         assert len(lines) <= HEADLINE_TARGET_LINES
         assert lines[0] == "<b>CRUCIBLE V2 — 2026-09-02</b>"
         assert f'<a href="{UPDATE_URL}">Full update</a>' in message
-        # No console configured: the page is reachable only by a presign,
-        # which the headline never carries (alpha-engine-config-I10707). It
-        # points at the full update, which does carry it.
+        # With no console configured the page is reachable only by a presign, which the headline
+        # never carries; it points at the full update, which does.
         board_uri = (tmp_path / "board" / "index.html").resolve().as_uri()
         assert board_uri not in message
         assert HEADLINE_BOARD_IN_UPDATE in message
         assert board_uri in render_full_update(inputs, now=FIRED_AT)
 
     def test_a_real_length_presign_never_reaches_the_headline(self, tmp_path, monkeypatch):
-        """alpha-engine-config-I10707. With `CRUCIBLE_CONSOLE_URL` unset, a
-        presigned S3 URL (SigV4 query string: measured 1393 wire characters
-        on the links line, 228 over the whole budget) made the headline
-        undeliverable for every store. The headline renders inside the
-        budget, without the presign, and the full update carries it."""
+        """A presigned URL alone exceeds the headline's budget, so only the full update carries
+        it.
+        """
         store = _seed(tmp_path, previous=_board())
         presign = (
             "https://example-bucket.s3.amazonaws.com/crucible/board/index.html"
@@ -1000,10 +945,9 @@ class TestTheHeadline:
         assert presign in render_full_update(inputs, now=FIRED_AT)
 
     def test_a_latched_phase_says_so_and_names_a_regression(self, tmp_path):
-        """A phase latched by its closing record reads MET with a live
-        fraction that may be below total; the headline says it is latched,
-        and says when the latch's regression row is red, rather than
-        printing a bare "MET 1/2" for a reader to decode."""
+        """A latched phase can read MET with a live fraction below total, so the headline says it is
+        latched and flags a red regression row instead of printing a bare "MET 1/2".
+        """
         board = _board(
             rows=[
                 _row(
@@ -1026,10 +970,9 @@ class TestTheHeadline:
         assert message.count("Phase ") == 6
 
     def test_exactly_one_line_per_plan_phase_never_the_closing_rows(self, tmp_path):
-        """`alpha-engine-config-I10123` follow-up, measured live 2026-09-06:
-        the board carries a SEPARATE `phase:phaseN:closing` row per phase
-        (`source == "phase"` too, state `PLANNED`), and the headline used to
-        print all twelve rows instead of the six real gate readings."""
+        """The board also carries a `phase:phaseN:closing` row per phase; the headline must skip
+        those.
+        """
         inputs = self._inputs(tmp_path, previous=_board())
         message = render_message(
             inputs, now=FIRED_AT, update_url=UPDATE_URL, history_url=HISTORY_URL
@@ -1053,9 +996,7 @@ class TestTheHeadline:
         assert "0/1" in message
 
     def test_absent_phases_are_named_not_dropped(self, tmp_path):
-        """The default fixture's board only carries phase0/phase1 -- the
-        headline still names all six plan phases, since the plan's ladder
-        has six rungs regardless of what one day's board happened to grade."""
+        """The headline names all six plan phases even when the board graded only two."""
         inputs = self._inputs(tmp_path, previous=_board())
         message = render_message(
             inputs, now=FIRED_AT, update_url=UPDATE_URL, history_url=HISTORY_URL
@@ -1131,9 +1072,8 @@ class TestTheHeadline:
         assert "denied for role <arn>" not in message
         assert "denied for role &lt;arn&gt; &amp; retried" in message
 
-    #: Real clause identifiers off `main`'s `crucible/gate.py` — the longest
-    #: names any phase gate actually emits, so the worst case measured here
-    #: is one this repository can actually produce.
+    #: Real clause names from `crucible/gate.py`, the longest any phase gate emits, so the worst
+    #: case measured here can really occur.
     _REAL_CLAUSE_NAMES: tuple[str, ...] = (
         "old_sf_execution_count_zero",
         "aws_total_within_ceiling",
@@ -1146,13 +1086,8 @@ class TestTheHeadline:
     )
 
     def test_the_wire_fits_the_cap_and_the_target_line_count_with_six_red_phases(self, tmp_path):
-        """`alpha-engine-config-I10123` deliverable 2's hard budget test: six
-        phase rows (`phase:phase0`..`phase:phase5`, one per binding-plan
-        phase), every one UNMET/red, holding every real long clause name off
-        `main`'s `crucible/gate.py`, plus a stale-board headline and a long
-        operator action — the worst-case fixture the old six-section message
-        was proven against, now proving the HEADLINE stays inside its own,
-        much smaller budget AND its target line count.
+        """The worst realistic headline (six red phases with long clause names, a stale board and a
+        long operator action) stays inside its size and line budgets.
         """
         rows = [
             _row(
@@ -1183,24 +1118,15 @@ class TestTheHeadline:
             f"the six-red-phase worst case POSTs at {wire} chars, over the "
             f"{UPDATE_MESSAGE_MAX_CHARS}-char budget"
         )
-        # A stale headline AND a pending operator action are the two lines
-        # that can push past the ordinary-case target -- both are present
-        # here, so this is the worst realistic line count, not the common
-        # case `HEADLINE_TARGET_LINES` targets.
+        # The stale headline and the pending operator action may each add a line past the target.
         assert len(message.splitlines()) <= HEADLINE_TARGET_LINES + 2
         for i in range(6):
             assert f"Phase {i}  UNMET" in message
             assert f"0/{len(self._REAL_CLAUSE_NAMES)}" in message
 
     def test_an_over_budget_headline_raises_rather_than_truncating_silently(self, tmp_path):
-        """A headline that silently shortened itself would be the illegible
-        message reappearing in a new shape — it must fail loudly instead.
-
-        The phase table is now fixed at six rows (the plan's own ladder), so
-        an unbounded board can no longer blow the budget through the phase
-        section — an unbounded PENDING OPERATOR ACTION is the field this
-        budget still has to defend, and is named as the likeliest cause in
-        the raised message itself.
+        """An over-budget headline fails instead of shortening itself, and names the likeliest
+        cause: the pending operator action, the one unbounded field.
         """
         store = _seed(
             tmp_path,
@@ -1255,10 +1181,9 @@ class TestDelivery:
         assert call["parse_mode"] == "HTML"
 
     def test_console_artifact_is_forwarded_unconditionally(self):
-        """`alpha-engine-config-I10458`: passed even on the unoverridden,
-        production destination — inert there, but always present so a
-        `console_only` override never falls back to the operator chat for
-        want of it."""
+        """Always passed, though inert in production, so a `console_only` override never falls back
+        to the operator chat for want of it.
+        """
         transport = _Transport()
         deliver("hello", transport=transport, console_artifact="s3://bucket/key")
         (call,) = transport.calls
@@ -1272,8 +1197,7 @@ class TestDelivery:
         assert call["destination"] == "operator_chat"
 
     def test_destination_override_is_honoured(self, monkeypatch):
-        """`alpha-engine-config-I10458`: the integration tier's own override
-        — `console_only` — is passed straight through to krepis."""
+        """A `console_only` override is passed straight through to krepis."""
         monkeypatch.setenv(TELEGRAM_DESTINATION_OVERRIDE_VAR, "console_only")
         transport = _Transport()
         deliver("hello", transport=transport, console_artifact="s3://bucket/key")
@@ -1299,9 +1223,7 @@ class TestTheJob:
     def test_a_delivered_report_posts_the_comment_before_sending_the_message(
         self, tmp_path, monkeypatch
     ):
-        """`alpha-engine-config-I10123`: ordering is the whole safety
-        property — the comment exists before the headline that links it is
-        ever rendered."""
+        """The comment must exist before the headline that links to it is rendered."""
         _seed(tmp_path, previous=_board())
         calls = _stub_tracker(monkeypatch, existing_issue=7)
         transport = _Transport()
@@ -1321,9 +1243,8 @@ class TestTheJob:
         # The message actually sent carries the comment's OWN permalink.
         (sent,) = transport.calls
         assert UPDATE_URL in sent["message"]
-        # The console-artifact key is derived from the store this run wrote
-        # to, unconditionally, and names the SAME key the manifest records
-        # (`alpha-engine-config-I10458`) — never a placeholder.
+        # The console-artifact key comes from the store this run wrote to and matches the manifest's
+        # key.
         keys = [
             k
             for k in LocalStore(tmp_path).list_keys(f"runs/{MORNING_JOB}/")
@@ -1334,9 +1255,9 @@ class TestTheJob:
         assert sent["console_artifact"].endswith(message_key)
 
     def test_an_exhausted_weekly_backstop_is_filed_after_the_delivery(self, tmp_path, monkeypatch):
-        """alpha-engine-config-I13712: an exhausted backstop marker becomes one
-        `incident` issue, filed AFTER the day's message so a tracker fault there
-        cannot cost the delivery, and recorded as a metric on the manifest."""
+        """An exhausted backstop marker files one `incident` issue and a manifest metric, after the
+        message is sent so a tracker fault cannot cost the delivery.
+        """
         _seed(tmp_path, previous=_board())
         week = (DAY - dt.timedelta(days=4)).isoformat()
         LocalStore(tmp_path).put_bytes(
@@ -1369,10 +1290,7 @@ class TestTheJob:
         assert metric["value"] == 1.0
 
     def test_tracker_repo_override_is_honoured_end_to_end(self, tmp_path, monkeypatch):
-        """`alpha-engine-config-I10458`: an override repo is used for the
-        find/create/post/update-body calls AND for the history/board URL —
-        unset by default, so every OTHER test in this module (which never
-        sets it) still exercises the production `TRACKER_REPO`."""
+        """An override repo is used for every tracker call and for the history and board URLs."""
         _seed(tmp_path, previous=_board())
         override_repo = "nousergon/crucible"
         calls = _stub_tracker(monkeypatch, existing_issue=7)
@@ -1417,8 +1335,7 @@ class TestTheJob:
         assert manifest["status"] == "failed"
 
     def test_a_failed_post_fails_the_run_and_never_sends_the_message(self, tmp_path, monkeypatch):
-        """A failed post → run fails, no message sent
-        (`alpha-engine-config-I10123` ordering rule)."""
+        """A failed comment post fails the run, and no message is sent."""
         store = _seed(tmp_path, previous=_board())
         _stub_tracker(monkeypatch, existing_issue=7, post_raises=TrackerError("posting failed"))
         transport = _Transport()
@@ -1483,11 +1400,7 @@ class TestTheJob:
     def test_the_manifest_records_the_comment_url_and_issue_number_as_a_metric(
         self, tmp_path, monkeypatch
     ):
-        """`alpha-engine-config-I10123` deliverable 4: the comment URL and
-        issue number are recorded on the manifest's `metrics`, not `outputs`
-        (`run_manifest.v2.json`'s `outputs` array is content-hashed file
-        references — a metric is the right slot for a fact that is not a
-        file this job wrote)."""
+        """They belong in `metrics` because `outputs` holds only content-hashed files."""
         store = _seed(tmp_path, previous=_board())
         _stub_tracker(monkeypatch, existing_issue=42, comment_url=UPDATE_URL)
         monkeypatch.setattr("crucible.morning._krepis_publish", lambda *a, **k: _Result())
@@ -1540,9 +1453,9 @@ class TestTheJob:
     def test_a_dry_run_delivers_nothing_touches_no_tracker_and_files_no_manifest(
         self, tmp_path, monkeypatch
     ):
-        """`alpha-engine-config-I9922`/`-I10123`: `--dry-run` renders and
-        files nothing, sends nothing, and touches the private tracker not at
-        all — no search, no create, no comment."""
+        """`--dry-run` only renders: no send, no manifest, and no tracker call, not even a
+        search.
+        """
         store = _seed(tmp_path, previous=_board())
 
         def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -1559,9 +1472,10 @@ class TestTheJob:
 
 
 class TestOneMessagePerClose:
-    """Brian's 2026-10-21 ruling: one ping per market close, sent the morning
-    after. Sunday and Monday mornings carry Friday's close, which Saturday
-    already sent, so the relay and the cron do not send it again."""
+    """One message per market close, sent the morning after. Sunday and Monday mornings carry
+    Friday's close, which Saturday already sent, so neither the relay nor the cron sends it
+    again.
+    """
 
     EARLIER = "1999-01-02"
 
@@ -1648,8 +1562,7 @@ def _put_history_row(
 
 
 class TestTheHistoryIndex:
-    """`alpha-engine-config-I10123` deliverable 7: the rolling issue is the
-    history page — its BODY is a regenerated newest-first table."""
+    """The rolling issue is the history page: its body is a regenerated table, newest first."""
 
     def test_three_fixture_days_render_newest_first_with_correct_links(self, tmp_path):
         store = LocalStore(tmp_path)
@@ -1782,9 +1695,7 @@ class TestTheJobRebuildsTheHistoryIndex:
         assert update_body_call[0] == TRACKER_REPO
         assert update_body_call[1] == 7
         assert "daily update history" in update_body_call[2]
-        # The comment and the message were both sent before the index was
-        # rewritten -- ordering asserted via the transport, which only ever
-        # receives the already-linked headline.
+        # The transport receives only the linked headline, so one call proves both sends came first.
         assert len(transport.calls) == 1
 
     def test_an_index_rewrite_failure_fails_the_run_after_delivery_already_happened(
@@ -1800,8 +1711,7 @@ class TestTheJobRebuildsTheHistoryIndex:
         with pytest.raises(TrackerError, match="rewrite failed"):
             morning_handler(_args(tmp_path, dry_run=False))
 
-        # The comment and the Telegram message ALREADY went out -- an index
-        # rewrite failure must not roll either back, only fail the run loudly.
+        # The comment and message already went out, so an index failure only fails the run.
         assert len(transport.calls) == 1
         keys = [k for k in store.list_keys(f"runs/{MORNING_JOB}/") if k.endswith("run.json")]
         manifest = json.loads(store.get_bytes(keys[0]))
@@ -1826,12 +1736,9 @@ class TestTheJobRebuildsTheHistoryIndex:
         assert morning_handler(_args(tmp_path, dry_run=True)) == 0
 
     def test_the_index_shows_real_phase_states_off_a_live_shaped_board(self, tmp_path, monkeypatch):
-        """`alpha-engine-config-I10123` follow-up, measured live 2026-09-06:
-        the first delivered history row showed `—` for every phase column
-        although the manifest graded them (UNMET 4/5, OUT_OF_ORDER 4/6, ...)
-        -- the reader matched bare `phase0` against the board's actual
-        `phase:phase0` ids. This seeds the REAL live shape: six gate rows
-        AND six `:closing` rows, both `source == "phase"`."""
+        """The reader must match the board's `phase:phase0` ids, not bare `phase0`, or every phase
+        column shows `—`. The fixture has the live shape: six gate rows and six `:closing` rows.
+        """
         gate_rows = [
             _row(
                 f"phase:phase{i}",
@@ -1864,11 +1771,9 @@ class TestTheJobRebuildsTheHistoryIndex:
     def test_a_workflow_dispatch_rerun_for_the_same_day_replaces_its_row(
         self, tmp_path, monkeypatch
     ):
-        """A re-run for the SAME trading day (a `workflow_dispatch` retry,
-        same calendar day) must REPLACE the day's row rather than adding a
-        second one -- the discriminator (`ctx.calendar_date`) is unchanged
-        across the two runs, so both deliveries write the same
-        `history_row.json` key."""
+        """Both runs share a calendar date, so they write the same `history_row.json` key and the
+        day keeps one row.
+        """
         _seed(tmp_path, previous=_board())
         _stub_tracker(monkeypatch, existing_issue=7, comment_url="https://x/first")
         monkeypatch.setattr("crucible.morning._krepis_publish", lambda *a, **k: _Result())
@@ -1906,9 +1811,7 @@ class TestDeclarations:
         assert row.absence_watched_by == "alerts.sweep"
 
     def test_the_workflow_cron_matches_the_declared_delivery_instant(self):
-        """`DELIVERY_CRON_UTC` is the one source of truth — read back from
-        the committed workflow file so cron and code cannot silently
-        disagree (alpha-engine-config-I9966 recalibration, 2026-09-06)."""
+        """The committed workflow's cron must equal `DELIVERY_CRON_UTC`."""
         spec = yaml.safe_load(WORKFLOW.read_text())
         crons = [entry["cron"] for entry in spec[True]["schedule"]]
         assert crons == [DELIVERY_CRON_UTC]
@@ -1927,20 +1830,8 @@ class TestDeclarations:
         notify = spec["jobs"]["notify-failure"]
         assert notify["needs"] == ["report"]
         assert "failure()" in notify["if"]
-        # The PATH is this test's business; WHICH sha it is pinned to is not.
-        # Restating the sha here made it a hand-kept twin of a value the
-        # workflow owns: every legitimate Dependabot `github-actions` bump
-        # became a two-file edit, and since Dependabot only edits the
-        # workflow, none of them could ever go green. Measured 2026-09-09:
-        # six open bump PRs (crucible-PR174..179) all failed on this one
-        # assertion and nothing else, while `main` was green.
-        #
-        # The security property — that the ref is a full sha and not a
-        # moving `@main` or `@v4` — is owned by
-        # `tests/test_workflow_pins.py::test_every_uses_in_every_workflow_is_pinned_by_full_sha`,
-        # which checks every `uses:` in every workflow rather than one job of
-        # one file. Asserting it a second time here bought nothing and cost
-        # the bumps.
+        # Only the path is checked here. `tests/test_workflow_pins.py` checks that every `uses:` is
+        # pinned to a full sha; repeating the sha here would fail every Dependabot bump.
         path, _, ref = notify["uses"].partition("@")
         assert path == "nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml"
         assert re.fullmatch(r"[0-9a-f]{40}", ref), (
@@ -1949,8 +1840,9 @@ class TestDeclarations:
         assert notify["secrets"] == "inherit"
 
     def test_the_workflow_passes_the_tracker_app_ssm_prefix_like_board_yml(self):
-        """`alpha-engine-config-I10123`: `morning-report.yml` passes
-        `CRUCIBLE_TRACKER_APP_SSM_PREFIX` the same way `board.yml` does."""
+        """`morning-report.yml` must pass `CRUCIBLE_TRACKER_APP_SSM_PREFIX` the way `board.yml`
+        does.
+        """
         spec = yaml.safe_load(WORKFLOW.read_text())
         assert spec["env"]["CRUCIBLE_TRACKER_APP_SSM_PREFIX"] == (
             "${{ vars.CRUCIBLE_TRACKER_APP_SSM_PREFIX }}"
@@ -1979,8 +1871,9 @@ class TestDeclarations:
 
 
 class TestOneAcceptanceReaderForBothSurfaces:
-    """The full update and the board page it links to read the SAME document
-    with the SAME rule, or one of them is lying about the other."""
+    """The full update and the board page must read the same document by the same rule, or they
+    disagree.
+    """
 
     COMPLETE: dict[str, Any] = {
         "met": 21,
@@ -1989,7 +1882,7 @@ class TestOneAcceptanceReaderForBothSurfaces:
         "commit": SHA,
         "measured_at": MEASURED_AT,
     }
-    #: The review's own document: three counts, no commit.
+    #: Three counts, no commit.
     NO_COMMIT: dict[str, Any] = {"met": 21, "unmet": 2, "unmeasurable": 1}
 
     @staticmethod

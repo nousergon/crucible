@@ -1,44 +1,23 @@
-"""The fully-declared board — every row red before the thing it measures exists.
+"""The board: every row declared, and red, before the thing it measures exists
+(`alpha-engine-config-I9837`).
 
-Normative source: `alpha-engine-config-I9837`, on Brian's ruling of
-2026-09-02: *"should we gauge the crucible v2 buildout against a fully red
-console that already contains everything we plan to measure in the system?"*
+A board built from what already reports can only show the parts that report. Here the rows
+are declared first, so the gap between what was promised and what is measured is a rendered
+number.
 
-**A board assembled from what already reports can only show you the parts that
-report.** That is not a limitation of a particular implementation, it is what
-the shape does. The v2 buildout is therefore gauged against a board whose rows
-are declared FIRST — one per plan §2 objective, one per §6 phase gate, one per
-`components.yaml` component, one per cutover predicate — so the gap between
-what was promised and what is measurable is a rendered number from day one
-rather than something a reader has to notice is missing.
+**Rows are derived from declarations, never hand-listed.** :func:`build_board` reads:
 
-The failure this exists to prevent has a date. `alpha-engine-config-I9757`
-closed 2026-09-02T01:31Z, the moment its build PRs merged, with zero replay
-Saturdays run and its own gate reading 1 of 5. Nothing rendered the gap, so
-nothing objected. A row reading `UNMEASURED — 0 of 5 replay Saturdays` since
-the first commit could not have been closed by accident.
+* `crucible/board.yaml`: the plan §2 objectives and the cutover predicates.
+* :data:`crucible.gate.PHASES` and :data:`crucible.gate.GATES`: the §6 ladder.
+* `crucible/components.yaml`: the observability registry.
+* :data:`crucible.schedule.MILESTONES`: the plan §6.1 milestones (informational; never a
+  page condition or a gate input).
 
-**Rows are derived from five declarations, never hand-listed.** A hand-kept
-board drifts from what the plan promises, which is the same failure one level
-up. :func:`build_board` reads:
+A row whose source declaration disappears raises, because a board must not shrink quietly.
 
-* `crucible/board.yaml` — the plan §2 objective table and the cutover
-  predicates.
-* :data:`crucible.gate.PHASES` and :data:`crucible.gate.GATES` — the §6 ladder.
-* `crucible/components.yaml` — the observability registry.
-* :data:`crucible.schedule.MILESTONES` — the plan §6.1 milestone table
-  (`alpha-engine-config-I9914`). Informational: a milestone row is never a
-  page condition and never a gate input (§6.1: "weeks are sequencing, not
-  commitments"); it renders the SAME ladder reading `crucible.gate` already
-  produced for its phase, dated against the calendar the plan committed to.
-
-A row whose source declaration disappears raises. A board that shrinks quietly
-is the same defect as a green row over no data, wearing a different face.
-
-**`a gate reads; it never runs` extends to the whole board.** :func:`build_board`
-renders from artifacts already in the store. It must not execute a phase's
-work in order to grade it, and a missing artifact makes a row `UNMEASURED`
-with the key named — never `MET`, never absent from the board.
+**The board reads; it never runs.** It renders from artifacts already in the store, never
+does a phase's work in order to grade it, and a missing artifact makes a row `UNMEASURED`
+with the key named.
 """
 
 from __future__ import annotations
@@ -115,30 +94,13 @@ DECLARATION_PATH = Path(__file__).parent / "board.yaml"
 #: Where a day's board is filed, and the pointer the console reads. Keyed by
 #: trading day like everything else (§4.12).
 
-#: The six declarations a row can come from. Closed: a seventh source is a
-#: design change visible in a diff, not a new dict key someone adds. `schedule`
-#: was added deliberately on `alpha-engine-config-I9914` — the plan §6.1
-#: milestone table — rather than folded into `phase`, because a milestone is
-#: a DATED reflection of a phase's ladder reading, not the reading itself, and
-#: the two must be able to disagree (a milestone can be UNMET past its date
-#: while the phase it names is later read MET) without one silently standing
-#: in for the other.
+#: The declarations a row can come from. Closed: a new source is a change to this line.
 #:
-#: `producer` was added on `alpha-engine-config-I10508`, by the same argument
-#: one layer further out. Every other source grades WHAT THE ARTIFACTS SAY; a
-#: `producer` row grades whether anything is still WRITING them. Folding it
-#: into `phase` would have made "phase 2 is unmet" and "nobody has published a
-#: phase-2 reading since Tuesday" the same kind of statement, and they call for
-#: opposite actions: the first is the system falling short, the second is the
-#: instrument being dark. `I10508` exists because the second was invisible.
-#: `standing` was added on 2026-09-13, the same deliberate way `schedule` was.
-#: Brian's ruling that day took three calendar-floored readings off phase 2's
-#: exit gate (`crucible.gate._phase2`) and said they keep being measured with
-#: no phase consequence. A reading with no phase consequence cannot live under
-#: `phase`: a `phase` row answers "may this phase exit", and folding an SLO
-#: into it would either drag the phase red for something that no longer gates
-#: it, or hide the SLO behind a phase that is green. They are different
-#: questions and they get different sources.
+#: Kept apart because each answers a different question. `schedule` is a dated reflection of a
+#: phase's reading and may disagree with it. `producer` grades whether anything still WRITES
+#: the artifacts, where the others grade what the artifacts say (`alpha-engine-config-I10508`).
+#: `standing` holds readings with no phase consequence, which must neither turn a phase red nor
+#: hide behind a green one.
 SOURCES: tuple[str, ...] = (
     "objective",
     "phase",
@@ -149,34 +111,18 @@ SOURCES: tuple[str, ...] = (
     "cutover",
 )
 
-#: The board's closed state vocabulary. Total, with no fall-through.
+#: The board's closed state vocabulary. "Not built yet", "built and failing" and "cannot be
+#: measured" must look different, or the reader learns to discount red.
 #:
-#: **Uniform red is noise.** If "not built yet", "built and failing" and
-#: "cannot be measured" render identically, the board desensitises exactly as
-#: the acceptance gate did — measured 2026-09-02, seven Dependabot PRs sat
-#: UNSTABLE on one by-design red check, and merging any of them required a
-#: human to decide, per PR, that a red check did not count. A board that
-#: teaches its reader to discount red has cost more than it delivers.
-#:
-#: * `MET`           — read, and at target.
-#: * `UNMET`         — read, and below target. A real result, not a failure.
-#: * `UNMEASURED`    — built, never read, or no reading for the current day.
-#:                     Red. This is the state that closed I9757.
-#: * `UNMEASURABLE`  — a read was attempted and could not complete: no
-#:                     credential, an absent artifact, a document missing the
-#:                     field. Red, never green, and never silently folded into
-#:                     `UNMET` — "it says no" and "I could not ask" are
-#:                     different facts, and the second one is about us.
-#: * `OUT_OF_ORDER`  — an invariant breach: a later phase graded while an
-#:                     earlier phase's gate is unmet (Brian's ruling of
-#:                     2026-09-02, phase 0 gates phase 2).
-#: * `PLANNED`       — declared, not built. The expected state on day one.
-#:                     Grey and counted separately, and DECLARED rather than
-#:                     inferred from an absent artifact: "nobody built it" and
-#:                     "it broke" want opposite responses.
-#: * `DECLARED_OFF`  — deliberately not measured (a `DISABLED`, `DEPRECATED`
-#:                     or `RETIRED` registry row). Grey. Rendering a decision
-#:                     as a defect is how a board trains people to ignore it.
+#: * `MET`           read, and at target.
+#: * `UNMET`         read, and below target.
+#: * `UNMEASURED`    built, but no reading for the current day. Red.
+#: * `UNMEASURABLE`  a read was attempted and could not complete (no credential, absent
+#:                     artifact, missing field). Red, and never folded into `UNMET`.
+#: * `OUT_OF_ORDER`  a later phase graded while an earlier phase's gate is unmet.
+#: * `PLANNED`       declared, not built. Grey. DECLARED, never inferred from an absent
+#:                     artifact: "nobody built it" and "it broke" want opposite responses.
+#: * `DECLARED_OFF`  deliberately not measured (`DISABLED`, `DEPRECATED`, `RETIRED`). Grey.
 BOARD_STATES: tuple[str, ...] = (
     "MET",
     "UNMET",
@@ -187,78 +133,47 @@ BOARD_STATES: tuple[str, ...] = (
     "DECLARED_OFF",
 )
 
-#: The states that are RED. Named as a set rather than "everything but MET"
-#: because the grey states must never drift into the red count by omission.
+#: The RED states. Named, rather than "everything but MET", so a grey state cannot drift into
+#: the red count by omission.
 RED_STATES: frozenset[str] = frozenset({"UNMET", "UNMEASURED", "UNMEASURABLE", "OUT_OF_ORDER"})
 
 #: Declared, not measured. Counted separately and never as progress.
 GREY_STATES: frozenset[str] = frozenset({"PLANNED", "DECLARED_OFF"})
 
-#: How a board state renders on the fleet console, in `observability-policy`
-#: §8.3's vocabulary — the SAME vocabulary `crucible.console.classify` uses,
-#: so a board row and a component row can sit on one surface without two
-#: colour schemes.
+#: How a board state renders on the fleet console, in the vocabulary `crucible.console.classify`
+#: uses, so board rows and component rows share one colour scheme.
 BOARD_CONSOLE_STATE: dict[str, str] = {
     "MET": "HEALTHY",
     "UNMET": "DEGRADED",
     "UNMEASURED": "UNREPORTED",
-    # FAILED, not UNREPORTED. `UNMEASURED` and `UNMEASURABLE` are different
-    # facts and this board argues that harder than it argues anything else —
-    # so collapsing them onto one console state would lose the distinction on
-    # the FLEET surface, which is the surface actually opened. `UNREPORTED` is
-    # "nobody has read this"; a read that was ATTEMPTED and could not complete
-    # is a fault in our access, and §8.3's word for a fault is FAILED.
+    # FAILED, not UNREPORTED: a read that was attempted and could not complete is a fault in our
+    # access, not a row nobody has read.
     "UNMEASURABLE": "FAILED",
     "OUT_OF_ORDER": "FAILED",
     "PLANNED": "ARMED",
     "DECLARED_OFF": "DISABLED",
 }
 
-#: `crucible.gate.LADDER_STATES` -> board states. An identity map today, and
-#: written out anyway: the point of the map is that it is TOTAL and checked,
-#: so a fifth ladder state cannot reach the board with no declared rendering.
-#: Extending the ladder's vocabulary rather than duplicating it is deliberate
-#: — a second state enum is a contract restated in two places, and this
-#: repository has already watched one of those drift.
+#: `crucible.gate.LADDER_STATES` -> board states. An identity map, written out so it is checked
+#: as total: a new ladder state cannot reach the board without a declared rendering.
 LADDER_BOARD_STATE: dict[str, str] = {
     "MET": "MET",
     "UNMET": "UNMET",
     "UNMEASURED": "UNMEASURED",
-    # Added when the ladder gained the state (`alpha-engine-config-I9869`
-    # round 3, finding 4) — the board already had this word (`BOARD_STATES`
-    # above), the ladder did not, and this map's job is precisely to refuse
-    # a ladder state with no declared board rendering.
     "UNMEASURABLE": "UNMEASURABLE",
     "OUT_OF_ORDER": "OUT_OF_ORDER",
 }
 
-#: `crucible.console.classify.STATES` -> board states. Total over all
-#: fourteen.
+#: `crucible.console.classify.STATES` -> board states. Total.
 #:
-#: Two mappings are worth arguing rather than reading past:
-#:
-#: * `MISSED` maps to `UNMEASURED`, not `UNMET`: a schedule that fired with
-#:   no run produced no reading, and "we did not measure" is not "we measured
-#:   and it fell short". `ABSENT` stays `UNMET` because it IS a reading — a
-#:   declared component established as not present.
-#: * `ARMED` (on-demand, silence carries no claim of a recent run) maps to
-#:   `UNMEASURED`, not to a grey state. Silence carrying no claim IS the
-#:   definition of unmeasured; treating "we never ask" as acceptable is how a
-#:   component ends up unobserved and reported as fine.
-#: * `RUNNING` maps to `UNMEASURED` too. The deadline has not passed, so
-#:   there is no reading for today — which is a true statement about today,
-#:   and the row goes green the moment the manifest lands.
+#: `MISSED`, `ARMED` and `RUNNING` map to `UNMEASURED`: none of them is a reading for today.
+#: `ABSENT` maps to `UNMET` because it IS a reading: a declared component is not there.
 COMPONENT_BOARD_STATE: dict[str, str] = {
     "HEALTHY": "MET",
     "RUNNING": "UNMEASURED",
     "DEGRADED": "UNMET",
     "FAILED": "UNMET",
     "STALLED": "UNMET",
-    # `MISSED` is "its schedule fired and no run started" — no reading was
-    # taken at all, which is this board's definition of UNMEASURED, not of a
-    # measured shortfall. `ABSENT` below stays UNMET on purpose and the
-    # difference is worth stating: ABSENT is a positive finding that a
-    # DECLARED thing is not there, which is itself a reading.
     "MISSED": "UNMEASURED",
     "NEVER_RAN": "UNMEASURED",
     "DISABLED": "DECLARED_OFF",
@@ -277,27 +192,11 @@ def _check_total(
     mapping: dict[str, str],
     codomain: Iterable[str],
 ) -> None:
-    """Refuse a mapping that is not total, in EITHER direction, over a non-empty domain.
+    """Refuse a mapping that is not total, in either direction, over a non-empty domain.
 
-    A plain function rather than a module-level `assert`, for the reason
-    `crucible.gate._check_ladder_console_coverage` gives: `assert` is compiled
-    out under `python -O`, which makes it the one guard construct guaranteed
-    absent in an optimized interpreter, and this is the guard that stops a
-    state reaching a surface with no declared rendering
-    (`alpha-engine-config-I9826`).
-
-    Three checks, and the first two were each missing once:
-
-    * **non-empty domain** — an empty domain makes every other assertion
-      vacuously true. A guard that passes over nothing is the failure this
-      repository grades other systems on, so it is refused rather than trusted
-      to be impossible.
-    * **domain ⊆ keys** — every source state has a rendering.
-    * **keys ⊆ domain** — no rendering exists for a state that no longer
-      exists. Dead data today; a renamed state tomorrow, still mapped under
-      its old name, silently unrendered under the new one.
-    * **values ⊆ codomain** — a mapping total over its inputs can still land
-      on a state nothing renders.
+    A function rather than an `assert`, which `python -O` compiles out. It checks a non-empty
+    domain (or every other check is vacuous), domain ⊆ keys (every state has a rendering),
+    keys ⊆ domain (no rendering for a state that no longer exists) and values ⊆ codomain.
     """
     states, targets = set(domain), set(codomain)
     if not states:
@@ -333,11 +232,7 @@ _check_total("COMPONENT_BOARD_STATE", COMPONENT_STATES, COMPONENT_BOARD_STATE, B
 def _check_partition(states: Iterable[str], red: Iterable[str], grey: Iterable[str]) -> None:
     """Refuse a board-state vocabulary that is not exactly red ∪ grey ∪ {MET}.
 
-    A function, not a bare import-time `if`, for the same reason as
-    `_check_total`: a guard that only runs at import can never be shown
-    firing by a test, and a guard nobody has made fail is a guard nobody
-    knows works (`tests/test_board.py` calls it with a state in none of the
-    three).
+    A function, not an import-time `if`, so a test can show it firing.
     """
     if set(red) | set(grey) | {"MET"} != set(states):
         raise ValueError(
@@ -356,16 +251,12 @@ _check_partition(BOARD_STATES, RED_STATES, GREY_STATES)
 class Declaration:
     """One declared row, before anything has been read for it.
 
-    ``reader`` is `None` exactly when the row is `PLANNED`. That is the whole
-    encoding of "declared, not built", and it is a declaration rather than an
-    inference on purpose: an absent artifact would otherwise be
-    indistinguishable from a producer that broke.
+    ``reader`` is `None` exactly when the row is `PLANNED`. It is a declaration, because an
+    absent artifact would otherwise look the same as a producer that broke.
 
-    ``artifact`` names the key a reader resolves, for the READER OF THE BOARD.
-    It is asserted equal to the key the registered reader actually derives, so
-    it cannot drift into decoration — and it is stated even for a `PLANNED`
-    row, because "here is the objective and here is the artifact nobody writes
-    yet" is actionable and a bare grey dot is not.
+    ``artifact`` names the key a reader resolves, and is asserted equal to the key the registered
+    reader derives. It is stated even for a `PLANNED` row, so the reader sees which artifact
+    nobody writes yet.
     """
 
     id: str
@@ -423,15 +314,10 @@ class Declarations:
 
 
 def _declaration(row_id: str, source: str, body: dict[str, object]) -> Declaration:
-    """`alpha-engine-config-I10045` row 11: the raw YAML body is validated
-    once, whole, through `crucible.models.BoardDeclarationRow` — replacing
-    the previous hand-rolled `known`/`missing` set-difference checks. The
-    two error MESSAGES those checks produced are preserved exactly
-    (`tests/test_board.py::test_an_unknown_yaml_field_is_refused` matches
-    "unknown field" literally), by translating pydantic's `extra_forbidden`/
-    `missing` error kinds back into them; every other validation error is
-    re-raised with the row id prefixed. `crucible.board.Declaration`'s own
-    `__post_init__` still enforces every cross-field rule, unchanged.
+    """Validate one raw YAML body through `crucible.models.BoardDeclarationRow`.
+
+    Unknown and missing fields keep this module's own error wording; every other validation error
+    is re-raised with the row id prefixed. Cross-field rules live in `Declaration.__post_init__`.
     """
     try:
         row = BoardDeclarationRow.model_validate(body)
@@ -505,11 +391,8 @@ def load_declarations(path: Path | None = None) -> Declarations:
 
 @dataclass(frozen=True)
 class Reading:
-    """What the store said about one declared row.
-
-    ``state`` is already a board state. ``detail`` says how it knows, because
-    a dot that cannot say how it knows is not trustworthy
-    (`crucible.console.classify.Classification`, same posture).
+    """What the store said about one declared row. ``state`` is a board state, and ``detail`` says
+    how it knows.
     """
 
     state: str
@@ -522,21 +405,13 @@ def _fetch(
 ) -> tuple[dict[str, object] | None, Reading | None]:
     """Read one day-keyed JSON document. Returns `(document, None)` or `(None, reading)`.
 
-    Every failure mode is a DIFFERENT red, and three of them are about us
-    rather than about the system:
+    Every failure is a different red:
 
-    * key absent           -> `UNMEASURED`, key named.
-    * key unreadable       -> `UNMEASURABLE`, error named. A credential failure
-      and an unmet objective reported identically is
-      `alpha-engine-config-I9828`, whose cost clause has been unreadable in CI
-      for its whole life for exactly this reason.
-    * not a JSON object    -> `UNMEASURABLE`, type named.
-    * document's own day disagrees with the board's -> `UNMEASURED`, both days
-      named. The key is day-scoped so this should be impossible; it is checked
-      anyway, because "the artifact says it is about a different day" is the
-      one thing that would make a stale document read as a current reading,
-      and `crucible.gate.last_read` already records that a freshly written
-      artifact full of never-measured content otherwise looks entirely fresh.
+    * key absent: `UNMEASURED`, key named.
+    * key unreadable, or not a JSON object: `UNMEASURABLE`, reason named. A credential failure
+      must not look like an unmet objective (`alpha-engine-config-I9828`).
+    * the document's own day disagrees with the board's: `UNMEASURED`, both days named, so a
+      stale document cannot read as current.
     """
     try:
         present = store.exists(key)
@@ -551,9 +426,8 @@ def _fetch(
         return None, Reading(
             "UNMEASURED", f"no artifact at {key} — nothing has filed a reading for this day"
         )
-    # The one guarded reader: present-and-unreadable (corrupt, wrong shape,
-    # denied) is UNMEASURABLE with the reason named, never an exception out of
-    # the board (alpha-engine-config-I9900, -I9931).
+    # A present but unreadable object is UNMEASURABLE with the reason named, never an exception
+    # out of the board.
     read = read_store_document(store, key)
     if read.problem is not None or read.document is None:
         return None, Reading("UNMEASURABLE", read.problem or f"{key} read as absent mid-read")
@@ -578,29 +452,11 @@ def _provenance(document: dict[str, object]) -> str | None:
 
 
 def _read_attribution(store: Store, trading_day: str) -> Reading:
-    """Plan §2 row 5 — the five-row attribution table, read from the report card.
+    """Plan §2 row 5: the five-row attribution table, read from the report card.
 
-    Key AND vocabulary from `crucible.report`, which is the module that WRITES
-    it. Not restated here — the first version of this reader filtered on
-    ``status == "UNREPORTED"``, a token `report.py` never emits: attribution
-    rows are statused by `krepis.metrics.derive_status`, whose
-    not-measured vocabulary is the `N/A-*` family, and `report.py:278` itself
-    filters on ``startswith("N/A")``. So a table of five blank rows read MET,
-    with a detail asserting "with a value each" over five nulls — the exact
-    failure the previous paragraph of this docstring claimed to prevent, and
-    the exact bug class of a test that fabricates the keys its code invented.
-
-    MET therefore requires FOUR things: the declared number of rows, no row in
-    the `N/A-*` family, no row whose `value` is null, and — `alpha-engine-
-    config-I10417` — no row read `RED`. The fourth is the fix for the exact
-    class the issue names: a row that measured something and read RED used to
-    count as "measured" here with nothing looking at WHAT it measured, so a
-    single red layer never kept this reader from reading MET — the "a
-    weighted tile scored RED was silently excluded from the headline grade"
-    defect, reproduced with the polarity flipped (included in the count,
-    excluded from the verdict). `crucible.report.attribution_grade` is the
-    single reducer for this now (`alpha-engine-config-I10417`); this reader
-    calls it rather than re-deriving a second opinion about the same rows.
+    The key and the vocabulary come from `crucible.report`, which writes it. MET needs the
+    declared number of rows, no `N/A-*` row, no row with a null `value`, and no row read `RED`
+    (`alpha-engine-config-I10417`). `crucible.report.attribution_grade` is the single reducer.
     """
     from crucible.report import ROWS, attribution_grade, attribution_key  # noqa: PLC0415
 
@@ -654,11 +510,8 @@ def _read_attribution(store: Store, trading_day: str) -> Reading:
 def read_acceptance(store: Store, trading_day: str) -> tuple[dict[str, object] | None, str]:
     """The §2 acceptance reading for ``trading_day``, or `None` and why not.
 
-    Routed through :func:`_fetch` so an absent artifact, an unreadable one and
-    a credential failure are three different sentences on the page rather
-    than one silent gap — the same distinction `crucible.morning` makes for
-    the same artifact, made once here so the page and the message cannot
-    disagree about what they could read.
+    Goes through :func:`_fetch`, so the page and the morning message give the same reason for an
+    absent artifact, an unreadable one and a credential failure.
     """
     from crucible.keys import acceptance_reading_key  # noqa: PLC0415 - avoids a cycle
 
@@ -674,14 +527,8 @@ def _row_name(row: object) -> str:
 
 
 def _row_measured_nothing(row: object) -> bool:
-    """Whether one attribution row carries no measurement.
-
-    Two conditions, because either alone is beatable. `report.py` writes the
-    `N/A-*` status family through `krepis.metrics.derive_status` for a row it
-    could not measure — but a row can also carry a measured-looking status and
-    a null value, and a null value is not a measurement whatever the status
-    says. A malformed row (not a dict at all) counts as blind: a row this
-    reader cannot parse has not been shown to measure anything.
+    """Whether one attribution row carries no measurement: an `N/A-*` status, a null value whatever
+    the status says, or a row that is not a dict.
     """
     if not isinstance(row, dict):
         return True
@@ -693,24 +540,16 @@ def _row_measured_nothing(row: object) -> bool:
 
 #: The registered readers, by the name a declaration uses.
 #:
-#: A reader takes `(store, trading_day)` and returns a `Reading`. It derives
-#: its own key from the module that OWNS the artifact — never from a literal
-#: in `board.yaml`, which is what the first draft of this board did for
-#: fourteen keys, eight of them wrong.
-#:
-#: The registry is deliberately small. Most §2 objectives have no producer at
-#: all yet, and those rows are `PLANNED` with the artifact they are waiting for
-#: named. Inventing a reader for an artifact nobody writes would produce a red
-#: about the KEY rather than about the objective, indistinguishable from the
-#: gap this board exists to show.
+#: A reader takes `(store, trading_day)`, returns a `Reading`, and derives its key from the
+#: module that OWNS the artifact, never from a literal in `board.yaml`. An objective with no
+#: producer is `PLANNED`, not given a reader: that red would be about the key, not the
+#: objective.
 READERS: dict[str, Callable[[Store, str], Reading]] = {
     "attribution_table_is_complete": _read_attribution,
 }
 
-#: What key each reader resolves, as a template, for the board's reader.
-#: `test_every_declared_artifact_matches_the_key_its_reader_uses` asserts each
-#: entry against the key the reader really derives for a sample trading day,
-#: so the human-facing string cannot drift away from the code.
+#: The key each reader resolves, as a template, for the person reading the board. A test asserts
+#: each entry against the key the reader really derives.
 READER_ARTIFACTS: dict[str, str] = {
     "attribution_table_is_complete": "report/{trading_day}/attribution.json",
 }
@@ -728,12 +567,10 @@ def read_declaration(store: Store, declaration: Declaration, trading_day: str) -
 
 @dataclass(frozen=True)
 class BoardRow:
-    """One row. Declared before it could be read, and named by a stable id.
+    """One row, named by a stable id.
 
-    The id scheme is `<source>:<declared id>` and is a PUBLIC CONTRACT from
-    the first commit — the console addresses rows by it, the digest reports
-    deltas by it, and a renamed row is indistinguishable from a vanished one
-    plus a new one to anything downstream.
+    The id is `<source>:<declared id>` and is a PUBLIC CONTRACT: the console addresses rows by it
+    and the digest reports deltas by it, so a renamed row looks like one that vanished.
     """
 
     id: str
@@ -746,37 +583,20 @@ class BoardRow:
     means_when_red: str
     section: str = ""
     last_read: str | None = None
-    #: The gate clauses behind this row, each `{name, met, requirement,
-    #: detail}` — or `None` when this row has no clause list to show.
+    #: The gate clauses behind this row, each `{name, met, requirement, detail}`. `None` means
+    #: this render was given no gate reading; `()` means the gate was read and declares no
+    #: clauses. A consumer must not print "0/0 clauses met" over the first.
     #:
-    #: `None` and `()` are DIFFERENT facts and are kept apart deliberately.
-    #: `None` is "this render was given no gate reading for this row", which
-    #: is a statement about the producer; `()` is "the gate was read and
-    #: declares no clauses", which is `crucible.gate`'s own UNMEASURED case.
-    #: A consumer that could not tell them apart would render "0/0 clauses
-    #: met" over a render that never took a reading — the fabricated
-    #: measurement this whole board exists to make impossible.
-    #:
-    #: Carried on the ROW rather than left in the free-text `detail` because
-    #: `crucible.morning` has to print the unmet clause NAMES
-    #: (`alpha-engine-config-I9921`), and the alternative is parsing them back
-    #: out of an English sentence — a contract restated as a regex, which is
-    #: the bug class this repository has already paid for twice.
+    #: On the row rather than only in `detail`, so `crucible.morning` can print the unmet clause
+    #: names without parsing a sentence.
     clauses: tuple[dict[str, object], ...] | None = None
-    #: `alpha-engine-config-I10494` deliverable 3: the recorded comparison
-    #: when THIS render's `earliest_satisfiable` moved backward against the
-    #: previous one — `crucible.gate.EarliestSatisfiableSetback.to_dict()`,
-    #: or `None` on every ordinary render (no setback this render, or this
-    #: row carries no earliest-satisfiable date at all). Recorded here as a
-    #: STRUCTURED field rather than folded into `detail` alone, so a future
-    #: page condition (deliberately not wired yet — see the PR body) reads it
-    #: rather than parsing an English sentence back out.
+    #: `EarliestSatisfiableSetback.to_dict()` when this render's `earliest_satisfiable` moved
+    #: backward against the previous one, else `None`. Structured, so a page condition can read
+    #: it.
     setback: dict[str, object] | None = None
-    #: `alpha-engine-config-I10872`: the classifier state behind a
-    #: `component:*` row (`crucible.console.classify.STATES`), or `None` on
-    #: every other row. `state` collapses `RUNNING`, `ARMED`, `MISSED` and
-    #: `NEVER_RAN` onto one `UNMEASURED`; a board-to-board comparison has to
-    #: tell "not yet due" from "no reading" without parsing `detail`.
+    #: The classifier state behind a `component:*` row, or `None`. `state` folds `RUNNING`,
+    #: `ARMED`, `MISSED` and `NEVER_RAN` onto `UNMEASURED`; a board-to-board comparison has to
+    #: tell "not yet due" from "no reading".
     component_state: str | None = None
 
     def __post_init__(self) -> None:
@@ -817,8 +637,6 @@ class BoardRow:
             "means_when_red": self.means_when_red,
             "last_read": self.last_read,
             # `null` for "no reading was taken", `[]` for "read, no clauses".
-            # See the field's own comment: collapsing the two would let a
-            # consumer print 0/0 over a render that measured nothing.
             "clauses": None if self.clauses is None else [dict(c) for c in self.clauses],
             "setback": self.setback,
             "component_state": self.component_state,
@@ -826,14 +644,8 @@ class BoardRow:
 
 
 def _autonomy_s3_client() -> object:
-    """An S3 client for the CloudTrail archive read.
-
-    A separate lazy constructor from `crucible.gate._s3_client`, not a call
-    to it: that name is private to `crucible.gate`, and importing a private
-    name across modules is the same "restated contract" `crucible.keys`'
-    docstring warns about, for a two-line lazy `boto3.client` call that costs
-    nothing to keep local. Both exist so importing this module never requires
-    an AWS SDK or a credential chain.
+    """An S3 client for the CloudTrail archive read. Lazy, so importing this module needs neither an
+    AWS SDK nor a credential chain.
     """
     import boto3  # pyright: ignore[reportMissingTypeStubs]  # boto3 ships no inline types
 
@@ -842,13 +654,10 @@ def _autonomy_s3_client() -> object:
 
 @dataclass(frozen=True)
 class HumanTouchReading:
-    """`alpha-engine-config-I10416`: the standing monthly human-touch count.
+    """The standing monthly human-touch count (`alpha-engine-config-I10416`).
 
-    A property, not a gate that passed once (plan §6 row 2 measures a single
-    window; principle 3 asks about the loop). ``measured`` is `False` exactly
-    when the count could not be read — no archive configured, or a read
-    failure — so a `0` on the board is always a real zero, never a stand-in
-    for "we could not check" (principle 7).
+    ``measured`` is `False` exactly when the count could not be read, so a `0` on the board is
+    always a real zero.
     """
 
     month: str
@@ -868,18 +677,11 @@ class HumanTouchReading:
 
 
 def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -> HumanTouchReading:
-    """The trailing-calendar-month human-touch count, read once per render.
+    """The month-to-date human-touch count, read once per render.
 
-    `alpha-engine-config-I10416`: generalises the SAME archive reader the
-    phase-2 gate clause uses (`crucible.autonomy.count_operator_actions`,
-    called by `crucible.gate._clause_zero_human_mutating_calls`) over a
-    different window — month-to-date rather than "since last change" — never
-    a second implementation of the archive walk, the machine-principal
-    allowlist or the reserved-action exclusion.
-
-    A non-zero month is a FINDING here, never a gate quietly re-passed: this
-    function only reads and names the calls; the caller (`build_board`)
-    renders whatever it returns without softening a non-zero count.
+    Uses the phase-2 gate clause's own reader (`crucible.autonomy.count_operator_actions`) over a
+    different window. It only reads and names the calls; the caller renders a non-zero count as a
+    finding.
     """
     from crucible.autonomy import (  # noqa: PLC0415 - heavy import, one call site
         ArchiveMissingError,
@@ -914,21 +716,15 @@ def _read_human_touch_count(render_day: dt.date, *, cfn: object | None = None) -
             end=month_end,
             cfn=cfn,
             reserved=frozenset(cfg.autonomy_reserved_events),
-            # alpha-engine-config-I11792: month-to-date re-read every closed
-            # day of the month on every render. Closed days come from the
-            # board's own day cache when CRUCIBLE_CLOUDTRAIL_DAY_CACHE is set;
-            # the machine allowlist and `reserved` above are still applied to
-            # every record, cached or not.
+            # Closed days come from the board's own day cache when CRUCIBLE_CLOUDTRAIL_DAY_CACHE is
+            # set. The machine allowlist and `reserved` still apply to every record, cached or not.
             cache=configured_day_cache(s3),
         )
     except (ArchiveMissingError, StackUnmeasurableError) as exc:
         return HumanTouchReading(month_label, 0, (), f"{type(exc).__name__}: {exc}", measured=False)
     except Exception as exc:  # noqa: BLE001 - the failure IS the reading; see gate.py's
-        # own `_clause_zero_human_mutating_calls`, which this mirrors: a
-        # credential or network failure must not take the whole board render
-        # down, and the honest answer is "we could not check", not a raise
-        # that leaves the board unrendered for a reason that has nothing to
-        # do with the system being measured.
+        # own `_clause_zero_human_mutating_calls`: a credential or network failure must not take the
+        # whole board down.
         return HumanTouchReading(
             month_label,
             0,
@@ -972,18 +768,12 @@ class Board:
         return [r for r in self.rows if r.state == "MET"]
 
     def counts(self) -> dict[str, int]:
-        """Every state, including the zeroes.
-
-        Zeroes are emitted on purpose: a state missing from the counts reads
-        as "not applicable" and is indistinguishable from a state the producer
-        stopped being able to compute.
+        """Every state, including the zeroes: a state missing from the counts looks the same as one
+        the producer can no longer compute.
         """
         return {state: sum(1 for r in self.rows if r.state == state) for state in BOARD_STATES}
 
-    #: `alpha-engine-config-I10416`: standing monthly, not a gate read once.
-    #: `None` only when `build_board` was never handed one — see that
-    #: function's own docstring; a caller that ran the read always gets a
-    #: `HumanTouchReading`, `measured` or not.
+    #: The standing monthly reading. `None` only when `build_board` was handed none.
     human_touch: HumanTouchReading | None = None
 
     def to_dict(self) -> dict[str, object]:
@@ -992,16 +782,12 @@ class Board:
             "trading_day": self.trading_day,
             "generated_at": self.generated_at,
             "counts": self.counts(),
-            # The headline. Not "how many are green" — a board that leads with
-            # its green count on day one leads with zero and gets closed.
+            # The headline is what is red, not how many are green.
             "red_count": len(self.red),
             "row_count": len(self.rows),
             "rows": [r.to_dict() for r in self.rows],
-            # `alpha-engine-config-I10416`: a STANDING number, not a gate that
-            # passed once. `None` renders as a genuinely absent reading
-            # (nothing asked this render to read it) — distinct from
-            # `measured: false` inside the dict, which is "asked, and could
-            # not".
+            # `None` means nothing asked for the reading; `measured: false` inside the dict means it
+            # was asked for and could not be read.
             "human_touch_count": None if self.human_touch is None else self.human_touch.to_dict(),
         }
 
@@ -1021,51 +807,25 @@ def build_board(
 ) -> Board:
     """Assemble every declared row and read each one. Reads; never runs.
 
-    ``classifications`` and ``ladder`` are supplied by the caller rather than
-    computed here, because both are already produced by modules that own them
-    (`crucible.console.render`, `crucible.gate.build_ladder`) and a second
-    computation of either would put two surfaces out of step. Passing `None`
-    for either is not "skip it": those rows still appear, `UNMEASURED`, with
-    the reason stated.
+    ``classifications`` and ``ladder`` come from the modules that own them
+    (`crucible.console.render`, `crucible.gate.build_ladder`), so two surfaces cannot disagree.
+    `None` for either does not skip its rows: they appear `UNMEASURED` with the reason.
 
-    ``readings`` is the same argument one level further in: the
-    `{gate: GateResult}` the caller ALREADY evaluated for `build_ladder`,
-    handed on so each phase row can carry its clause list
-    (:attr:`BoardRow.clauses`, `alpha-engine-config-I9921`) without this
-    function evaluating a single gate itself. Re-reading them here would
-    double every store read the clause set makes — the defect
-    `alpha-engine-config-I9826` fixed in `gate_handler` — and would break
-    "a gate reads; it never runs" the moment the two evaluations disagreed.
-    `None` leaves every phase row's `clauses` `None`, which renders as "this
-    build took no reading" rather than as an empty clause list.
+    ``readings`` is the `{gate: GateResult}` the caller already evaluated, passed on so each
+    phase row can carry its clause list without evaluating a gate again. `None` leaves every
+    phase row's `clauses` `None`.
 
-    ``tracker_reader`` is the tracker adapter's `read_issue` unless a caller
-    substitutes one — the ONE outbound call this render makes that is not to
-    the store, and the only injectable seam in this function, because the
-    phase-exit rows (:func:`_closing_rows`) grade the tracker's own
-    open/closed state against the closing records in the store. It never
-    raises: with no credential granted every one of those rows reads
-    `UNMEASURABLE` carrying the command that grants it.
+    ``tracker_reader`` is the tracker adapter's `read_issue` unless a caller substitutes one. It
+    is the one outbound call that is not to the store, and it never raises: without a credential
+    the phase-exit rows (:func:`_closing_rows`) read `UNMEASURABLE`.
 
-    ``human_touch`` is `alpha-engine-config-I10416`'s standing monthly
-    reading — computed HERE, by default, over the render's own wall-clock
-    month (:func:`_read_human_touch_count`), the same "self-load unless a
-    caller substitutes one" shape :attr:`registry`/:attr:`declarations`
-    already use, so every EXISTING caller of `build_board` gets
-    `human_touch_count` on its board without a call-site change. It never
-    raises: an unset archive or a read failure renders as `measured: false`
-    with the reason named. Since 2026-09-13 it feeds TWO surfaces from the one
-    read — the `human_touch_count` payload field and the standing autonomy ROW
-    (:func:`_standing_rows`) — because Brian's ruling that day left the board
-    as the only place the number is read at all, and a payload field no page
-    renders is not a measurement anyone sees.
+    ``human_touch`` defaults to :func:`_read_human_touch_count` over the render's month. The one
+    read feeds the `human_touch_count` field and the standing autonomy row
+    (:func:`_standing_rows`).
     """
     moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
-    # The RUN's trading day when the caller has one, never the wall clock.
-    # `crucible board --trading-day 2026-08-28` re-rendering under today's
-    # date would file the board at a key that disagrees with the manifest
-    # beside it, and §4.12 makes the trading day THE key — a replay that
-    # landed under the wrong one is indistinguishable from a duplicate.
+    # The RUN's trading day when the caller has one, never the wall clock: a replay filed under
+    # today's date would disagree with the manifest beside it.
     day = (trading_day or resolve_trading_day(moment)).isoformat()
     decl = declarations if declarations is not None else load_declarations()
     reg = registry if registry is not None else load_registry()
@@ -1115,10 +875,7 @@ def _declared_row(
         state=reading.state,
         detail=reading.detail,
         surface=declaration.surface,
-        # The template with the day substituted where there is one to
-        # substitute. A literal `{trading_day}` left on the surface is the
-        # fleet's documented placeholder gotcha: a key nobody can copy, and
-        # indistinguishable from one that was never written.
+        # The template with the day substituted, so the reader can copy the key.
         artifact=declaration.artifact.replace("{trading_day}", trading_day),
         means_when_red=declaration.means_when_red,
         last_read=reading.last_read,
@@ -1126,12 +883,8 @@ def _declared_row(
 
 
 def _clause_views(reading: GateResult | None) -> tuple[dict[str, object], ...] | None:
-    """One gate's clauses as plain dicts, or `None` when nothing was read.
-
-    Plain dicts rather than `Clause` objects because this travels onto
-    `board/{day}/board.json` and out to two consumers — the page and the
-    morning report — and a surface that could only be read by importing
-    `crucible.gate` is a contract only this repository can consume.
+    """One gate's clauses as plain dicts, or `None` when nothing was read. Plain dicts, because they
+    travel onto `board/{day}/board.json` and out to the page and the morning report.
     """
     if reading is None:
         return None
@@ -1157,11 +910,8 @@ def _phase_rows(
     supplied = readings or {}
 
     def artifact(phase: Phase) -> str:
-        # `phase.gate or phase.id` FABRICATES a key for every unregistered
-        # phase: `gate_key` is keyed by the REGISTERED gate name, so
-        # `gates/phase2/…` is a path no producer will ever write. Copying it
-        # yields nothing, which is indistinguishable from a gate that ran and
-        # produced nothing — the exact confusion this board exists to remove.
+        # Never fall back to `phase.id`: `gate_key` is keyed by the registered gate name, so that
+        # key is one no producer will ever write.
         if phase.gate is None:
             return "(no gate is registered for this phase)"
         return gate_key(phase.gate, trading_day)
@@ -1231,14 +981,11 @@ def _phase_rows(
 def _regression_row(phase: Phase, ladder_row: PhaseRow) -> BoardRow:
     """A LATCHED phase's live clauses, as their own row.
 
-    A phase latched by its closing record reads `MET` on the ladder for good
-    (`crucible.gate.read_phase_latch`) — the answer to phases decaying after
-    they exited. The cost of that answer would be a regression nobody sees,
-    so the latched phase's clauses are still read every render and this row
-    carries them: `MET` while every one still holds, red the moment one does
-    not. Declared for every latched phase, so "no regression" is a green row
-    rather than an absent one. It clears only when the clause reads met again
-    or the phase is explicitly reopened (`crucible.keys.reopen_record_key`).
+    A phase latched by its closing record reads `MET` for good
+    (`crucible.gate.read_phase_latch`), which would hide a regression. So its clauses are still
+    read every render, and this row is `MET` while every one holds and red when one does not. It
+    clears when the clause reads met again or the phase is explicitly reopened
+    (`crucible.keys.reopen_record_key`).
     """
     latch = ladder_row.latched_by or {}
     key = str(latch.get("key"))
@@ -1268,9 +1015,8 @@ def _regression_row(phase: Phase, ladder_row: PhaseRow) -> BoardRow:
         standing = "standing clause" if ladder_row.held_at_exit else "clause"
         detail = f"no regression — {exit_line}, and every {standing} still reads met today."
     if ladder_row.held_at_exit:
-        # One-time exit evidence (`crucible.gate.EXIT_ANCHORED_CLAUSES`) is
-        # graded from the closing record, and the row says so rather than
-        # implying today's window read it.
+        # One-time exit evidence (`crucible.gate.EXIT_ANCHORED_CLAUSES`) is graded from the closing
+        # record, and the row says so.
         detail = (
             f"{detail} Graded from the closing record, not today's window (one-time exit "
             f"evidence, met at the exit): {', '.join(ladder_row.held_at_exit)}."
@@ -1300,21 +1046,12 @@ def _earliest_satisfiable_rows(
     trading_day: str,
     readings: dict[str, GateResult] | None,
 ) -> list[BoardRow]:
-    """One row per §6 phase carrying a registered gate: the earliest day it
-    can next read MET, and the clause setting that floor.
+    """One row per phase with a registered gate: the earliest day it can next read MET, and the
+    clause that sets that floor (`alpha-engine-config-I10494`). A render that took no reading is
+    a red `UNMEASURED` row, not an absent one.
 
-    `alpha-engine-config-I10494` deliverables 2 and 3. Declared for every
-    registered-gate phase — never only phase 2 — so a render that took no
-    reading is a red `UNMEASURED` row rather than an absent one, the same
-    "fully declared" rule `_phase_rows` follows.
-
-    **The setback comparison lives here, not in `crucible.gate`.** `evaluate`
-    reads clauses; it does not compare two renders, and giving it a second
-    store read (the previous day's own artifact) to do so would be a second,
-    narrower contract living inside the function every caller trusts to only
-    read what it was handed. This function already has the store and the
-    trading day, so the comparison is one more read beside the ones
-    `_closing_rows` already makes.
+    The comparison with the previous render lives here rather than in `crucible.gate.evaluate`,
+    which only reads clauses.
     """
     from crucible.calendar import previous_trading_day  # noqa: PLC0415 - avoids an import cycle
     from crucible.gate import (  # noqa: PLC0415 - avoids a module import cycle
@@ -1327,14 +1064,9 @@ def _earliest_satisfiable_rows(
     supplied = readings or {}
     rows: list[BoardRow] = []
 
-    # `alpha-engine-config-I11448`: the setback's CAUSE is a walk of the
-    # CloudTrail archive (`crucible.gate._last_system_change`), measured
-    # 2026-09-23 at 320 s for one call — and it was taken for every phase with
-    # a previous-day artifact, before knowing whether there was a setback at
-    # all, then thrown away on every day without one. Six of those put the
-    # render past its 25-minute timeout. So the cause is read only once a
-    # setback is found, and at most once per render: it names the last system
-    # change, which is one fact about the system, not one per phase.
+    # The setback's cause is a walk of the CloudTrail archive (`crucible.gate._last_system_change`),
+    # measured at 320 s for one call. So it is read only once a setback is found, and at most once
+    # per render (`alpha-engine-config-I11448`).
     provenance: list[str | None] = []
 
     def _setback_cause() -> str | None:
@@ -1375,12 +1107,9 @@ def _earliest_satisfiable_rows(
         earliest = reading.earliest_satisfiable
         clause_name = reading.earliest_satisfiable_clause
 
-        # The setback comparison: read the PREVIOUS trading day's own gate
-        # artifact, verbatim, never re-evaluated (`crucible.gate.
-        # detect_earliest_satisfiable_setback`'s own contract). A missing or
-        # unreadable previous artifact is the ordinary case on the first
-        # render of a gate, or after a store outage, and reads as "nothing to
-        # compare against" — never a fault of its own.
+        # Read the PREVIOUS trading day's own gate artifact, never re-evaluated. A missing or
+        # unreadable one is ordinary (the first render of a gate) and means there is nothing to
+        # compare against.
         setback = None
         try:
             prev_day = previous_trading_day(dt.date.fromisoformat(trading_day))
@@ -1441,45 +1170,19 @@ def _earliest_satisfiable_rows(
 
 
 def _gate_readings_fresh_row(store: Store, trading_day: str) -> BoardRow:
-    """Is the dated gate reading of every registered gate still current?
+    """Is the dated gate reading of every registered gate still current
+    (`alpha-engine-config-I10508`)?
 
-    `alpha-engine-config-I10508`'s second deliverable, and the reason it is a
-    row rather than a note. `I10492` made `crucible gate` read-only unless
-    `--publish` is passed, and nothing in the automated path passed it, so
-    `gates/{gate}/{trading_day}/gate.json` stopped being refreshed while
-    remaining perfectly readable. **An old gate reading is indistinguishable
-    from a current one** -- the only thing separating them is a date in a key
-    nobody compares -- so the gap was silent for as long as nobody thought to
-    compare it.
+    An old gate reading looks exactly like a current one except for a date in its key, so a
+    publisher that stops is silent without this row. Every answer but "all fresh" is red:
 
-    Adding a scheduled publisher without this row would RELOCATE that gap
-    rather than close it: a publisher that silently stops recreates exactly
-    the same condition, and nothing would say so. `principles.md` §2.7 --
-    a component emitting nothing is unobserved, not healthy, and *no data* is
-    never rendered green.
+    * a gate with no reading at all: `UNMEASURED`.
+    * a gate whose newest reading predates the previous trading day: `UNMET`.
+    * a listing that could not be read, or a calendar that cannot resolve one day back:
+      `UNMEASURABLE`.
 
-    **Every not-fresh answer is RED, including every way of not knowing.**
-    The states this row can take are exhaustive and none of them is MET
-    unless every registered gate has a reading dated today or yesterday:
-
-    * a gate with NO reading at all -> `UNMEASURED` (the producer has never
-      run, or its artifacts were lost);
-    * a gate whose newest reading predates the previous trading day ->
-      `UNMET` (the producer has stopped);
-    * a listing that could not be READ -> `UNMEASURABLE` (a store access
-      failure, which is a fault in our access and not a fact about the
-      producer -- the distinction this board argues hardest for);
-    * a trading calendar that cannot resolve one day back -> `UNMEASURABLE`,
-      because without it this row cannot say what "one trading day" means and
-      must not guess.
-
-    **The cadence is one trading day, and yesterday is admitted.** The
-    publisher is the `gate-publish` job of `gate-close.yml`, cronned 23:00
-    UTC, and the board renders at 21:30 UTC -- so on any given render the
-    newest reading is normally YESTERDAY's, published after the previous
-    board. Requiring today's would make this row red on every ordinary day,
-    which is how a row gets ignored. Two trading days of silence is a real
-    stop and reads red.
+    Yesterday's reading is admitted because the publisher runs at 23:00 UTC and the board renders
+    at 21:30 UTC, so the newest reading at render time is normally yesterday's.
     """
     from crucible.calendar import previous_trading_day  # noqa: PLC0415 - avoids an import cycle
     from crucible.gate import GATES, gate_prefix, last_read  # noqa: PLC0415 - same cycle
@@ -1487,11 +1190,8 @@ def _gate_readings_fresh_row(store: Store, trading_day: str) -> BoardRow:
     row_id = "producer:gate-readings-fresh"
     section = "producers"
     title = "dated gate readings are current"
-    # The PREFIX this row lists, not a templated key: a board artifact cell is
-    # a store key a reader can paste, and an unsubstituted `{gate}` placeholder
-    # in it is the defect `test_no_row_leaves_an_unsubstituted_placeholder`
-    # exists to catch. The per-gate keys are named in `detail` instead, where
-    # they are concrete.
+    # The PREFIX this row lists, because an artifact cell must be a key a reader can paste. The
+    # per-gate keys are in `detail`.
     artifact = f"crucible/{gate_prefix(sorted(GATES)[0]).split('/')[0]}/"
     means_when_red = (
         "no scheduled run is publishing the dated gate readings, so every surface "
@@ -1519,10 +1219,8 @@ def _gate_readings_fresh_row(store: Store, trading_day: str) -> BoardRow:
     try:
         floor = previous_trading_day(dt.date.fromisoformat(trading_day)).isoformat()
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed: see below
-        # UNMEASURABLE, not a pass. Without the previous trading day this row
-        # cannot say what "one trading day old" means, and a freshness check
-        # that cannot resolve its own window must say so rather than pick the
-        # answer that happens to be green.
+        # UNMEASURABLE, not a pass: without the previous trading day this row cannot say what "one
+        # trading day old" means.
         return row(
             "UNMEASURABLE",
             f"the trading calendar could not resolve the day before {trading_day} "
@@ -1546,11 +1244,8 @@ def _gate_readings_fresh_row(store: Store, trading_day: str) -> BoardRow:
         if day < floor:
             stale.append(f"{gate} last read {day}")
 
-    # Order matters: an access failure is a fault in OUR access and outranks
-    # every fact about the producer, because under it we do not KNOW the
-    # producer's state. Absence outranks staleness for the same reason -- a
-    # gate with no reading at all is a stronger statement than one with an
-    # old one.
+    # Order matters. An access failure outranks every fact about the producer, because under it we
+    # do not know the producer's state; absence outranks staleness.
     if unreadable:
         return row(
             "UNMEASURABLE",
@@ -1582,23 +1277,15 @@ def _gate_readings_fresh_row(store: Store, trading_day: str) -> BoardRow:
 def _closing_rows(
     store: Store, tracker_reader: Callable[[str, int], _IssueRead] | None
 ) -> list[BoardRow]:
-    """One row per §6 phase: do the tracker and the store agree it exited?
+    """One row per phase: do the tracker and the store agree that it exited
+    (`alpha-engine-config-I9967`)?
 
-    `alpha-engine-config-I9967` deliverable 2's teeth. The phase rows above
-    read the GATE; these rows read the two records of a phase's EXIT — the
-    durable `gates/{phase}/closing.json` this repository writes, and the
-    open/closed state of the phase issue a human sets — and render every way
-    they can disagree.
+    Compares the durable `gates/{phase}/closing.json` with the open or closed state of the
+    phase's issue. An issue CLOSED with no closing record is `UNMET` until somebody files the
+    record or reopens the issue.
 
-    The state that matters, and the one that has already happened: a phase
-    issue CLOSED with no closing record beside it. That is
-    `alpha-engine-config-I9757` exactly, and it renders `UNMET` here on every
-    daily board until somebody either files the record or reopens the issue.
-
-    A record that justifies the exit is the proof on its own, so it reads
-    `MET` even when the tracker cannot be read. Without one, an unreadable
-    tracker is `UNMEASURABLE`, never green and never quietly `PLANNED`, and
-    this row's detail says why it could not be read.
+    A record that justifies the exit is proof on its own, so it reads `MET` even when the tracker
+    cannot be read. Without one, an unreadable tracker is `UNMEASURABLE`.
     """
     from crucible.gate import (  # noqa: PLC0415 - avoids a module import cycle
         PHASES,
@@ -1609,9 +1296,8 @@ def _closing_rows(
     from crucible.keys import closing_record_key  # noqa: PLC0415 - symmetry with the above
 
     def read_issue(repo: str, issue: int) -> _IssueRead:
-        # The lib adapter's lenient face: never raises, and an access fault
-        # is its own third fact (`IssueRead.access_problem`), rendered
-        # UNMEASURABLE below rather than as a met-or-unmet verdict.
+        # Never raises: an access fault is its own fact (`IssueRead.access_problem`), rendered
+        # UNMEASURABLE below.
         return cast("_IssueRead", tracker_adapter(repo).read_issue(issue))
 
     reader = tracker_reader if tracker_reader is not None else read_issue
@@ -1702,12 +1388,8 @@ def _closing_row(
 
 
 def _ladder_detail(ladder_row: PhaseRow) -> str:
-    """The ladder's own words, or a statement of what it could not say.
-
-    `PhaseRow.detail` is required to be populated by `build_ladder`; the
-    fallback exists so an empty one renders as a named gap rather than as a
-    row with a blank explanation, which `BoardRow.__post_init__` would reject
-    outright and take the whole board down over one row.
+    """The ladder's own words, or a statement that it gave none. The fallback exists because
+    `BoardRow.__post_init__` rejects an empty detail, which would take the whole board down.
     """
     if ladder_row.detail.strip():
         return ladder_row.detail
@@ -1718,29 +1400,15 @@ def _ladder_detail(ladder_row: PhaseRow) -> str:
 
 
 def _schedule_rows(ladder: Ladder | None, trading_day: str) -> list[BoardRow]:
-    """One row per plan §6.1 milestone (`alpha-engine-config-I9914`).
+    """One row per plan §6.1 milestone (`alpha-engine-config-I9914`), quoting the ladder reading of
+    the phase it names. It never evaluates the phase's clauses again.
 
-    Each row quotes the ladder reading of the phase the milestone names —
-    never a second evaluation of that phase's clauses. Closed three-way state:
+    * ``MET``: the named phase's ladder row reads `MET`.
+    * ``UNMET``: the milestone's anchor has passed and the phase has not read `MET`. The detail
+      begins with `OVERDUE`, which `morning.py` repeats.
+    * ``PLANNED``: the anchor is still ahead.
 
-    * ``MET``     — the named phase's ladder row already reads `MET`, on or
-                    before the milestone's own trading-day anchor.
-    * ``UNMET``   — the trading day being rendered is on or past the
-                    milestone's anchor and the phase has not read `MET`. The
-                    row's own detail begins with `OVERDUE` (`morning.py`
-                    repeats that word as the first word of its line for the
-                    same row).
-    * ``PLANNED`` — the anchor is still ahead. There is no reader to register
-                    for a schedule row (`Declaration.reader`, `board.yaml`'s
-                    contract) because a milestone is never read from the
-                    store on its own account; the row still names the date
-                    and the phase/clause it is waiting on, which is the same
-                    information `planned_because` carries for a declared row.
-
-    A milestone naming a phase absent from the supplied ladder — or no ladder
-    at all — renders `UNMEASURED`, exactly like `_phase_rows` does for the
-    same absence: a row this build could not read is red for a reason about
-    the RENDER, never silently promoted to `PLANNED` or `MET`.
+    A phase missing from the ladder, or no ladder at all, renders `UNMEASURED`.
     """
     from crucible.gate import PHASES, gate_key  # noqa: PLC0415 - avoids a module import cycle
     from crucible.schedule import MILESTONES
@@ -1765,10 +1433,7 @@ def _schedule_rows(ladder: Ladder | None, trading_day: str) -> list[BoardRow]:
             state: str | None = "UNMEASURED"
             quote = f"{phase.id} UNMEASURED — no ladder was supplied to this render"
         elif phase_row.gate_state == "UNMEASURED":
-            # The ladder read this phase, but the reading itself is
-            # UNMEASURED (no registered gate yet) — a breach can only be
-            # derived from a reading that exists, so this renders UNMEASURED
-            # regardless of the date, never a date-driven UNMET.
+            # No reading exists yet, so nothing can be overdue: UNMEASURED whatever the date.
             state = "UNMEASURED"
             quote = f"waiting on {phase.id}, which has no reading"
         else:
@@ -1777,14 +1442,12 @@ def _schedule_rows(ladder: Ladder | None, trading_day: str) -> list[BoardRow]:
                 if phase_row.clauses_total
                 else f"{phase.id} {phase_row.gate_state}"
             )
-            # `exited`, not `gate_state == "MET"`: a phase latched by its
-            # closing record met its milestone, whatever today's live reading.
+            # `exited`, not `gate_state == "MET"`: a latched phase met its milestone whatever
+            # today's live reading says.
             state = "MET" if phase_row.exited else None
 
         if state is None:
-            # Strictly PAST the anchor: the anchor day itself is the session
-            # the milestone measures (rule 3), so the milestone is not yet
-            # overdue on that day — only once a later trading day is reached.
+            # Strictly past the anchor: the anchor day is the session the milestone measures.
             state = "UNMET" if today > milestone.trading_day else "PLANNED"
 
         plan_date = milestone.plan_date.isoformat()
@@ -1820,21 +1483,12 @@ def _schedule_rows(ladder: Ladder | None, trading_day: str) -> list[BoardRow]:
 
 
 def _slot_bench_rows(store: Store) -> list[BoardRow]:
-    """`alpha-engine-config-I12024`: one grey `DECLARED_OFF` row per ruled slot bench,
-    `cutover:slot_m_bench`.
+    """One grey `DECLARED_OFF` row per filed slot bench, `cutover:slot_m_bench`
+    (`alpha-engine-config-I12024`).
 
-    "M temporarily benched at zero weight until a rebuilt arm passes the gate
-    (ruled 2026-10-18 …)". A decision, so
-    grey and never red: rendering a ruling as a defect is how a board trains
-    its reader to ignore it (the `DECLARED_OFF` note above). The row exists
-    only while a bench is FILED — a slot nobody benched has nothing to
-    declare, and inventing a row for it would be a claim nobody ruled.
-
-    A record that is filed and cannot be honoured is the opposite of a
-    decision, and red: `UNMEASURABLE` when it does not read as a bench,
-    `UNMET` when it benches an arm the pointer no longer names. The readers
-    that serve the book (`crucible.slots.strategy.resolve_session`) refuse
-    both loudly too.
+    A bench is a decision, so it is grey, and the row exists only while one is filed. A record
+    that cannot be honoured is red: `UNMEASURABLE` when it does not read as a bench, `UNMET` when
+    it benches an arm the pointer no longer names.
     """
     rows: list[BoardRow] = []
     for slot in BENCHABLE_SLOTS:
@@ -1868,10 +1522,8 @@ def _slot_bench_rows(store: Store) -> list[BoardRow]:
                 detail = f"{bench.describe()} Evidence: {evidence}."
         rows.append(
             BoardRow(
-                # `cutover`, not a new `slot` source: the bench is a phase-4
-                # cutover ruling, and every source in `SOURCES` must contribute
-                # a row on every render — a source that appears only while a
-                # bench is filed would read as unwired the rest of the time.
+                # Under `cutover`, not a source of its own: every source in `SOURCES` must
+                # contribute a row on every render.
                 id=f"cutover:slot_{slot}_bench",
                 source="cutover",
                 section="phase 4 — cutover",
@@ -1894,18 +1546,11 @@ def _slot_bench_rows(store: Store) -> list[BoardRow]:
 
 
 def _feature_layer_depth_row(store: Store) -> BoardRow:
-    """`alpha-engine-config-I10498` deliverable 2: red when the live
-    `feature_version()` names a prefix shallower than another version's, or
-    absent entirely. Not sourced from `components.yaml` — this compares two
-    facts already visible to `store.list_keys`, never the output of a job —
-    so it is registered directly here rather than through the component
-    registry, the same way `_declared_row` covers a plan objective with no
-    registry row of its own.
+    """Red when the live `feature_version()` names a prefix that is absent or shallower than another
+    version's (`alpha-engine-config-I10498`).
 
-    Reads; never runs, and never raises out of the render: a listing failure
-    (a denied credential, an unreachable store) is a statement about OUR
-    access and renders `UNMEASURABLE`, distinct from `UNMET` — a real
-    comparison that came back shallow or absent.
+    It compares two listings, not a job's output, so it is registered here and not in
+    `components.yaml`. A listing failure is `UNMEASURABLE`, never raised.
     """
     try:
         reading = check_feature_layer_depth(store)
@@ -1946,23 +1591,12 @@ def _feature_layer_depth_row(store: Store) -> BoardRow:
 
 
 def _feature_layer_completeness_row(store: Store) -> BoardRow:
-    """`alpha-engine-config-I10693`: red when a catalogue column is null on
-    half or more rows of a sampled session of the live version, past that
-    column's declared source boundary — the completeness gap
-    `_feature_layer_depth_row` cannot see, since depth counts objects,
-    never contents. Sibling row, same posture: a read failure renders
-    `UNMEASURABLE`, never folded into a false green.
+    """Red when a catalogue column is null on half or more rows of a sampled session of the live
+    version, past that column's declared source boundary (`alpha-engine-config-I10693`).
 
-    Measured 2026-09-13 (`alpha-engine-config-I10688`): the depth row read
-    GREEN over `features/v6df3c0a27b70` while
-    `residual_momentum_252d_skip21d_ratio` was null for 903 of 903 tickers on
-    all 536 sessions the layer held. This row is what would have caught it.
-
-    Measured 2026-09-17 (`alpha-engine-config-I10721`): this row was UNMET
-    naming session 2022-01-03, a head-of-history band no heal can repair,
-    while 92 sessions of dead fundamentals sat inside the same reading. A red
-    that cannot go green carries no information, and the hole surviving three
-    days is the proof. Declared source boundaries are what separate the two.
+    The depth row counts objects and cannot see this. The boundaries matter: without them the row
+    stays red on early sessions no heal can fill, and hides real holes behind them
+    (`alpha-engine-config-I10721`). A read failure is `UNMEASURABLE`.
     """
     try:
         reading = check_feature_layer_completeness(store)
@@ -2005,18 +1639,12 @@ def _feature_layer_completeness_row(store: Store) -> BoardRow:
 
 
 def _feature_layer_provenance_row(store: Store) -> BoardRow:
-    """`alpha-engine-config-I10733`: red when the live feature layer was not
-    compiled end to end by the production point-in-time source. Third sibling
-    of the depth and completeness rows, same posture: a read failure renders
-    `UNMEASURABLE`, never folded into a false green.
+    """Red when the live feature layer was not compiled end to end by the production point-in-time
+    source (`alpha-engine-config-I10733`).
 
-    Measured 2026-09-17: `features/v553618c991dd` held 1,180 sessions, 92 of
-    which (2025-07-09..2025-11-14) were compiled by `v1-snapshots` while every
-    neighbour used `edgar-filing-date` — a heal chunk that booted a release
-    predating the EDGAR switch. Those 92 sessions carry 11 unmeasured columns
-    and four null attractiveness pillars each. `data/{day}/coverage.json`
-    recorded the source correctly for every one of them from the moment they
-    were written; nothing read it. This row is what reads it.
+    Sessions compiled from another source look complete by depth and can carry unmeasured
+    columns. `data/{day}/coverage.json` records the source of each. A read failure is
+    `UNMEASURABLE`.
     """
     try:
         reading = check_feature_layer_provenance(store)
@@ -2052,17 +1680,9 @@ def _feature_layer_provenance_row(store: Store) -> BoardRow:
     )
 
 
-#: The standing SLO rows, keyed by the `crucible.gate` clause name each one
-#: renders — and the DECLARATION each row needs that a `Clause` does not
-#: carry: a title a reader can scan, a fallback artifact for the render where
-#: the clause names no key (a clean `pages_within_ceiling` has no incidents to
-#: cite, and a row with no artifact is refused by `BoardRow.__post_init__`),
-#: and what red means.
-#:
-#: Keyed by clause name and checked against `crucible.gate.STANDING_SLOS` at
-#: import, so a clause added to or removed from that tuple is a loud failure
-#: here rather than a row that silently stops rendering.
-# Cost boundary: Brian ruling 2026-10-05, alpha-engine-config-I12022.
+#: The standing SLO rows, keyed by the `crucible.gate` clause each renders, with what a `Clause`
+#: does not carry: a title, a fallback artifact for when the clause names no key, and what red
+#: means. Checked against `crucible.gate.STANDING_SLOS` at import, so the two cannot drift.
 STANDING_SLO_DECLARATIONS: dict[str, dict[str, str]] = {
     "aws_account_within_ceiling": {
         "title": "whole-account AWS cost remains visible beside the component gate",
@@ -2097,12 +1717,8 @@ STANDING_SLO_DECLARATIONS: dict[str, dict[str, str]] = {
 
 
 def _standing_state(*, met: bool, unmeasurable: bool) -> str:
-    """One state rule for every standing row, in ONE place.
-
-    `UNMEASURABLE` outranks `MET`: a zero nobody could verify is never a clean
-    reading (principle 7). Written once rather than at each row, because the
-    two rows that would otherwise each carry this conditional are exactly the
-    place a "0 is fine" would be reintroduced on one of them only.
+    """The state rule for every standing row. `UNMEASURABLE` outranks `MET`: a zero nobody could
+    verify is not a clean reading.
     """
     if unmeasurable:
         return "UNMEASURABLE"
@@ -2110,25 +1726,14 @@ def _standing_state(*, met: bool, unmeasurable: bool) -> str:
 
 
 def _standing_rows(store: Store, trading_day: str, touch: HumanTouchReading) -> list[BoardRow]:
-    """The standing SLO rows — measured every render, gating nothing.
+    """The standing SLO rows: measured every render, gating nothing.
 
-    Brian's ruling of 2026-09-13 took three calendar-floored readings off
-    phase 2's exit gate and kept every one of them as a standing reading (see
-    `crucible.gate._phase2` for the ruling verbatim). This function is where
-    "kept" is made true: a removal that left them unrendered would be the
-    deletion the ruling explicitly did not ask for, and the three numbers
-    would stop being read the day the phase closed.
+    Three calendar-floored readings that left phase 2's exit gate and are still measured (see
+    `crucible.gate._phase2`). Two come from `crucible.gate.standing_slo_clauses` over phase 2's
+    window. The third is the `HumanTouchReading` this render already took, so the page never
+    shows two answers to one question.
 
-    Two of the three come from `crucible.gate.standing_slo_clauses`, evaluated
-    over phase 2's own window. The third — the autonomy reading — is the
-    `HumanTouchReading` this render already took
-    (`alpha-engine-config-I10416`), never a second walk of the same CloudTrail
-    archive: one archive, one number, two windows would be two answers to one
-    question on one page.
-
-    Reads; never runs, and never raises: `standing_slo_clauses` returns
-    contained clauses, and a read failure renders `UNMEASURABLE` — red, and
-    distinct from a clean `UNMET`.
+    Never raises: a read failure renders `UNMEASURABLE`.
     """
     from crucible.gate import standing_slo_clauses  # noqa: PLC0415 - heavy, one call site
 
@@ -2138,15 +1743,11 @@ def _standing_rows(store: Store, trading_day: str, touch: HumanTouchReading) -> 
             source="standing",
             section="standing SLO — unattended operation",
             title="no human mutating call reaches the v2 system",
-            # A non-zero count is UNMET and an unreadable archive is
-            # UNMEASURABLE; a zero we could not verify is NEVER green. That is
-            # the whole reason `HumanTouchReading.measured` exists.
+            # Non-zero is UNMET; an unreadable archive is UNMEASURABLE, never green.
             state=_standing_state(met=touch.count == 0, unmeasurable=not touch.measured),
             detail=f"{touch.month}: {touch.detail}",
             surface="crucible board",
-            # Named generically, never as the archive's URI: this page is
-            # published, and the bucket is an infrastructure identifier this
-            # tree does not carry (`crucible/AGENTS.md`, Visibility).
+            # Named generically, never as the archive's URI: this page is published.
             artifact="the CloudTrail S3 archive named by CRUCIBLE_CLOUDTRAIL_ARCHIVE",
             means_when_red=(
                 "a human made a mutating call against the v2 system this calendar month, "
@@ -2177,12 +1778,8 @@ def _standing_rows(store: Store, trading_day: str, touch: HumanTouchReading) -> 
 
 
 def _check_standing_declarations(declared: Iterable[str]) -> None:
-    """Refuse a declaration table that is not exactly `gate.STANDING_SLOS`.
-
-    A function rather than an import-time `assert`, for the reason
-    :func:`_check_total` gives: `assert` is compiled out under `python -O`,
-    and `tests/test_board_standing_slos.py` calls this with a mismatched set
-    so the guard itself is known to fire.
+    """Refuse a declaration table that is not exactly `gate.STANDING_SLOS`. A function, so a test
+    can show it firing (see :func:`_check_total`).
     """
     if set(declared) != set(STANDING_SLO_DECLARATIONS):
         raise ValueError(
@@ -2227,12 +1824,10 @@ def _component_row(component: Component, classification: Classification | None) 
 
 
 def board_payload(board: Board) -> bytes:
-    """`board/current.json` and every dated board key — one producer for
-    both. Validated through `BoardCurrentDocument` before it is serialised
-    (`alpha-engine-config-I10697`): the document this writes is exactly the
-    one `_read_previous_board` hands back to the next render as `previous`,
-    so a shape this producer could not itself construct through the model
-    must never reach a store key that a later render treats as trustworthy.
+    """The one producer for `board/current.json` and every dated board key.
+
+    Validated through `BoardCurrentDocument` before it is serialised, because the next render
+    reads this document back as `previous` (`alpha-engine-config-I10697`).
     """
     body = board.to_dict()
     BoardCurrentDocument.model_validate(body)
@@ -2244,12 +1839,8 @@ def board_payload(board: Board) -> bytes:
 
 @dataclass(frozen=True)
 class RowDelta:
-    """One row that changed between two boards.
-
-    ``was`` is `None` for a row that APPEARED and ``now`` is `None` for one
-    that VANISHED. Both are reported, and a vanished row is a finding rather
-    than a quiet omission: the row set is derived from declarations, so a row
-    disappearing means a declaration disappeared.
+    """One row that changed between two boards. ``was`` is `None` for a row that APPEARED and
+    ``now`` is `None` for one that VANISHED; a vanished row means a declaration disappeared.
     """
 
     id: str
@@ -2280,32 +1871,18 @@ class RowDelta:
 
 
 def board_delta(previous: dict[str, object] | None, current: Board) -> list[RowDelta]:
-    """What changed since the last board.
+    """What changed since the last board: the part worth reading daily when most rows are `PLANNED`.
 
-    **The digest reports deltas, not absolute state.** A board reading almost
-    entirely `PLANNED` for weeks is correct, and is also the thing people stop
-    opening; the delta is the part that stays worth reading. The absolute
-    board is one click away and does not need to be retold daily.
-
-    A `previous` of `None` — the first ever run — yields no deltas rather than
-    a full board's worth of `appeared` rows, which would be noise on the one
-    day the board itself is the news.
-
-    `previous` is validated through `BoardCurrentDocument`
-    (`alpha-engine-config-I10697`) before anything is read off it: a row
-    missing `state` or carrying an unknown field now raises a named
-    `pydantic.ValidationError` here, at the boundary, rather than a bare
-    `KeyError` inside the dict comprehension below.
+    A `previous` of `None` (the first run) yields no deltas. `previous` is validated through
+    `BoardCurrentDocument` first, so a malformed document raises a named error here.
     """
     if previous is None:
         return []
     doc = BoardCurrentDocument.model_validate(previous)
     before = {row.id: row.state for row in doc.rows}
     after = {row.id: row.state for row in current.rows}
-    # `alpha-engine-config-I10872`: a component row that is RUNNING or ARMED in
-    # EITHER board is schedule phase, not a move. A board rendered at 21:30Z
-    # reads most components RUNNING; against one rendered after the arc, every
-    # one of them would otherwise be reported as a regression.
+    # A component row that is RUNNING or ARMED in EITHER board is schedule phase, not a move;
+    # otherwise a mid-arc board would report every component as a regression.
     before_component = {row.id: row.component_state for row in doc.rows}
     after_component = {row.id: row.component_state for row in current.rows}
     deltas = [
@@ -2319,11 +1896,8 @@ def board_delta(previous: dict[str, object] | None, current: Board) -> list[RowD
 
 # ── The page ──────────────────────────────────────────────────────────────
 
-#: Every state gets its own colour. Uniform red is the failure mode named on
-#: the issue: if "not built yet", "built and failing" and "cannot be measured"
-#: render identically, the reader stops distinguishing them and then stops
-#: looking. `UNMEASURABLE` is deliberately the loudest thing on the page —
-#: it is the only state that is about US rather than about the system.
+#: Every state gets its own colour. `UNMEASURABLE` is the loudest: it is the only state about us
+#: rather than about the system.
 _SWATCH: dict[str, str] = {
     "MET": "#1a7f37",
     "UNMET": "#bf8700",
@@ -2344,26 +1918,14 @@ def render_board_html(
     acceptance: dict[str, object] | None = None,
     acceptance_note: str = "",
 ) -> str:
-    """One page, every declared row, grouped by source.
+    """One page, every declared row, grouped by source, led by the RED count.
 
-    The headline is the RED count, not the green one. A board that leads with
-    "3 of 40 met" on day one leads with a number that looks like failure and
-    is in fact the plan; a board that leads with what is not yet measurable
-    leads with the thing that can be acted on.
+    This page is the detailed artifact and the Telegram report points to it, so everything the
+    message truncates is here in full (`alpha-engine-config-I9921`).
 
-    **This page is the detailed artifact; the Telegram report is a pointer to
-    it** (`alpha-engine-config-I9921`, Brian 2026-09-03: *"I don't find the
-    report detailed enough"*). Everything the message has to truncate to fit
-    4096 characters is here in full — every row's store key and last-read
-    stamp, every phase's per-clause state and reason, the acceptance clause
-    list, and the §6.1 schedule.
-
-    ``acceptance`` is the `report/acceptance/{day}.json` document
-    (`crucible.keys.acceptance_reading_key`) when one could be read, and
-    ``acceptance_note`` says why not when it could not. Both, never one: a
-    page that simply omitted the section when the artifact was missing would
-    render identically to one whose producer broke, and §12 rule 3's only
-    progress figure is the last number this page may go quiet about.
+    ``acceptance`` is the `report/acceptance/{day}.json` document when one could be read, and
+    ``acceptance_note`` says why not when it could not. The section is never omitted, or a
+    missing artifact would look like a broken producer.
     """
     counts = board.counts()
     parts = [
@@ -2443,16 +2005,11 @@ def render_board_html(
 
 
 def _clause_list_html(row: BoardRow) -> str:
-    """One row's gate clauses, each with its own state and reason.
-
-    Three renderings, because `None`, `()` and a populated list are three
-    different facts (:attr:`BoardRow.clauses`) and a page that showed nothing
-    for the first two would make an unread gate look like a gate with no
-    conditions.
+    """One row's gate clauses, each with its state and reason. `None`, `()` and a populated list
+    render differently, so an unread gate does not look like a gate with no conditions.
     """
     if row.clauses is None:
-        # Only phase rows ever carry a clause list; saying "no reading" under
-        # every objective and component row would be noise, not honesty.
+        # Only phase rows ever carry a clause list.
         if row.source != "phase":
             return ""
         return (
@@ -2474,23 +2031,12 @@ def _clause_list_html(row: BoardRow) -> str:
 
 
 def _acceptance_section(acceptance: dict[str, object] | None, note: str) -> list[str]:
-    """§12 rule 3's one progress figure, and the clauses behind it.
+    """§12 rule 3's one progress figure, and the clauses behind it. Never omitted: when the artifact
+    cannot be read the section says so.
 
-    Never omitted. When the artifact cannot be read the section states that
-    in the words the reader needs — an absent section and a broken producer
-    look identical, and this is the one number the plan calls progress.
-
-    **The completeness rule is not stated here.** It is
-    `crucible.keys.parse_acceptance_reading`, which `crucible.morning` reads
-    the same artifact through, so this page and the message that links to it
-    cannot disagree about whether a document is a reading. They did: the
-    adversarial review on `alpha-engine-config-I9921` fed ONE document to both
-    and got `acceptance count: not on any artifact` in the message beside
-    `21 met / 2 unmet / 1 unmeasurable ... at commit UNKNOWN` on the page,
-    because this reader required only the three integers and rendered an
-    absent `commit` as the literal `UNKNOWN`. A commit is what makes the
-    count reproducible (plan §6 rule 2); `UNKNOWN` in its place is a figure
-    nobody can check, printed under a link that says it does not exist.
+    Whether a document is a complete reading is decided by
+    `crucible.keys.parse_acceptance_reading`, which `crucible.morning` uses too, so the page and
+    the message cannot disagree.
     """
     from crucible.keys import (  # noqa: PLC0415 - avoids a cycle
         ACCEPTANCE_REQUIRED_FIELDS,
@@ -2547,25 +2093,10 @@ def _esc(value: object) -> str:
 def pointer_may_move(previous: dict[str, object] | None, board: Board) -> tuple[bool, str]:
     """Whether `board/current.json` may be repointed at this board.
 
-    **A replay must not clobber the pointer with an older board.** Measured on
-    this branch before the guard existed: `crucible board --date 2026-09-01`
-    then `--date 2026-08-28` left `current.json` reading 2026-08-28, and that
-    key is what the fleet-console adapter reads
-    (`alpha-engine-config-I9800`) and what the workflow's summary step
-    downloads. The dated key is always written; only the POINTER is guarded,
-    for the same reason `crucible.release` guards its release pointer rather
-    than its releases.
-
-    An unreadable incumbent does NOT license a move. "I could not read what is
-    there" is not "what is there is older", and on a pointer those two want
-    opposite actions. "Unreadable" is `previous is None` — `_read_previous_board`
-    already collapsed a missing key and a failed read to that one value, and
-    both are handled above. Once `previous` is an actual dict it was read
-    successfully, and `alpha-engine-config-I10697` routes it through
-    `BoardCurrentDocument` before anything is indexed off it: a document
-    missing `trading_day` (or carrying an unknown field) now raises a named
-    `pydantic.ValidationError` here, replacing the hand-rolled
-    `isinstance`/truthiness check this migration retires everywhere else.
+    A replay must not move the pointer to an older board. The dated key is always written; only
+    the pointer is guarded. An unreadable incumbent (`previous is None`) does not license a move:
+    "I could not read it" is not "it is older". A document that was read is validated through
+    `BoardCurrentDocument`, so a malformed one raises a named error.
     """
     if previous is None:
         return True, "no incumbent pointer"

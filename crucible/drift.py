@@ -1,31 +1,17 @@
-"""Three drift metrics, with control bands, as rendered rows — never pages.
-
-Normative source: plan §10 component 5.
+"""Three drift metrics, with control bands, as rendered rows and never pages (plan §10 component 5).
 
     feature_psi_max_ratio        features now vs the training window
     prediction_psi_ratio         the prediction distribution now vs then
     ic_decay_ratio               IC by horizon, now vs its own baseline
 
-**Why this exists.** An arm can be perfectly healthy and its inputs silently
-shifted underneath it. The audit's "the system stopped thinking on 07-19 while
-every detector was green" is exactly an input-drift blind spot: nothing was
-failing, so nothing fired, and the thing that had changed was what the model
-was being shown.
+An arm can be healthy while its inputs shift underneath it: nothing fails, so nothing fires.
 
-**Rows, not pages.** §4.6 has exactly two page conditions and drift is neither.
-A drifting feature is not an outage; it is a number that has moved and wants
-looking at on the console. Making it a third page condition is how a fleet
-gets to 185 alert rules and misses three Saturdays inside them.
+**Rows, not pages.** A drifting feature is a number to look at, not an outage; §4.6 has exactly
+two page conditions.
 
-**Bands, not thresholds.** Each metric carries a control band, and the row's
-status is where the value sits in it. `_ratio` suffixes everywhere: PSI is
-dimensionless and the fleet's feature-store contract requires an explicit
-units suffix on every column name, because `avg_volume_20d` was emitted as a
-normalized ratio and consumed as raw shares for months.
+**Bands, not thresholds.** The row's status is where the value sits in its band.
 
-**No numpy.** Three metrics over a few thousand rows do not need an array
-library, and a pure-Python implementation is one less thing installed on a
-Lambda and one less version to pin (principle 6).
+**No numpy**, so there is one less thing to install and pin.
 """
 
 from __future__ import annotations
@@ -48,27 +34,19 @@ __all__ = [
     "psi",
 ]
 
-#: Ten equal-mass bins cut on the REFERENCE sample. Equal-mass rather than
-#: equal-width because a feature with a long tail puts every observation in
-#: one equal-width bin and reports a PSI of zero forever — a metric that
-#: cannot move is worse than no metric.
+#: Ten equal-mass bins cut on the REFERENCE sample. Equal-width bins would put a long-tailed feature
+#: in one bin and report a PSI of zero forever.
 DEFAULT_BINS = 10
 
-#: Floor applied to an empty bin's proportion. Without it a single bin that
-#: emptied sends PSI to infinity and the row renders as a catastrophe every
-#: time a rare value stops appearing. The industry convention is 1e-4 or
-#: 1/(10*N); the fixed floor is chosen so the number is comparable across
-#: cycles of different N.
+#: Floor for an empty bin's proportion, or one emptied bin would send PSI to infinity. Fixed, so the
+#: number is comparable across cycles of different N.
 PSI_EPSILON = 1e-4
 
 
 @dataclass(frozen=True)
 class Band:
-    """A control band: below ``watch`` is OK, above ``breach`` is BREACH.
-
-    Two edges rather than one threshold, because "it moved a bit" and "it is
-    a different distribution" are different operator actions and collapsing
-    them produces a row that is either always green or always red.
+    """A control band: below ``watch`` is OK, above ``breach`` is BREACH. Two edges, because "it
+    moved a bit" and "it is a different distribution" are different operator actions.
     """
 
     watch: float
@@ -76,12 +54,7 @@ class Band:
     rationale: str
 
     def status(self, value: float | None) -> str:
-        """`OK` / `WATCH` / `BREACH`, or `UNREPORTED` for no value.
-
-        `UNREPORTED` and never a silent green: a component emitting nothing
-        is unobserved, not healthy (principle 7), and this is the one place a
-        drift row could quietly claim health it has no evidence for.
-        """
+        """`OK` / `WATCH` / `BREACH`, or `UNREPORTED` for no value, never a silent green."""
         if value is None or math.isnan(value):
             return "UNREPORTED"
         if value >= self.breach:
@@ -91,12 +64,8 @@ class Band:
         return "OK"
 
 
-#: The declared bands. PSI's 0.10 / 0.25 pair is the long-standing credit-risk
-#: convention and is used here unchanged rather than tuned to whatever the
-#: first cycle happened to produce — a band fitted to current data is a band
-#: that can never be breached by current data. IC decay's band is expressed as
-#: a RATIO of current IC to baseline IC, so a halving reads as 0.5 whatever
-#: the absolute IC was.
+#: The declared bands. PSI's 0.10 / 0.25 pair is the usual credit-risk convention, not fitted to
+#: current data. IC decay is the fraction of baseline IC lost.
 BANDS: dict[str, Band] = {
     "feature_psi_max_ratio": Band(
         watch=0.10,
@@ -137,9 +106,8 @@ def _equal_mass_edges(reference: Sequence[float], bins: int) -> list[float]:
     for i in range(1, bins):
         idx = min(n - 1, max(0, int(round(i * n / bins)) - 1))
         edges.append(ordered[idx])
-    # Duplicate edges collapse silently into empty bins, which then hit the
-    # epsilon floor and inflate PSI. De-duplicating keeps the bin count honest
-    # for a low-cardinality feature rather than manufacturing drift from it.
+    # Duplicate edges would make empty bins that hit the epsilon floor and inflate PSI for a
+    # low-cardinality feature.
     deduped: list[float] = []
     for e in edges:
         if not deduped or e > deduped[-1]:
@@ -166,12 +134,8 @@ def psi(
     *,
     bins: int = DEFAULT_BINS,
 ) -> float:
-    """Population Stability Index of ``current`` against ``reference``.
-
-    Raises on an empty sample rather than returning 0.0. A PSI of zero for a
-    feature that produced nothing is the exact shape of a monitor reporting
-    health from the absence of data, and it is the reason this whole module
-    exists.
+    """Population Stability Index of ``current`` against ``reference``. Raises on an empty sample: a
+    PSI of zero for a feature that produced nothing would report health from missing data.
     """
     if not reference:
         raise ValueError("PSI needs a reference sample; an empty one measures nothing")
@@ -192,12 +156,8 @@ def feature_psi(
     *,
     bins: int = DEFAULT_BINS,
 ) -> dict[str, float]:
-    """PSI per feature, training window vs live.
-
-    A feature present in training and absent live is a **KeyError**, not a
-    skipped row. Silently dropping it would let a feature disappear from the
-    pipeline entirely while the drift page stayed green — the same class as
-    the four detectors that were dark rather than red.
+    """PSI per feature, training window vs live. A feature present in training and absent live is a
+    **KeyError**, never a skipped row.
     """
     out: dict[str, float] = {}
     for name in sorted(training):
@@ -214,11 +174,8 @@ def feature_psi(
 def ic_decay(current: dict[int, float], baseline: dict[int, float]) -> dict[int, float]:
     """Fraction of baseline IC lost, per horizon.
 
-    ``1 - current/baseline``, clamped at 0 below — an IC that IMPROVED is not
-    decay, and reporting a negative decay would put an improvement in the same
-    column as a degradation with only its sign to tell them apart. A sign flip
-    (current and baseline of opposite sign) reports a loss greater than 1.0,
-    which is correct: the signal is not weaker, it is backwards.
+    ``1 - current/baseline``, clamped at 0 below, because an IC that IMPROVED is not decay. A
+    sign flip reports a loss above 1.0, which is correct: the signal is backwards.
     """
     out: dict[int, float] = {}
     for horizon in sorted(baseline):
@@ -280,34 +237,18 @@ def drift_metrics(
     unmeasured_reasons: dict[str, str] | None = None,
     feature_method_by_name: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The three MetricRecords, one per cycle. §10 component 5.
+    """The three MetricRecords, one per cycle. Per-feature numbers go in the row's `detail`, never
+    in rows of their own.
 
-    ``unmeasured_reasons`` — per input (`features` / `predictions` / `ic`),
-    the producer's own statement of WHY a value is absent, carried onto the
-    `UNREPORTED` row's `status_reason` so the console shows "no settled
-    horizon yet" rather than the generic "nothing was measured".
+    ``unmeasured_reasons``: per input (`features` / `predictions` / `ic`), WHY a value is absent,
+    carried onto the `UNREPORTED` row's `status_reason`.
 
-    ``feature_method_by_name`` — per feature, which of `drift_inputs`'s two
-    comparisons produced its PSI (cross-sectional vs along-time,
-    `alpha-engine-config-I10071`). Named on the worst feature's `detail` so a
-    reader of the row alone — not just the input document — can tell a
-    genuine cross-sectional shift from a market-wide column read along time.
-    Optional and defaulted to `{}` rather than required: a caller against an
-    older `drift_inputs` document that predates `method_by_feature` still
-    gets three valid records, with the method simply unnamed.
+    ``feature_method_by_name``: per feature, which of `drift_inputs`'s two comparisons produced
+    its PSI, named on the worst feature's `detail`. Optional, for older input documents.
 
-    Three and exactly three: the plan names them, and a drift module that
-    grows a row per feature is the 185-rule fleet again with a different
-    noun. The per-feature numbers are carried in the row's `detail`, so the
-    worst offender is named without every feature getting its own tile.
+    ``prediction_psi`` may be `None`: present but not measured is a legitimate absence.
 
-    ``prediction_psi`` is ``float | None`` rather than a bare ``float``: a
-    caller whose predictions input carries a null `psi` (structurally
-    present, nothing measured) is a legitimate absence to represent, not a
-    type error to mask.
-
-    Raises :class:`ValueError` when every one of the three records would
-    render `UNREPORTED` — see the check at the end of this function.
+    Raises :class:`ValueError` when all three records would render `UNREPORTED`.
     """
     moment = now or dt.datetime.now(dt.UTC)
     day = trading_day.isoformat()
@@ -332,13 +273,8 @@ def drift_metrics(
             worst_value,
             unit="psi",
             now=moment,
-            # Human-readable diagnostic text, not a store key — no store call
-            # reads this string (alpha-engine-config-I9852). Not calling
-            # `crucible.keys.drift_input_key` here: that function's actual
-            # write shape is `drift/{day}/input_{name}.json`
-            # (`input_features.json`), one segment longer than the friendlier
-            # `features.json` this MetricRecord shows a human on the console
-            # (alpha-engine-config-I9875).
+            # Display text, not a store key. The real key is `crucible.keys.drift_input_key`'s
+            # `drift/{day}/input_{name}.json`.
             source_path=f"drift/{day}/features.json",
             detail=(
                 f"Worst of {len(feature_psi_by_name)} feature(s): "
@@ -353,9 +289,7 @@ def drift_metrics(
             prediction_psi,
             unit="psi",
             now=moment,
-            # Same reasoning as feature_psi_max_ratio's source_path above:
-            # display text, not a store key; drift_input_key's real shape is
-            # `input_predictions.json` (alpha-engine-config-I9875).
+            # Display text, not a store key, as above.
             source_path=f"drift/{day}/predictions.json",
             detail=(
                 f"Prediction distribution against the training window: {prediction_psi:.4f}."
@@ -368,9 +302,7 @@ def drift_metrics(
             worst_decay,
             unit="ratio",
             now=moment,
-            # Same reasoning as feature_psi_max_ratio's source_path above:
-            # display text, not a store key; drift_input_key's real shape is
-            # `input_ic.json` (alpha-engine-config-I9875).
+            # Display text, not a store key, as above.
             source_path=f"drift/{day}/ic.json",
             detail=(
                 f"Worst horizon: {worst_horizon} trading days, "
@@ -382,18 +314,8 @@ def drift_metrics(
         ),
     ]
 
-    # alpha-engine-config-I9757 (C5): inputs can be STRUCTURALLY present and
-    # semantically empty — a features file with `psi_by_feature: {}`, an IC
-    # file with `decay_by_horizon: {}`, a predictions file whose `psi` is
-    # null. None of those trip the caller's file-existence check, so a run
-    # over them would otherwise return three `UNREPORTED` rows and let the
-    # caller write `status: ok`. That is the exact blind spot the audit
-    # named — "the system stopped thinking on 07-19 while every detector
-    # was green" — reproduced inside the one module built to close it.
-    # Raising here, at the point every record's status is already known,
-    # makes the run fail the same way the missing-artifact case already
-    # does, rather than requiring every future caller to re-derive this
-    # check for itself (principle 6: one place carries the rule).
+    # Inputs can be present and empty, which passes a file-existence check. Raising here, where
+    # every status is known, stops such a run from recording `ok` over nothing.
     if all(r["status"] == "UNREPORTED" for r in records):
         raise ValueError(
             f"drift {day}: all three metrics carry no value — zero features were "

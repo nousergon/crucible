@@ -1,22 +1,8 @@
-"""`trader.session` has an ABSENCE deadline, and it reads the trading calendar
-(alpha-engine-config-I12353).
+"""`trader.session` has an absence deadline that follows the trading calendar.
 
-**The measured defect.** From 2026-10-14 to 10-15, four v2 trader unit runs on
-the executor box ended `ActiveState=failed Result=exit-code` and nothing
-paged. The 10-14 session died in its venv build (crucible-trader#39), before
-it wrote any manifest. The FAILURE condition reads a manifest, so it had
-nothing to read. The ABSENCE condition reads `deadline`, and the row's was
-`null`. A person found the lost paper day by reading S3 the next night.
-
-**Why a third anchor.** The session binds to the LAST CLOSED session, so the
-manifest for trading day d is written on the NEXT session's morning: Monday
-10:45 ET for a Friday d, and Tuesday when that Monday is a holiday. Measured
-2026-10-02..15, every `ok` manifest landed at 14:45-14:47Z on the next
-session. `close_plus` counts calendar hours from d's close, so no single
-offset fits both a Thursday d and a Friday d. `next_calendar_day_at` would
-fall on Saturday. `next_open_plus` resolves the next session from the
-calendar, so a weekend or a holiday moves the deadline, and nothing has to be
-muted.
+A session that dies before it writes a manifest can only be caught as an absence. Day d's
+manifest is written on the next session's morning, so the deadline is `next_open_plus`: no fixed
+offset fits both a Thursday and a Friday, or a holiday.
 """
 
 from __future__ import annotations
@@ -68,11 +54,9 @@ class TestTheRowIsScheduled:
         assert _row().deadline == Deadline(anchor="next_open_plus", cadence="daily", offset_hours=2)
 
     def test_a_release_declaring_it_counts_as_a_starter(self) -> None:
-        """`row_has_a_starter` decides whether the release in force at a
-        deadline declared the row. Before `box-timer` was in its set, every
-        release would have read as UNDECLARED for this row. Combined with the
-        release-history gate in `evaluate_absence`, the deadline would then
-        never page."""
+        """If `row_has_a_starter` did not know `box-timer`, the row would read as undeclared and
+        never page.
+        """
         assert row_has_a_starter(
             {
                 "lifecycle": "ACTIVE",
@@ -90,15 +74,12 @@ class TestTheDeadlineReadsTheTradingCalendar:
             (dt.date(2026, 10, 15), dt.date(2026, 10, 16)),
             # A Friday: Monday, never the weekend.
             (FRIDAY, MONDAY),
-            # 2026-07-03 is the observed Independence Day holiday, so the
-            # session after Thursday 07-02 is Monday 07-06.
+            # 2026-07-03 is a holiday, so the session after Thursday 07-02 is Monday 07-06.
             (dt.date(2026, 7, 2), dt.date(2026, 7, 6)),
-            # Thanksgiving Thursday is closed, so Wednesday's session is
-            # served on Friday, which is a half day. The OPEN does not move on
-            # a half day.
+            # Thanksgiving is closed, so Wednesday's session is served on Friday, a half day with
+            # the usual open.
             (dt.date(2026, 11, 25), dt.date(2026, 11, 27)),
-            # New Year's Day 2027 is a Friday, so 12-31's session is served on
-            # Monday 2027-01-04.
+            # New Year's Day 2027 is a Friday, so 12-31's session is served on Monday.
             (dt.date(2026, 12, 31), dt.date(2027, 1, 4)),
         ],
     )
@@ -108,8 +89,9 @@ class TestTheDeadlineReadsTheTradingCalendar:
         assert _row().deadline.due_at(trading_day) == _et(session, 11, 30)
 
     def test_it_follows_new_york_time_across_the_dst_change(self) -> None:
-        """US DST ends 2026-11-01. Friday 10-30's deadline is Monday 11-02 at
-        11:30 EST, which is 16:30Z, not the 15:30Z it would be in EDT."""
+        """US DST ends 2026-11-01, so Friday 10-30's deadline is Monday 11:30 EST: 16:30Z, not
+        15:30Z.
+        """
         due = _row().deadline.due_at(dt.date(2026, 10, 30))
         assert due == dt.datetime(2026, 11, 2, 16, 30, tzinfo=dt.UTC)
         assert _row().deadline.due_at(FRIDAY) == dt.datetime(2026, 10, 19, 15, 30, tzinfo=dt.UTC)
@@ -126,9 +108,10 @@ class TestTheDeadlineReadsTheTradingCalendar:
 
 
 class TestAMissingSessionPagesOnlyOnceItIsLate:
-    """Against an EMPTY store, so the only thing that decides whether the
-    session appears is whether its deadline has passed. With no sweep
-    manifests, `days_to_evaluate` grades exactly the last closed session."""
+    """Against an empty store, so only the deadline decides whether the session pages.
+
+    With no sweep manifests, `days_to_evaluate` grades exactly the last closed session.
+    """
 
     def test_the_weekend_after_a_friday_raises_no_page(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
@@ -152,8 +135,7 @@ class TestAMissingSessionPagesOnlyOnceItIsLate:
         assert "2026-10-19T15:30:00Z" in page.reason
 
     def test_a_holiday_monday_moves_the_page_to_tuesday(self, tmp_path) -> None:
-        """2026-09-07 is Labor Day. Friday 09-04's session runs Tuesday 09-08,
-        so nothing is due on the holiday itself."""
+        """2026-09-07 is Labor Day, so Friday 09-04's session runs on Tuesday 09-08."""
         store = LocalStore(tmp_path)
         assert _trader_absent(store, _et(dt.date(2026, 9, 7), 21, 0)) == []
         assert _trader_absent(store, _et(dt.date(2026, 9, 8), 11, 29)) == []
@@ -167,10 +149,7 @@ class TestAMissingSessionPagesOnlyOnceItIsLate:
     def test_a_day_before_the_release_declared_it_is_not_paged_after_the_fact(
         self, tmp_path
     ) -> None:
-        """The release-history gate applies to `box-timer` rows. Without it,
-        the first sweep after this ships would page the catch-up window's
-        already-known misses (10-08, 10-14). No release in force at those
-        deadlines declared a starter for this row."""
+        """Without this gate, the first sweep would page every day before the row had a deadline."""
 
         class _NothingDeclared:
             def declaration(self, name: str, instant: dt.datetime) -> Declaration:

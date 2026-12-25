@@ -1,34 +1,9 @@
-"""A deliberate exercise does not wake a human and does not spend the budget.
+"""From its activation date, a synthetic page goes to the muted topic and is left out of the page
+count.
 
-Brian's ruling, 2026-09-09 — `alpha-engine-config-I10366`, option (b):
-"route synthetic pages to the muted topic and exclude them from
-`pages_within_ceiling`", *executed after 2026-09-19*.
-
-Three properties are asserted here and each one is load-bearing:
-
-1. **The activation is structural.** Phase 2's two live first-attempt
-   Saturdays are 2026-09-12 and 2026-09-19, and four `crucible.gate` clauses
-   are graded across that window. Before
-   :data:`crucible.synthetic.SYNTHETIC_ROUTING_ACTIVE_FROM` the code must
-   behave EXACTLY as it did before this change — not "close enough", and not
-   "unless somebody flips a label". The pre-date tests below assert that a
-   store containing synthetic rows grades **identically** to a store whose
-   same rows carry no `synthetic` field at all: if the pre-date path ignored
-   the field in any way other than completely, those two readings would
-   differ.
-2. **Suppression is a DELIVERY decision, never a recording one**
-   (`observability-policy.md` §7.2a). Post-activation, a synthetic page still
-   reaches a transport, still lands on a durable topic, and still writes its
-   bus row with `synthetic`, `condition`, `rendered` and `members` intact.
-   The only thing that changes is WHICH topic and WHETHER it counts.
-3. **The exclusion reads the row's own `synthetic` field** — the one
-   `crucible.synthetic` derives from `run_mode` and `fault_capability_class`
-   on the invocation (crucible-PR188) — never a second derivation from a job
-   name, a reason string or a destination.
-
-`SYNTHETIC_ROUTING_ACTIVE_FROM` is monkeypatched rather than the clock: the
-real :func:`crucible.synthetic.synthetic_routing_active` is what every test
-below exercises, so a change to its comparison is caught here.
+Before the date nothing changes: rows with and without `synthetic` grade the same. After it, the
+page is still sent and its bus row still written in full. The exclusion reads the row's own
+field. Tests move `SYNTHETIC_ROUTING_ACTIVE_FROM`, not the clock, so the real comparison runs.
 """
 
 from __future__ import annotations
@@ -52,15 +27,12 @@ from crucible.alerts import (
 from crucible.store import LocalStore
 from crucible.synthetic import SYNTHETIC_ROUTING_ACTIVE_FROM, synthetic_routing_active
 
-#: The two live first-attempt Saturdays phase 2 is graded on. Neither may see
-#: any of this change.
+#: The two Saturdays phase 2 is graded on; neither may see this change.
 LIVE_SATURDAYS = (dt.date(2026, 9, 12), dt.date(2026, 9, 19))
 
 DAY = dt.date(2026, 9, 4)
 
-#: Fixture topics. Never the real names — `tests/test_no_infra_literals.py`
-#: forbids a topic name anywhere in this tree, and the resolver only requires
-#: that the ARN's last segment equals the configured NAME.
+#: Fixture topics: `tests/test_no_infra_literals.py` forbids a real topic name in this tree.
 PAGES_NAME = "fixture-pages"
 MUTED_NAME = "fixture-pages-muted"
 PAGES_ARN = f"arn:aws:sns:us-east-1:fixture:{PAGES_NAME}"
@@ -76,11 +48,7 @@ def _topics(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _activate(monkeypatch: pytest.MonkeyPatch, *, active: bool) -> None:
-    """Put the module either side of its own activation date.
-
-    The DATE moves, not the clock: `synthetic_routing_active()` reads the
-    constant at call time, so this exercises the real comparison.
-    """
+    """Put the module on either side of its activation date by moving the date, not the clock."""
     monkeypatch.setattr(
         synthetic,
         "SYNTHETIC_ROUTING_ACTIVE_FROM",
@@ -89,11 +57,10 @@ def _activate(monkeypatch: pytest.MonkeyPatch, *, active: bool) -> None:
 
 
 class _Transport:
-    """Records every publish and reports no destination of its own.
+    """Records every publish and reports no destination.
 
-    Reporting none is the point: `crucible.alerts._transport_outcome` then
-    falls through to the destination the ROUTING implies, which is what a real
-    SNS-only publish to the muted topic does and what the bus row must record.
+    `crucible.alerts._transport_outcome` then uses the destination the routing implies, as it
+    does for a real SNS-only publish, and the bus row must record it.
     """
 
     def __init__(self) -> None:
@@ -159,7 +126,7 @@ class TestTheActivationDate:
 
     def test_a_datetime_is_normalised_to_utc(self) -> None:
         eve = dt.datetime(2026, 9, 20, 3, 0, tzinfo=dt.timezone(dt.timedelta(hours=10)))
-        # 2026-09-19T17:00Z — still the 19th in UTC, so still inactive.
+        # 2026-09-19T17:00Z: still the 19th in UTC, so still inactive.
         assert synthetic_routing_active(on=eve) is False
 
 
@@ -213,7 +180,7 @@ class TestRouting:
     def test_the_source_still_names_it_synthetic(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """crucible-PR188's marking is not regressed by the routing."""
+        """Rerouting keeps the synthetic marking in the source and the message."""
         _activate(monkeypatch, active=True)
         transport = _Transport()
         emit(
@@ -228,7 +195,7 @@ class TestRouting:
 
 
 class TestSuppressionIsADeliveryDecisionNeverARecordingOne:
-    """`observability-policy.md` §7.2a, asserted as a property of the store."""
+    """A muted page is still recorded in full."""
 
     def _emitted_row(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         _activate(monkeypatch, active=True)
@@ -260,7 +227,7 @@ class TestSuppressionIsADeliveryDecisionNeverARecordingOne:
         assert row["destination"] == DESTINATION_MUTED
 
 
-# ── 3. The ceiling exclusion, read off PR188's field ───────────────────────
+# --- 3. The ceiling exclusion, read off the row's own field ---
 
 
 def _write_row(store: LocalStore, *, day: dt.date, job: str, marker: str | None) -> str:
@@ -320,8 +287,7 @@ class TestTheExclusionReadsTheRowsOwnField:
     def test_the_window_metric_moves_with_the_gate(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """One ceiling, one reading — `pages_per_20_trading_days` and the
-        clause may never disagree about what a synthetic row is."""
+        """`pages_per_20_trading_days` and the clause must agree on what a synthetic row is."""
         _activate(monkeypatch, active=True)
         store = LocalStore(tmp_path)
         _write_row(store, day=DAY, job="data.weekly", marker="replay")
@@ -348,20 +314,10 @@ def _clause_tuple(clause) -> tuple:
 
 
 class TestThePreDateReadingIsIdenticalToIgnoringTheFieldEntirely:
-    """The guarantee the phase-2 window needs, asserted as an equality.
+    """Two stores with the same rows and keys, one without the `synthetic` field, grade the same.
 
-    Two stores holding byte-identical rows under byte-identical KEYS, with
-    exactly one difference: the second has the `synthetic` field deleted from
-    the row document. Before the activation date the two must grade
-    IDENTICALLY on every field of the clause — name, requirement, met, detail
-    and evidence. If any part of the pre-date path consulted the field, these
-    would differ.
-
-    The field is stripped rather than the row re-derived from an unmarked
-    `Page`, deliberately: an unmarked page also gets a different `cause_key`
-    (crucible-PR188's `synthetic.` prefix), and comparing against THAT would
-    grade PR188's change instead of this one. Keys are held constant so the
-    only variable is the field these clauses now read.
+    The field is stripped rather than rebuilt from an unmarked `Page`, whose `cause_key` would
+    differ too.
     """
 
     def _stores(self, tmp_path) -> tuple[LocalStore, LocalStore]:
@@ -394,7 +350,7 @@ class TestThePreDateReadingIsIdenticalToIgnoringTheFieldEntirely:
         )
 
     def test_and_after_the_date_they_diverge(self, tmp_path, monkeypatch) -> None:
-        """The change is real — the equality above is a date, not a no-op."""
+        """Shows the equality above comes from the date, not from a change that does nothing."""
         _activate(monkeypatch, active=True)
         marked, plain = self._stores(tmp_path)
         window = [DAY]
@@ -404,8 +360,7 @@ class TestThePreDateReadingIsIdenticalToIgnoringTheFieldEntirely:
 
 
 class TestASyntheticRowCommissionsNothing:
-    """`alpha-engine-config-I10366`'s Delta: (b) must not turn a red clause
-    green by moving rows out of its view."""
+    """Leaving synthetic rows out must not turn a red clause green."""
 
     def test_a_condition_whose_only_row_is_synthetic_is_not_commissioned(
         self, tmp_path, monkeypatch
