@@ -7,7 +7,6 @@ must know, an exit record, and power off.
 from __future__ import annotations
 
 import hashlib
-import json
 
 import pytest
 
@@ -33,7 +32,7 @@ def run(dispatcher, box):
 
 
 def test_a_good_run_pages_or_leaves_no_trace(box, run) -> None:
-    digest = box.publish_manifest("prod")
+    digest = box.publish_manifest()
     box.job('echo "did the work"')
     record = run("weekly", "--date 2026-12-18 --skip-if-ok")
     assert box.text("job-command") == "crucible weekly --date 2026-12-18 --skip-if-ok\n"
@@ -85,7 +84,7 @@ def test_a_page_that_was_refused_is_lost(box, run, args: str, backstop: bool) ->
     assert ("JobFailed" in [name for name, _ in box.notes("metrics")]) == backstop
 
 
-@pytest.mark.parametrize("job", ["replay.full_universe", "trader.kill_switch"])
+@pytest.mark.parametrize("job", ["experiment.backfill", "trader.kill_switch"])
 def test_a_long_page_subject_is_refused(box, dispatcher, job: str) -> None:
     box.job("exit 200")
     (box.root / "dnf.sh").write_text("exit 1")
@@ -189,74 +188,18 @@ def test_a_machine_without_its_bootstrap_stays_on_or_runs_other_code(
     assert box.text("console") == ""
 
 
-# -- outside production ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def staging(dispatcher, box) -> None:
-    pointer = f"s3://{RELEASES}/crucible/releases/env/staging/current"
-    dispatcher.use(NE_ENV="staging", RELEASE_POINTER_URI=pointer, LLM_CAP_USD="1.5")
-    # What production runs; staging must not.
-    box.upload("s3://store/crucible/releases/current", json.dumps({"sha": "b" * 40}))
-
-
-@pytest.mark.usefixtures("staging")
-def test_staging_runs_other_code_than_its_candidate(box, run) -> None:
-    box.publish_manifest("staging")
-    assert run().exit_class == "ok"
-    environment = box.text("job-env").splitlines()
-    assert f"CRUCIBLE_RELEASE_SHA={SHA}" in environment
-    assert "NE_ENV=staging" in environment
-    assert "CRUCIBLE_LLM_CAP_USD=1.5" in environment
-    assert f"CRUCIBLE_READ_THROUGH_URI=s3://{RELEASES}/crucible" in environment
-
-
-@pytest.mark.usefixtures("staging")
-def test_a_full_replay_overwrites_the_daily_records(box, dispatcher, run) -> None:
-    dispatcher.use(REPLAY_UNIVERSE_URI="s3://data/everything.json")
-    box.publish_manifest("staging")
-    run("replay.full_universe")
-    environment = box.text("job-env").splitlines()
-    assert "CRUCIBLE_REPLAY_STORE=s3://store/crucible-replay" in environment
-    assert "CRUCIBLE_UNIVERSE_URI=s3://data/everything.json" in environment
-
-
-@pytest.mark.usefixtures("staging")
-@pytest.mark.parametrize(
-    "fault", ["no pointer", "another environment", "changed manifest", "moved pointer"]
-)
-def test_staging_runs_without_a_candidate_it_can_trust(box, run, fault: str) -> None:
-    if fault != "no pointer":
-        digest = box.publish_manifest("staging")
-    if fault == "another environment":
-        pointer = {"schema": "release_manifest_pointer.v1", "env": "prod", "digest": digest}
-        box.upload(f"s3://{RELEASES}/crucible/releases/env/staging/current", json.dumps(pointer))
-    if fault == "changed manifest":
-        # A usable manifest, so that only its hash can refuse it.
-        changed = {"schema": "release_manifest.v1", "repos": {"crucible": SHA}, "changed": True}
-        manifest = f"s3://{RELEASES}/crucible/releases/manifests/{digest}.json"
-        box.upload(manifest, json.dumps(changed))
-    if fault == "moved pointer":
-        pointer = {"schema": "release_manifest_pointer.v1", "env": "staging", "digest": "e" * 64}
-        later = f"s3://{RELEASES}/crucible/releases/env/staging/current.later"
-        box.upload(later, json.dumps(pointer))
-    assert run().exit_class == "bootstrap_failed"
-    assert box.text("job-command") == ""
-
-
 # -- the trader -----------------------------------------------------------------------------------
 
 
 def _publish_trader(box, *, promised: str | None = None, listed: str | None = None) -> None:
     true = hashlib.sha256(b"trader").hexdigest()
     promised, listed = promised or true, listed or true
-    box.publish_manifest("staging", crucible_trader_wheel_sha256=promised)
+    box.publish_manifest(crucible_trader_wheel_sha256=promised)
     home = f"s3://{RELEASES}/crucible/trader-wheels/{promised}"
     box.upload(f"{home}/{WHEEL}", "trader")
     box.upload(f"{home}/SHA256SUMS", f"{listed}  {WHEEL}\n")
 
 
-@pytest.mark.usefixtures("staging")
 def test_the_trader_does_not_run_from_the_wheel_the_manifest_names(box, run) -> None:
     _publish_trader(box)
     assert run("trader.session").exit_class == "ok"
@@ -264,7 +207,6 @@ def test_the_trader_does_not_run_from_the_wheel_the_manifest_names(box, run) -> 
     assert f"--no-index --no-deps {box.root}/tmp/crucible-trader-wheel/{WHEEL}" in box.text("pip")
 
 
-@pytest.mark.usefixtures("staging")
 @pytest.mark.parametrize(
     "wheel",
     [

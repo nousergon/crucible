@@ -126,18 +126,16 @@ export CRUCIBLE_DISPATCH_ATTEMPTS='@@{attempts}'
 export CRUCIBLE_INSTANCE_TYPE=$(@@{imds_get}/instance-type || echo unknown)
 export CRUCIBLE_STORE=s3://@@{store_bucket}/crucible
 export CRUCIBLE_ARCTIC_BUCKET=@@{data_bucket}
-export CRUCIBLE_UNIVERSE_URI=@@{job_universe_uri}
-@@{replay_store}
+export CRUCIBLE_UNIVERSE_URI=@@{universe_uri}
 export CRUCIBLE_RUN_MODE=live
-@@{llm_cap}
-@@{environment_name}
 export CRUCIBLE_MUTED_TOPIC_ARN=@@{muted_topic_arn}
 # The last segment of a topic ARN is its name.
 export CRUCIBLE_PAGES_TOPIC=${CRUCIBLE_PAGES_TOPIC_ARN##*:}
 export CRUCIBLE_MUTED_TOPIC=${CRUCIBLE_MUTED_TOPIC_ARN##*:}
 export CRUCIBLE_LIQUIDITY_FLOOR_USD=@@{liquidity_floor_usd}
 export CRUCIBLE_CLOUDTRAIL_ARCHIVE=@@{cloudtrail_archive_uri}
-@@{crucible_release}
+# The box runs the crucible release the store currently points to.
+SHA=$(aws s3 cp s3://@@{store_bucket}/crucible/releases/current - | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])')
 export CRUCIBLE_RELEASE_SHA=$SHA
 export CRUCIBLE_CODE_SHA=$SHA
 # Offline install from the hash-locked wheelhouse the release names: objects are fetched by the names
@@ -156,7 +154,6 @@ export CRUCIBLE_WHEELHOUSE_DIGEST=$WHEELHOUSE_DIGEST
 rm -f /tmp/crucible-release-pointer.json; timeout 60 aws s3 cp --only-show-errors '@@{release_pointer_uri}' /tmp/crucible-release-pointer.json 2>/dev/null || rm -f /tmp/crucible-release-pointer.json
 RELEASE_MANIFEST=$(python3 -c '@@{release_pointer_digest}' /tmp/crucible-release-pointer.json '@@{release_pointer_uri}')
 if [ -n "$RELEASE_MANIFEST" ]; then export CRUCIBLE_RELEASE_MANIFEST=$RELEASE_MANIFEST; echo "release manifest $RELEASE_MANIFEST"; else echo "no readable release pointer at @@{release_pointer_uri}; CRUCIBLE_RELEASE_MANIFEST left unset"; fi
-@@{candidate_confirmed}
 # libgomp: LightGBM's Linux wheel links it.
 dnf install -y python3.12 python3.12-pip libgomp
 python3.12 -m venv /opt/crucible

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from crucible import config, keys, replay, runner, weekly
+from crucible import config, keys, runner, weekly
 from crucible.dispatcher import contract
 from crucible.models import (
     JOB_VALUES,
@@ -35,7 +35,6 @@ FRIDAY = "2026-12-18"
         (contract.MAX_ATTEMPTS, runner.MAX_ATTEMPTS),
         (contract.SPOT_INTERRUPTION, runner.SPOT_INTERRUPTION_REASON),
         (contract.WEEKLY_JOB, weekly.ARC_JOB),
-        (contract.REPLAY_JOB, replay.REPLAY_JOB),
     ],
 )
 def test_a_copied_fact_drifted_from_its_owner(copied: object, owned: object) -> None:
@@ -58,9 +57,9 @@ from dataclasses import fields
 import crucible.dispatcher.handler
 from crucible.dispatcher.bootstrap import Dispatch, start_up_script
 from crucible.dispatcher.context import Settings
-for env, job in (("prod", "weekly"), ("staging", "trader.session")):
+for job in ("weekly", "trader.session"):
     for args in ("", "--run-mode replay"):
-        settings = Settings(**{{f.name: "x" for f in fields(Settings)}} | {{"ne_env": env}})
+        settings = Settings(**{{f.name: "x" for f in fields(Settings)}})
         assert start_up_script(settings, Dispatch(job, args, "id", [])).startswith("#!/bin/bash")
 """
     done = subprocess.run(
