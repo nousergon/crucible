@@ -1,30 +1,9 @@
-"""No input machinery is declared and left unwired.
+"""No slot input or model function is declared and then left unwired.
 
-`alpha-engine-config-I9777` was filed against "an arm registers fine and can
-never be graded". The first fix declared `stack_prediction_columns` and
-`write_arm_predictions`, wired neither to anything outside a test, and so
-reproduced the defect one frame later — the 2026-09-01 adversarial review of
-`crucible-PR28` demonstrated a well-formed stacked arm dying in `train_arm`.
+* Every public callable in the inputs module is reachable from production code outside it.
+* Every kind the grammar admits has a resolver that the panel builder uses.
 
-A test asserting today's call sites would not have caught that and will not
-catch the next one: the defect is not *which* function is called, it is that
-a producer was DECLARED and never reached from production code. So the two
-tests here assert properties instead.
-
-* Every public callable this module exports is reachable from `crucible/`
-  outside its own module. A new writer nobody wires fails here on the day it
-  is written, whatever it is called.
-* Every kind the grammar admits has a resolver, and every resolver is
-  actually exercised by the one panel-building seam. A kind that is
-  declarable and unresolvable is `I9777` with a new name.
-
-`alpha-engine-config-I9957` extends the first property to
-`crucible/slots/model.py`, one module over, where it had never been applied:
-`crucible-PR92` gave a refused M arm an `unservable` metric whose declared
-home is the manifest of the job that loaded the slot, and no job loaded it.
-The M cycle job now does, so the reading there is no longer "the whole module
-is unreachable" — see :class:`TestTheModelPathIsNotDeclaredAndLeftUnwired`,
-which asserts the loader IS reached and pins what is still orphaned.
+`crucible/slots/model.py` gets the first check too, with its known exceptions pinned.
 """
 
 from __future__ import annotations
@@ -54,10 +33,7 @@ PACKAGE = Path(inputs_module.__file__).resolve().parent.parent
 def _referenced_names(tree: ast.AST) -> set[str]:
     """Every bare name and attribute used anywhere under ``tree``.
 
-    Parsed rather than grepped: a name that appears only in a docstring or a
-    comment is not wiring, and mistaking prose for wiring is precisely how
-    `stack_prediction_columns` came to be documented as the panel stacker
-    while no production code stacked anything.
+    Parsed, not grepped, because a name in a docstring or a comment is not wiring.
     """
     used: set[str] = set()
     for node in ast.walk(tree):
@@ -71,22 +47,16 @@ def _referenced_names(tree: ast.AST) -> set[str]:
 def _module_paths(root: Path, module: Path) -> tuple[str, str, str]:
     """`crucible/slots/model.py` -> (`crucible.slots.model`, `crucible.slots`, `model`).
 
-    All three spellings are needed because all three reach the module: the
-    fully qualified import, `from <package> import <stem>` (which binds the
-    MODULE object), and a root-relative import inside a flat package.
+    A file can import the module by any of the three.
     """
     parts = (root.name, *module.resolve().relative_to(root.resolve()).with_suffix("").parts)
     return ".".join(parts), ".".join(parts[:-1]), parts[-1]
 
 
 def _names_bound_from(tree: ast.AST, paths: tuple[str, str, str]) -> set[str]:
-    """The names a file binds FROM ``dotted``, and the aliases it binds it under.
+    """The names a file binds from the module, and the aliases it binds the module under.
 
-    `from crucible.slots.model import train_arm` binds `train_arm`;
-    `import crucible.slots.model as m` binds the alias `m`, through which any
-    attribute reference reaches the module. Everything else in the file — a
-    same-named function of its own, a name imported from somewhere else — is
-    not a reference to this module and must not be counted as one.
+    A name defined in the file or imported from elsewhere is not counted.
     """
     dotted, parent, stem = paths
     bound: set[str] = set()
@@ -99,8 +69,7 @@ def _names_bound_from(tree: ast.AST, paths: tuple[str, str, str]) -> set[str]:
         elif isinstance(node, ast.Import):
             aliased = aliased or any(alias.name == dotted for alias in node.names)
     if aliased:
-        # An alias reaches every public name; the caller intersects with what
-        # the module actually exports, so this cannot over-report.
+        # An alias reaches every public name. The caller intersects this with the module's exports.
         bound |= {"*"}
     return bound
 
@@ -108,15 +77,8 @@ def _names_bound_from(tree: ast.AST, paths: tuple[str, str, str]) -> set[str]:
 def _entry_points(root: Path, *, module: Path) -> set[str]:
     """Names of ``module`` that production code outside it actually references.
 
-    **Resolved per file against what that file IMPORTS from this module**, not
-    by bare name. Two modules may legitimately define the same name — the S
-    slot and the M slot each have a `grade_arm`, because each grades its own
-    recipe type — and a scan that matched on the name alone reported the M
-    slot as WIRED the day the S cycle job referenced its own `grade_arm`
-    (`alpha-engine-config-I10512`, measured on this test). That is this file's
-    own failure mode inverted: a detector that mistakes a name collision for
-    wiring reports a gap closed that is still open, which is worse than not
-    detecting it, because the pin below then reads as re-stated.
+    Resolved from each file's imports, because two modules can define the same name: the S and M
+    slots each have a `grade_arm`.
     """
     paths = _module_paths(root, module)
     used: set[str] = set()
@@ -135,9 +97,8 @@ def _entry_points(root: Path, *, module: Path) -> set[str]:
 def _definition_graph(module: Path) -> dict[str, set[str]]:
     """`{top-level definition: the names its body references}`.
 
-    Classes and module-level assignments are nodes too, because wiring is not
-    only a call: :data:`INPUT_RESOLVERS` reaches a resolver by holding it, and
-    `InputRef.column` reaches :func:`prediction_column` from a method body.
+    Classes and assignments are nodes too: :data:`INPUT_RESOLVERS` reaches a resolver by holding
+    it.
     """
     tree = ast.parse(module.read_text(encoding="utf-8"), filename=str(module))
     graph: dict[str, set[str]] = {}
@@ -176,15 +137,9 @@ def _exported_callables(module_obj: object) -> list[str]:
 
 
 def _orphan_callables(module_obj: object) -> list[str]:
-    """Every callable ``module_obj`` exports that no production code reaches.
+    """Every callable that ``module_obj`` exports and no production code reaches.
 
-    The whole check, for one module, in the terms
-    :class:`TestNothingIsDeclaredAndLeftUnwired` established: seeds are the
-    names `crucible/` references OUTSIDE the module (a re-export in
-    `crucible/slots/__init__.py` is an `ast.ImportFrom` alias and an `__all__`
-    string, neither of which is an `ast.Name`, so re-exporting does NOT count
-    as wiring — which is exactly the distinction `alpha-engine-config-I9957`
-    turns on).
+    A re-export is an import alias and an `__all__` string, so it does not count as wiring.
     """
     module = Path(module_obj.__file__)  # type: ignore[attr-defined]
     graph = _definition_graph(module)
@@ -197,13 +152,8 @@ def _orphan_callables(module_obj: object) -> list[str]:
 
 class TestNothingIsDeclaredAndLeftUnwired:
     def test_every_exported_callable_is_reachable_from_production_code(self) -> None:
-        """The measured defect, as a property of the call graph.
-
-        At review time `grep -rn stack_prediction_columns crucible/ | grep -v
-        inputs.py` returned nothing: both halves of the artifact contract
-        were reachable only from `tests/`. Reachability, not a call-site
-        list, so a future writer wired through a table, a decorator or a
-        third function still counts — and one wired through nothing does not.
+        """Checks reachability, not a list of call sites, so a function wired through a table or a
+        decorator counts too.
         """
         module = Path(inputs_module.__file__)
         graph = _definition_graph(module)
@@ -276,11 +226,8 @@ class TestEveryDeclarableKindResolves:
             load_model_recipes(arms, feature_columns=("mom_21d_ratio",))
 
     def test_every_resolver_materialises_its_kind_through_the_one_seam(self, tmp_path) -> None:
-        """Behavioural, and derived from the table rather than from a list.
-
-        A fourth kind added to `INPUT_RESOLVERS` is exercised here without
-        this file being edited; a resolver that silently drops its columns
-        fails here rather than at somebody's training run.
+        """Reads `INPUT_RESOLVERS`, so a new kind is tested without an edit here. A resolver that
+        drops its columns fails.
         """
         store = LocalStore(tmp_path)
         base_id = "m:base:abc123"
@@ -320,78 +267,30 @@ class TestEveryDeclarableKindResolves:
         assert set(resolved.resolved_inputs) == {r.text for r in refs.values()}
 
 
-#: The M-path callables `crucible/` still reaches from nothing, RE-STATED
-#: (`alpha-engine-config-I9957`).
-#:
-#: Measured 2026-09-04 on `main` (32933bf) the orphan set was `crucible.slots.
-#: model.__all__`'s callables ENTIRELY — all eleven. Deliverable 1 of that
-#: tracker built the M cycle job (`crucible.slots.model.produce` / `.grade`,
-#: dispatched through `crucible.slots.dispatchable_slots`), so the loader now
-#: HAS a production caller and `SlotRecipes.refusal_metrics` lands on a real
-#: `runs/experiment.run/{day}/m/run.json`. The pin was re-stated rather than
-#: deleted, exactly as the assertion it replaced demanded: the class it
-#: detects — a producer declared and reached from nothing — outlives its
-#: first instance.
-#:
-#: What is still orphaned, measured 2026-09-06 on this branch: exactly one
-#: callable, `evaluate_input_completeness`. It is policy §5.3's SECOND
-#: serving precondition (per-input rows and freshness), and unlike the
-#: behavioural veto beside it there is no producer anywhere in this
-#: repository for the `observed` mapping it grades — that is an upstream
-#: data-coverage feed, not something the fitting stack can derive. It is
-#: pinned here so the day one exists, this test goes red and the pin is
-#: re-stated deliberately rather than the gap widening in silence.
-#:
-#: The tracker id is cited in prose only, never as a code literal:
-#: `tests/test_no_stale_tracker_literals.py` refuses a hardcoded issue number
-#: in the package, and it caught this constant on the first run.
+#: The M-slot callables that a static scan of `crucible/` cannot reach. Most run through
+#: `dispatchable_slots()`. `evaluate_input_completeness` has no caller, because nothing produces the
+#: `observed` mapping it grades.
 
-#: The measured orphan set, as an EQUALITY. A new orphan fails this test on
-#: the day it is written; a wired one fails it too, and must be removed here
-#: in the same change that wires it.
-#: **Corrected 2026-09-13** (`alpha-engine-config-I10512`, measured while
-#: merging the S cycle job onto the M cycle job): the pin used to read
-#: `["evaluate_input_completeness"]`, on a detector that matched a bound name
-#: BARE — so a file importing `crucible.slots.strategy.grade_arm` under the
-#: name `grade_arm` made `crucible.slots.model.grade_arm` read as wired too,
-#: a name COLLISION rather than a caller. `_entry_points` (this file, above)
-#: now resolves per file against what that file imports FROM THIS module, and
-#: under the fixed detector every one of these reads as orphaned: none is
-#: imported BY NAME from `crucible.slots.model` anywhere in `crucible/`. They
-#: ARE reached in production — `crucible.track_a.handle_experiment_run` calls
-#: `module.produce(...)`/`module.grade(...)` on the module
-#: `crucible.slots.dispatchable_slots()` resolves at runtime — but that
-#: dispatch is invisible to a static import-graph scan BY DESIGN:
-#: `dispatchable_slots()`'s whole point (see its own docstring) is that a
-#: slot's entry points are read off the module rather than off a call-site
-#: list, so the arc grows with "no list to update" the moment a slot lands.
-#: Every dispatchable slot — U, R, M, S alike — is wired exactly this way,
-#: and `tests/test_weekly.py::TestDerivation` pins the property a static scan
-#: cannot: that `dispatchable_slots()` finds `produce`/`grade` on all four
-#: slot modules and the arc actually dispatches to each.
+#: Compared for equality: a new orphan fails, and so does one that has been wired but not removed.
+#:
+#: `dispatchable_slots()` reads `produce` and `grade` off the slot module at runtime, so a static
+#: scan cannot see them or what only they reach. `tests/test_weekly.py::TestDerivation` checks that
+#: dispatch on all four slots.
 STILL_ORPHANED_M_CALLABLES: list[str] = [
-    # The §5.3 veto's three new producers (`alpha-engine-config-I10680`).
-    # Reached from `grade`, which is itself reached only through
-    # `dispatchable_slots()`'s dynamic dispatch — so they are pinned here for
-    # the same reason `grade` is, not because nothing calls them.
+    # Producers of the veto's inputs, reached only from `grade`.
     "calibrate_up_probability",
     "cpcv_oos_ic",
     "design_panel",
     "evaluate_behavioural_veto",
     "evaluate_input_completeness",
-    # 2026-10-05: the `servable_as_of` serving precondition, reached from
-    # `grade` only. Pinned for the reason `grade` is.
+    # The `servable_as_of` serving precondition, reached only from `grade`.
     "evaluate_servable_as_of",
-    # 2026-10-14: the `signed_target` serving precondition, reached from
-    # `grade` only. Pinned for the reason `grade` is.
+    # The `signed_target` serving precondition, reached only from `grade`.
     "evaluate_signed_target",
-    # `alpha-engine-config-I11791`: the std calibration check, reached from
-    # `grade_arm` (itself pinned above), and the served std, reached from
-    # `produce_arm_predictions`. Pinned for the reason `grade` is.
+    # The std calibration check, reached from `grade_arm`, and the served std, reached from
+    # `produce_arm_predictions`.
     "evaluate_uncertainty_calibration",
-    # `alpha-engine-config-I11791`: the factor-residual target's label
-    # builder, its point-in-time betas and the feature neutralizer, reached
-    # only from `design_panel` (itself pinned above). Pinned for that reason.
+    # The factor-residual target's helpers, reached only from `design_panel`.
     "factor_residual_panel",
     "grade",
     "grade_arm",
@@ -401,26 +300,14 @@ STILL_ORPHANED_M_CALLABLES: list[str] = [
     "predict_uncertainty",
     "produce",
     "produce_arm_predictions",
-    # The history entry point `experiment.backfill` runs, reached through
-    # `crucible.slots.history_producer(module)` — the same dynamic,
-    # read-off-the-module dispatch that puts `produce` and `grade` on this
-    # list, and invisible to a static import-graph scan for the same reason.
-    # That it is declared on every dispatchable slot module, and that it is
-    # NOT the serving `produce`, is pinned where a static scan cannot see:
-    # `tests/test_backfill_serving_boundary.py::
-    # TestTheHistoryProducerIsResolvedAndNeverInferred`.
+    # The entry point of `experiment.backfill`, read off the module by `history_producer`. Tested in
+    # `tests/test_backfill_serving_boundary.py`.
     "produce_history",
     "realized_hit_rate",
-    # `alpha-engine-config-I10688`: the recording form of
-    # `predict_cross_section`, which returns the served cross-section AND the
-    # `FeatureCompleteness` reading for it. Reached from `produce`, and pinned
-    # for the same reason `produce` is.
+    # Returns the served cross-section with its `FeatureCompleteness`. Reached from `produce`.
     "score_cross_section",
-    # `alpha-engine-config-I12047`: the daily serving entry point `serve.daily`
-    # runs, reached through `crucible.slots.daily_servers()` — the same
-    # read-off-the-module dispatch as `produce`. That M resolves it is pinned
-    # where a static scan cannot see: `tests/test_serve_daily.py::
-    # TestTheJobSurface::test_m_u_and_s_are_the_slots_with_a_daily_serving_entry_point`.
+    # The entry point of `serve.daily`, read off the module by `daily_servers()`. Tested in
+    # `tests/test_serve_daily.py`.
     "serve_daily",
     "serving_metrics",
     "settled_training_days",
@@ -429,32 +316,16 @@ STILL_ORPHANED_M_CALLABLES: list[str] = [
 
 
 class TestTheModelPathIsNotDeclaredAndLeftUnwired:
-    """The same property as above, applied to `crucible/slots/model.py`.
+    """The same check for `crucible/slots/model.py`.
 
-    `alpha-engine-config-I9957`: `crucible-PR92` gave a refused M arm a
-    per-arm `unservable` metric (`SlotRecipes.refusal_metrics`) whose declared
-    home is "the manifest of whatever job loaded the slot", and no job loaded
-    the slot. The M cycle job closes that; this class keeps the guard on the
-    module rather than retiring it with its first instance.
-
-    See :data:`STILL_ORPHANED_M_CALLABLES` for why `produce`/`grade` and
-    everything they call are pinned as orphans rather than asserted
-    reachable: they are wired, but only through `dispatchable_slots()`'s
-    dynamic dispatch, which this static scan cannot and must not try to see.
+    :data:`STILL_ORPHANED_M_CALLABLES` pins what only dynamic dispatch reaches.
     """
 
     def test_the_m_loader_is_reached_from_production_code(self) -> None:
-        """Deliverable 1, as a property of the call graph rather than a claim.
+        """If no job loads the slot, the refusal metrics of its arms land on no manifest.
 
-        `load_model_recipes` reachable from `crucible/` is what makes
-        `SlotRecipes.refusal_metrics` land on a manifest a scheduled run
-        writes; unreachable, the rows are well-formed and seen by nobody. It
-        is the one M-path callable this STATIC scan can attest to — reached
-        through `track_a._recipes_for_registration`, which needs no dynamic
-        dispatch. `produce`/`grade` are reached only through
-        `dispatchable_slots()`'s dynamic lookup (see the class docstring)
-        and are pinned as orphans in :data:`STILL_ORPHANED_M_CALLABLES`
-        rather than asserted reachable here.
+        The scan can see this loader because `track_a._recipes_for_registration` calls it
+        directly.
         """
         from crucible.slots import model as model_module  # noqa: PLC0415 - local to this class
 
@@ -466,11 +337,7 @@ class TestTheModelPathIsNotDeclaredAndLeftUnwired:
         )
 
     def test_the_orphan_set_is_exactly_the_pin(self) -> None:
-        """An equality, so the gap cannot rot in either direction.
-
-        Wire something and forget to say so: red. Declare a new producer and
-        wire it to nothing: red. Either way the pin is re-stated deliberately.
-        """
+        """Wiring a function without updating the pin fails, and so does adding an unwired one."""
         from crucible.slots import model as model_module  # noqa: PLC0415 - local to this class
 
         assert _orphan_callables(model_module) == STILL_ORPHANED_M_CALLABLES, (
@@ -482,13 +349,8 @@ class TestTheModelPathIsNotDeclaredAndLeftUnwired:
     def test_the_reachability_check_distinguishes_a_wired_loader_from_an_unwired_one(
         self, tmp_path
     ) -> None:
-        """Policy §7.4: the detector, run on both sides, asserting the outputs DIFFER.
-
-        The real functions (`_entry_points`, `_definition_graph`,
-        `_reachable`) over a real two-file package, because the claim under
-        test is about what this algorithm reports — not about what a mocked
-        graph would. Same shape as the live condition: a module defining a
-        loader, and a sibling that either calls it or only re-exports it.
+        """Runs the real scan over a two-file package whose sibling either calls the loader or only
+        re-exports it. The two answers must differ.
         """
 
         def orphans_for(name: str, job_body: str) -> list[str]:
@@ -504,8 +366,7 @@ class TestTheModelPathIsNotDeclaredAndLeftUnwired:
             reachable = _reachable(graph, _entry_points(root, module=module))
             return sorted(n for n in ["load_recipes"] if n not in reachable)
 
-        # The live condition: `crucible/slots/__init__.py` names the loader in
-        # an `ImportFrom` and an `__all__` string, and nothing calls it.
+        # Imported and listed in `__all__`, but never called.
         reexport_only = orphans_for(
             "unwired", "from slot import load_recipes\n\n__all__ = ['load_recipes']\n"
         )

@@ -1,101 +1,24 @@
-"""Typed models for the documents this package READS.
+"""Typed models for the documents this package reads and writes (`alpha-engine-config-I9847`).
 
-Normative source: `alpha-engine-config-I9847`; Brian, 2026-09-02 — *"I want to
-make sure we are using pydantic rather than plain text to ensure we don't run
-into any issues down the line."*
+A malformed document fails at the boundary, naming the document, the row and the field,
+instead of as a `KeyError` three functions in. `extra="forbid"` matters as much as the
+types: an untyped read silently ignores a misspelled key.
 
-This module is the first boundary of that migration and the place its design
-is written down. It is deliberately not a 24-module rewrite: `I9847`'s own
-constraint is one boundary per PR, each with its contract test, because a
-sweeping refactor cannot be adversarially reviewed and the reviews are the
-only reason `crucible-PR38`'s defects were found.
+**The published JSON Schemas stay.** `crucible/schemas/` is the contract other
+repositories read without a Python import. Where a document has both, the schema is
+GENERATED from the model (`tests/test_typed_boundaries.py`,
+`tests/test_manifest_schema.py`), so a model's docstring is that schema's published
+`description`: editing one changes a contract file. A cross-field rule JSON Schema can
+state is enforced by a `model_validator` here and mirrored into the schema by that
+model's `_json_schema_extra` function.
 
-── WHY, precisely ────────────────────────────────────────────────────────
+`run_manifest.v1.json` is frozen (`alpha-engine-config-I9918`) and has no model.
 
-The defect is not that untyped reads are ugly. It is **where a malformed
-document surfaces**:
+This module imports nothing it types. The readers import it, so a rule that needs a live
+registry, the trading calendar or the whole store stays in the reader.
 
-* Typed: a named field error at the boundary, naming the document, the row
-  and the field.
-* Untyped: a `KeyError` three functions in, indistinguishable in a log from
-  the reader itself being broken. Measured — `tests/acceptance/check_reading.py`
-  read `ratchet["met"]` straight off `json.loads`, and a missing field
-  produced exactly that traceback in an adversarial review.
-
-And the sharper half, which no amount of care at the call site fixes: an
-untyped read **silently ignores a key it does not know**. A row carrying
-`consol_surface:` is not a typo the reader complains about; it is a field
-that does nothing, in a file whose whole purpose is to declare what is
-observed. `extra="forbid"` is the point of this module at least as much as
-the type annotations are.
-
-── WHAT THIS MODULE IS NOT ───────────────────────────────────────────────
-
-**Pydantic does not replace a published JSON Schema.** The versioned schemas
-in `crucible/schemas/` are the cross-repo contract surface: other repos read
-them, and plan §4.2 and the M0 contract discipline both depend on their being
-readable without a Python import. Where an artifact has both, the schema is
-**generated from the model** so there is one source of truth rather than two
-that must agree — `tests/test_typed_boundaries.py` fails when the committed
-file and the generated one differ, which is `I9847` deliverable 3.
-
-**A model is not a validator of semantics.** Cross-field rules that carry a
-measured incident in their message — "six rows read `weekly, Saturday` while
-the scheduler dispatched exactly one of them" — stay written out, as
-`model_validator`s here rather than as hand-rolled checks in the reader. They
-move; they are not diluted.
-
-── THE ORDER THE REST LANDS IN ───────────────────────────────────────────
-
-Boundaries are taken in descending order of *how far a malformed document
-travels before anything notices*, not in file order. `components.yaml` is
-first because it is the declaration that decides what is watched at all: a
-row silently missing a field makes a component unobserved, and unobserved
-reads exactly like healthy. The remaining boundaries are filed as children of
-`alpha-engine-config-I9847`.
-
-── THE SECOND BOUNDARY: THE RUN MANIFEST ─────────────────────────────────
-
-`RunManifestV2` (`alpha-engine-config-I10045` row 1) is regenerated the same
-way as `components_registry.v1.json`: `run_manifest.v2.json` IS
-`RunManifestV2.model_json_schema()` (`tests/test_manifest_schema.py` fails
-when the committed file and the generated one differ). The two
-run-manifest-status cross-field rules (`status: ok` implies empty `reason`,
-`status: failed` implies non-empty `reason`) stay enforced by
-`RunManifestV2._status_and_reason_agree` as the source of truth — **and are
-also emitted into the published schema's `allOf`**, by
-`_run_manifest_v2_json_schema_extra` mirroring the validator exactly, so a
-consumer with no Python import still gets the rule rather than a weaker
-contract (PR123 review finding 3: the first draft dropped the rule from the
-published schema entirely, the same choice `ComponentRow`'s dispatch/deadline
-rules made for `components_registry.v1.json` — but those rules read a
-sibling field's *presence*, where this one reads a sibling field's *value*
-against a two-branch enum, which is exactly what `allOf`/`if`/`then` can
-state declaratively without duplicating the model's control flow). The model
-stays the enforcement point on every path that imports Python; the schema
-carries the same rule for the one that does not.
-
-`run_manifest.v1.json` is untouched — FROZEN by `alpha-engine-config-I9918`,
-read by `crucible.manifest.load_schema_for("run_manifest.v1")` exactly as
-before, and carries no model. A v1 document is still checked against the raw
-v1 schema file; only a `run_manifest.v2` document is validated through
-`RunManifestV2`.
-
-`MetricRecordRow` is NOT `krepis.metrics.MetricRecord` subclassed — measured
-before writing it: live and test manifests write `metric_type` values
-(`"operational"`, `"coverage"`, `"gauge"`, `"drift"`, `"control"`,
-`"decision"`, `"repair"`) outside `krepis.metrics.MetricTypeLiteral`, which is
-scoped to the System Report Card v2, a different producer set. Subclassing
-and widening `status` alone would have silently narrowed `metric_type` and
-broken every one of those manifests. `status` still needs widening for the
-same reason in the other direction: crucible's own producers
-(`crucible.data`/`alerts`/`deploy`/`slots.cycle`/`track_c`'s `OK`/`FAIL`/
-`BREACH`, and `crucible.promote`'s forwarded arena vocabulary) write states
-`krepis.metrics.StatusLiteral` does not carry, which is why
-`METRIC_STATUS_VALUES` extends `typing.get_args(StatusLiteral)` rather than
-restating either vocabulary — `tests/test_manifest_schema.py`'s
-`TestTheMetricStatusVocabularyIsDerivedNotRestated` (pre-existing, unchanged)
-still holds because that derivation happens here, not in a second copy.
+`MetricRecordRow` is not a subclass of `krepis.metrics.MetricRecord`: crucible's
+producers write `metric_type` and `status` values outside the krepis vocabularies.
 """
 
 from __future__ import annotations
@@ -185,12 +108,7 @@ __all__ = [
 
 
 class _Strict(BaseModel):
-    """Every model here forbids what it does not declare.
-
-    `extra="forbid"` is the half of this migration that a careful call site
-    cannot substitute for: a key the reader does not know is an edit somebody
-    made and nothing performed.
-    """
+    """Forbids any key the model does not declare: such a key is an edit that did nothing."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -220,14 +138,8 @@ class DeadlineRow(_Strict):
     """
 
     anchor: Literal["close_plus", "next_calendar_day_at", "next_open_plus"]
-    #: WHICH trading days this row is due on. Required and closed, for the
-    #: same reason `anchor` is: without it the deadline answers "by when"
-    #: while nothing answers "on what days", and `evaluate_absence` graded
-    #: every scheduled row on every trading day. Eight rows read
-    #: `schedule: weekly, Saturday` and were paged absent on the four
-    #: weekdays they were never going to run (measured 2026-09-08: seven of
-    #: the ABSENCE page's twenty-two members). `schedule` above is PROSE and
-    #: is not read by anything; this is the machine field.
+    #: WHICH trading days this row is due on. Required and closed: without it a weekly row is
+    #: graded, and paged absent, on days it never runs. `schedule` is prose and nothing reads it.
     cadence: Literal["daily", "weekly"]
     offset_hours: float | None = None
     at: dt.time | None = None
@@ -252,42 +164,24 @@ class ComponentRow(_Strict):
     description: str = Field(min_length=1)
     lifecycle: Literal["ACTIVE", "DISABLED", "RETIRED"] = "ACTIVE"
     signals: SignalsRow
-    #: `<scheme>:<locator>` — see :data:`LOG_LOCATION_SCHEMES` and
-    #: :func:`derived_log_location`. The scheme exists because this one field
-    #: had one grammar (`/crucible/<job>`) for four different realities, and
-    #: 20 of 33 rows named a CloudWatch group no dispatch path can ever
-    #: create (`alpha-engine-config-I10971`). The value is DERIVED from the
-    #: row's own `dispatch`, so it cannot drift from the thing it names;
-    #: `ComponentsDocument._every_row_declares_the_log_location_its_dispatch_produces`
-    #: is where that derivation is enforced, because the rule needs the row's
-    #: NAME and a row does not know its own key.
+    #: `<scheme>:<locator>`, see :data:`LOG_LOCATION_SCHEMES`. Derived from the row's own
+    #: `dispatch` (:func:`derived_log_location`) and enforced by :class:`ComponentsDocument`,
+    #: because the rule needs the row's name (`alpha-engine-config-I10971`).
     log_location: str = Field(min_length=1)
-    #: CALENDAR days — one of §4.12's exhaustive exceptions, because retention
-    #: is an AWS property billed by calendar time.
+    #: CALENDAR days (a §4.12 exception): retention is an AWS property billed by calendar time.
     log_retention_days: Annotated[int, Field(ge=1)] | Literal["forever"]
     alert_channel: str = Field(min_length=1)
     console_surface: str = Field(min_length=1)
     artifact_retention: str = Field(min_length=1)
-    #: Prose. `dispatch` below is the wiring, and they are separate fields
-    #: because six rows read "weekly, Saturday" while exactly one of them was
-    #: dispatched by anything.
+    #: Prose. `dispatch` below is the wiring.
     schedule: str | None
-    #: WHO starts a scheduled row. Required and nullable: `null` is
-    #: "on-demand", an assertion, and it must not be spellable by leaving the
-    #: key out.
+    #: WHO starts a scheduled row. Required and nullable: `null` asserts "on demand".
     dispatch: Literal["arc", "scheduler", "github-actions", "box-timer"] | None
     dispatch_workflow: str | None = None
-    #: The systemd timer basename a `box-timer` row is started by; see
-    #: `crucible.components.Component.dispatch_unit`.
+    #: The systemd timer that starts a `box-timer` row.
     dispatch_unit: str | None = None
-    #: WHAT would notice this component is missing. Required and NOT
-    #: defaulted, for exactly the reason stated three fields above for
-    #: `dispatch`: a coverage claim must not be spellable by leaving the key
-    #: out. It was defaulted to `"alerts.sweep"` until
-    #: `alpha-engine-config-I10970`, and `holdout` omitted it — so the board
-    #: and the console both told an operator that `holdout` was watched by
-    #: `alerts.sweep`, a claim nobody had made. `observability-policy` §2.2:
-    #: coverage is derived, never assumed.
+    #: WHAT would notice this component is missing. Required and not defaulted: coverage is
+    #: declared, never assumed (`alpha-engine-config-I10970`).
     absence_watched_by: str = Field(min_length=1)
     deadline: DeadlineRow | None
 
@@ -295,10 +189,7 @@ class ComponentRow(_Strict):
     def _a_scheduled_row_names_who_starts_it(self) -> ComponentRow:
         """Every scheduled row names its starter; no other row does.
 
-        The failure this prevents is one that shipped: six rows read
-        `schedule: weekly, Saturday` while the scheduler dispatched exactly
-        one of them, so five components were deadlined, watched for absence,
-        and started by nobody.
+        Otherwise a component can have a deadline and an absence watch while nothing starts it.
         """
         scheduled = self.schedule is not None
         if scheduled and self.dispatch is None:
@@ -333,42 +224,24 @@ class RegistryDefaults(_Strict):
 
 
 #: The closed scheme vocabulary for `components.yaml`'s `log_location`
-#: (`alpha-engine-config-I10971`). Matches the scheme set the fleet's own
-#: observability registry already passes (`alpha-engine-config-I7088`), minus
-#: `s3:` — no crucible component ships its logs to S3, and a scheme nothing
-#: uses is a value a future row can be wrong in.
+#: (`alpha-engine-config-I10971`).
 #:
-#: * `cloudwatch:` — a CloudWatch Logs group, created AT RUNTIME by the box
-#:   shell (`log_group = "/crucible/" + job`, then `aws logs create-log-group`).
-#: * `github-actions:` — a workflow in this repository's own
-#:   `.github/workflows/`. A workflow's logs live in the Actions run, not in
-#:   CloudWatch, and there is no path by which they reach a log group.
+#: * `cloudwatch:` a CloudWatch Logs group, created at run time by the box shell.
+#: * `github-actions:` a workflow in this repository. Its logs live in the Actions run.
 LOG_LOCATION_SCHEMES: tuple[str, ...] = ("cloudwatch", "github-actions")
 
-#: The CloudWatch group the weekly arc really writes to. Every `dispatch: arc`
-#: row lands HERE and cannot land anywhere else: the box shell derives the
-#: group from the DISPATCHED job, the arc dispatches as the single job
-#: `weekly`, and `crucible.weekly.run_arc` re-enters `crucible.cli.main`
-#: in-process for each stage — so no code path can create `/crucible/<stage>`
-#: for a stage of the arc. Saying so is the honest reading; declaring
-#: `/crucible/promote` was a location an operator could be sent to and find
-#: nothing (`alpha-engine-config-I10971`).
+#: The one CloudWatch group every `dispatch: arc` row writes to: the box shell derives the
+#: group from the dispatched job, `weekly`, and the arc runs its stages in that process.
 ARC_LOG_GROUP = "/crucible/weekly"
 
 
 def derived_log_location(
     name: str, dispatch: str | None, dispatch_workflow: str | None
 ) -> str | None:
-    """The `log_location` a row's OWN `dispatch` forces, or ``None`` when the
-    row is on-demand and two shapes are legitimately open to it.
+    """The `log_location` a row's own `dispatch` forces, or ``None`` where it forces none.
 
-    Derivation, not declaration: for every clock-started row this returns the
-    one string that is true, so the field cannot drift from the thing it
-    names. An on-demand row returns ``None`` because nothing in the registry
-    says whether a person will dispatch it to a box (`cloudwatch:`) or a
-    workflow will run it (`github-actions:`) — for those the grammar is
-    checked and the CloudWatch form is pinned to the group the box shell
-    would create, which is as far as derivation honestly reaches.
+    An on-demand row may run on a box or in a workflow and the registry does not say which,
+    so only its grammar and its CloudWatch group name are checked.
     """
     if dispatch == "arc":
         return f"cloudwatch:{ARC_LOG_GROUP}"
@@ -376,21 +249,15 @@ def derived_log_location(
         return f"cloudwatch:/crucible/{name}"
     if dispatch == "github-actions":
         if not dispatch_workflow:
-            # Unreachable through `ComponentsDocument` (the cross-repo lockstep
-            # guard requires a `dispatch_workflow` on every `github-actions`
-            # row), and it RAISES rather than returning None: a silent None
-            # here would make the caller skip the check for exactly the row
-            # whose declaration is already incomplete.
+            # Unreachable through `ComponentsDocument`. Raises instead of returning None, which
+            # would make the caller skip the check for an incomplete declaration.
             raise ValueError(
                 f"{name} declares dispatch 'github-actions' with no dispatch_workflow; "
                 "its log location cannot be derived and must not be guessed."
             )
         return f"github-actions:{dispatch_workflow}"
-    # `box-timer` (alpha-engine-config-I12353) derives nothing, like an
-    # on-demand row: the trader's units write to the box journal, and no
-    # shipping path to `/crucible/<job>` exists yet (I12353 item 4). The row
-    # is held to the on-demand rule, the group the job WOULD log to, rather
-    # than given a location derived from a path that does not exist.
+    # `box-timer` derives nothing: the trader's units write to the box journal, and nothing
+    # ships that to `/crucible/<job>` yet (`alpha-engine-config-I12353`).
     return None
 
 
@@ -412,18 +279,10 @@ class ComponentsDocument(_Strict):
 
     @model_validator(mode="after")
     def _every_row_declares_the_log_location_its_dispatch_produces(self) -> ComponentsDocument:
-        """`log_location` is DERIVED from the row, never asserted by hand.
+        """`log_location` is derived from the row, never asserted by hand.
 
-        `alpha-engine-config-I10971`: 20 of 33 rows named a CloudWatch group
-        that does not exist in the account, and for most of them no dispatch
-        path could ever create one — `crucible/board.py` and
-        `crucible/console/render.py` render that string to an operator as the
-        place to look. The fix is not to manufacture 20 log groups; it is to
-        make the declaration honest, and then to make the honest value the
-        only spellable one.
-
-        Lives on the DOCUMENT rather than on :class:`ComponentRow` because
-        the rule needs the row's name, and a row does not know its own key.
+        The board and the console show it to an operator as the place to look
+        (`alpha-engine-config-I10971`).
         """
         problems: list[str] = []
         for name, row in self.components.items():
@@ -442,9 +301,8 @@ class ComponentsDocument(_Strict):
                         f"{expected!r}, and the row declares {row.log_location!r}"
                     )
                 continue
-            # On-demand. The scheme is open, the locator is not: a dispatched
-            # run lands in the group the box shell derives from the job name,
-            # and nothing else.
+            # On demand: the scheme is open, but a dispatched run always lands in the group the box
+            # shell derives from the job name.
             if scheme == "cloudwatch" and locator != f"/crucible/{name}":
                 problems.append(
                     f"{name}: an on-demand row dispatched to a box logs to "
@@ -465,54 +323,22 @@ class ComponentsDocument(_Strict):
 
 # ── The run manifest (`alpha-engine-config-I10045` row 1) ─────────────────
 
-#: `job` is a closed set restated here, matched to `crucible/components.yaml`
-#: plus `deploy` (the one permitted difference — `deploy.yml` writes a
-#: manifest in this schema so §4.5's page shows deploys beside runs, and it
-#: is not a `crucible.cli.JOBS` entry). Restated rather than derived from
-#: `crucible.components.load_registry` to avoid a `models -> components ->
-#: models` import cycle (`components.py` already imports `ComponentsDocument`
-#: from this module); `tests/test_components_registry.py`'s
-#: `test_the_manifest_schema_job_enum_matches_the_registry` is the drift
-#: guard, in both directions, exactly as it was before this migration.
-#: Jobs whose manifest is written by the TRADER (`nousergon/crucible-trader`)
-#: under its own identity, through `crucible.runner.run_job`, in this same
-#: schema — so a trader session appears beside a harness run on every surface
-#: that reads `run.json` (`crucible explain`, the console, the absence and
-#: failure pages). Not `crucible.cli.JOBS` entries: the harness may not reach
-#: into the trader (plan §3), so it cannot carry the trader's job bodies.
-#: Registered ALL AT ONCE for phase 4 (`alpha-engine-config-I10651`), because
-#: a trader job absent from this tuple cannot write its manifest at all —
-#: `run_job` raises `ManifestValidationError` on the `job` field. Each one has
-#: a `crucible/components.yaml` row; `tests/test_components_registry.py`
-#: derives registry coverage from `JOBS` plus this tuple, so a row for a job
-#: nobody declared here is still refused.
+#: Jobs whose manifest the TRADER (`nousergon/crucible-trader`) writes under its own
+#: identity through `crucible.runner.run_job`, so its sessions appear beside harness runs
+#: on every surface that reads `run.json`. They are not in `crucible.cli.JOBS`: the harness
+#: may not reach into the trader (plan §3). A trader job missing here cannot write its
+#: manifest at all, and each needs a `crucible/components.yaml` row
+#: (`tests/test_components_registry.py` checks both directions).
 #:
-#: * `trader.reconcile` — the daily broker reconciliation (crucible-trader-PR5).
-#: * `trader.smoke` — the trader's own IB-paper smoke, whose `ok` manifest for a
-#:   sha is the evidence `crucible release.pin --target trader` requires
-#:   (`crucible.release.TRADER_SMOKE_JOB`, crucible-PR294,
-#:   `alpha-engine-config-I10649`).
-#:
-#: The trader's shortfall and shadow-book producers (crucible-trader-PR6) are
-#: not run under `run_job` and so are not jobs; their artifacts are read by
-#: `crucible.execution`.
-#:
-#: * `trader.kill_switch` — one command flattens or freezes the paper book, or
-#:   releases the halt (crucible-trader-PR7, `alpha-engine-config-I10650`
-#:   deliverable 1). Its outputs are the halt document
-#:   (`crucible.keys.TRADER_KILL_SWITCH_KEY`) and one outcome per fire
-#:   (`crucible.keys.trader_kill_switch_event_key`).
-#: * `trader.fire_drill` — the kill switch or hold-book safeguard fired on
-#:   purpose against the paper book (I10650 deliverables 2 and 5); its
-#:   `fire_drill.v1` output (`crucible.keys.trader_fire_drill_key`) is what
-#:   `crucible.gate._clause_kill_switch_fire_drill_passed` grades.
-#: * `trader.session` — one trading session served on the M champion
-#:   (`alpha-engine-config-I11545`): resolve the two-document contract, build
-#:   the book through `crucible.portfolio`, and record the served day in
-#:   `crucible.keys.TRADER_EVIDENCE_KEY` with its session mode. Until an order
-#:   router exists every session is a SHADOW session (no order leaves the
-#:   trader), and a shadow session counts as a served day by Brian's ruling of
-#:   2026-09-24 on I11545 — see :data:`SERVED_SESSION_MODES`.
+#: * `trader.reconcile`: the daily broker reconciliation.
+#: * `trader.smoke`: the trader's IB-paper smoke. Its `ok` manifest for a sha is what
+#:   `crucible release.pin --target trader` requires (`alpha-engine-config-I10649`).
+#: * `trader.kill_switch`: flattens or freezes the paper book, or releases the halt. Writes
+#:   `crucible.keys.TRADER_KILL_SWITCH_KEY` and one event per fire.
+#: * `trader.fire_drill`: the kill switch or hold-book safeguard fired on purpose against
+#:   the paper book. `crucible.gate._clause_kill_switch_fire_drill_passed` grades it.
+#: * `trader.session`: one session served on the M champion, recorded in
+#:   `crucible.keys.TRADER_EVIDENCE_KEY` with its mode (:data:`SERVED_SESSION_MODES`).
 TRADER_JOB_VALUES: tuple[str, ...] = (
     "trader.reconcile",
     "trader.smoke",
@@ -521,21 +347,16 @@ TRADER_JOB_VALUES: tuple[str, ...] = (
     "trader.session",
 )
 
-#: Jobs whose manifest is written by a GitHub Actions WORKFLOW rather than by
-#: a `crucible.cli.JOBS` entry. `deploy` is the whole set and the reason is in
-#: `crucible/deploy.py`'s module docstring: putting it behind `crucible <job>`
-#: would give every runtime identity a subcommand it must never be able to
-#: execute. It still writes a real `run_manifest.v2` document under
-#: `runs/deploy/{trading_day}/` on both paths (one key per deploy,
-#: `alpha-engine-config-I11033`), it still carries a
-#: `crucible/components.yaml` row, and `tests/test_components_registry.py`
-#: derives registry coverage from `JOBS` plus this tuple plus
-#: :data:`TRADER_JOB_VALUES` — in BOTH directions, exactly as the trader half
-#: is derived. A bare `- {"deploy"}` literal in that test is what this tuple
-#: replaces (`alpha-engine-config-I10969`): an exemption spelled as a literal
-#: in a test is a suppression collection with one member, and the one-member
-#: case is the one that reads as harmless.
+#: Jobs whose manifest a GitHub Actions WORKFLOW writes. `deploy` is not a
+#: `crucible.cli.JOBS` entry because every runtime identity would then hold a subcommand it
+#: must never run (see `crucible/deploy.py`). It still has a `crucible/components.yaml` row,
+#: checked in both directions by `tests/test_components_registry.py`.
 WORKFLOW_JOB_VALUES: tuple[str, ...] = ("deploy",)
+
+#: Jobs that no longer exist. Nothing writes these names, but stored manifests carry them, and
+#: `crucible.manifest.validate` must still accept those: a refused one drops out of
+#: `crucible explain` and, if it wrote a champion pointer, stops the money-path chain.
+RETIRED_JOB_VALUES: tuple[str, ...] = ("migrate.history",)
 
 
 JOB_VALUES: tuple[str, ...] = (
@@ -555,7 +376,7 @@ JOB_VALUES: tuple[str, ...] = (
     "explain",
     "holdout",
     "bench",
-    "migrate.history",
+    *RETIRED_JOB_VALUES,
     "release.pin",
     "release.pin_request",
     "release.pin_apply",
@@ -580,11 +401,9 @@ JOB_VALUES: tuple[str, ...] = (
     *TRADER_JOB_VALUES,
 )
 
-#: The exhaustive `attempts[].reason` vocabulary: `initial` for the first
-#: attempt, otherwise one of `crucible.manifest.TRANSIENT_RETRY_REASONS`.
-#: Restated rather than imported: `crucible.manifest` imports this module, so
-#: the reverse import would be circular. `tests/test_manifest_schema.py`
-#: pins the two lists equal.
+#: The `attempts[].reason` vocabulary: `initial`, or one of
+#: `crucible.manifest.TRANSIENT_RETRY_REASONS`. Restated because `crucible.manifest` imports
+#: this module; `tests/test_manifest_schema.py` pins the two equal.
 ATTEMPT_REASON_VALUES: tuple[str, ...] = (
     "initial",
     "spot_interruption",
@@ -593,43 +412,18 @@ ATTEMPT_REASON_VALUES: tuple[str, ...] = (
     "s3_throttling",
 )
 
-#: The exhaustive `fault_record.outcome` vocabulary — THREE kinds, because
-#: plan §10.7's four scripted faults do not all end the same way and a
-#: producer that accepts only one shape can record only the faults that
-#: happen to take it (`alpha-engine-config-I10327`).
+#: The closed `fault_record.outcome` vocabulary (plan §10.7, `alpha-engine-config-I10327`).
 #:
-#: * `induced` — the fault fired and the job FAILED. The shape
-#:   `alpha-engine-config-I10320`/`-I10322` shipped: it names the `run_id` of
-#:   a manifest reading `status: failed`, and it is the ONLY kind whose
-#:   `run_id` excuses that manifest from `arc_runs_ok`/`replays_ok`.
-#: * `absorbed` — the fault fired and the system HANDLED it: the manifest
-#:   reads `ok` and its `attempts[]` records the declared-transient-class
-#:   retry that made it so. A STRONGER result than `induced`, not a weaker
-#:   one, and the outcome fault 1 (`spot_terminated_mid_job`) is designed to
-#:   produce — a spot interruption is the first row of
-#:   `crucible.runner.TRANSIENT_CLASSIFIERS`, so the runner retries it on a
-#:   fresh instance and the run succeeds. `bus_key` is FORBIDDEN here: a page
-#:   would mean the retry did not work.
-#: * `unreachable` — the state cannot be entered at all, evidenced by a
-#:   machine-executed probe per closed path and NO `run_id`, so it is
-#:   structurally incapable of excusing any manifest.
-#:
-#: An outcome outside this set cannot be recorded, for the same reason
-#: `crucible.runner`'s two statuses are a closed set: a fourth kind is a
-#: design change that must be visible in a diff.
+#: * `induced`: the fault fired and the job FAILED. The only kind whose `run_id` excuses
+#:   that failed manifest from `arc_runs_ok` and `replays_ok`.
+#: * `absorbed`: the fault fired and the declared retry handled it, so the manifest reads
+#:   `ok`. `bus_key` is forbidden: a page would mean the retry did not work.
+#: * `unreachable`: the state cannot be entered, shown by an executed probe per closed path.
+#:   It names no `run_id`, so it can excuse nothing.
 FAULT_OUTCOME_VALUES: tuple[str, ...] = ("induced", "absorbed", "unreachable")
 
-#: `metricRecord.status`, DERIVED rather than restated (the defect this
-#: guards against: `main` was red for eleven minutes on 2026-09-01 because
-#: two branches each restated a *different* half of this vocabulary). The
-#: krepis half is `krepis.metrics.derive_status`'s own return type, forwarded
-#: verbatim by `crucible.report`'s five attribution rows; the extra half is
-#: crucible's own producers' coverage-and-ceiling vocabulary
-#: (`crucible.data`/`alerts`/`deploy`/`slots.cycle`/`track_c`) plus
-#: `crucible.promote`'s forwarded `nousergon_lib.arena.engine` decision
-#: vocabulary, plus `crucible.drift`'s `UNREPORTED`. Neither half is
-#: sufficient alone; a value must be added to whichever half is its source of
-#: truth, never spelled fresh here.
+#: `metricRecord.status` is the krepis vocabulary plus these, which only crucible's own
+#: producers write. Add a value to whichever half is its source, never to a third list.
 _METRIC_STATUS_EXTRAS: tuple[str, ...] = (
     "OK",
     "FAIL",
@@ -648,16 +442,9 @@ _ISO_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 _UTC_TIMESTAMP_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$"
 _GIT_SHA_PATTERN = r"^[0-9a-f]{40}$"
 _SHA256_PATTERN = r"^[0-9a-f]{64}$"
-#: `alpha-engine-config-I10454`: the all-zero placeholder `code_sha` a
-#: dispatched box used to write, refused at the schema level as well as by
-#: `crucible.runner.resolve_code_sha` — a producer that skips the runner
-#: (or a future one that reintroduces the same default) is still stopped
-#: here. pydantic-core's regex engine has no look-around
-#: (`SchemaError: look-around ... is not supported`, measured against
-#: pydantic-core 2.46.5), so this cannot be one `pattern`; it is enforced by
-#: :meth:`RunManifestV2._code_sha_is_not_the_placeholder` AND mirrored into
-#: the published schema's `not` by `_run_manifest_v2_json_schema_extra`,
-#: same shape as the status/reason cross-field rule just above it.
+#: The all-zero `code_sha` is refused here as well as by `crucible.runner.resolve_code_sha`
+#: (`alpha-engine-config-I10454`). Not a `pattern`, because pydantic-core's regex engine has
+#: no look-around; a validator enforces it and the published schema mirrors it as `not`.
 _PLACEHOLDER_GIT_SHA = "0" * 40
 
 IsoDate = Annotated[str, Field(pattern=_ISO_DATE_PATTERN, json_schema_extra={"format": "date"})]
@@ -700,16 +487,7 @@ class ArtifactRef(_Strict):
 
 
 def _money_path_link_json_schema_extra(schema: dict[str, object]) -> None:
-    """Mirrors :meth:`MoneyPathLink._genesis_is_the_only_linkless_record` into
-    the published schema's ``allOf``.
-
-    Same rule, and the same reason, as
-    :func:`_run_manifest_v2_json_schema_extra`: the model_validator is the
-    source of truth, and this is the one place that copies it, so a consumer
-    validating against `run_manifest.v2.json` with no Python import gets the
-    genesis rule rather than a chain whose first record can claim any
-    predecessor it likes.
-    """
+    """Mirrors :meth:`MoneyPathLink._genesis_is_the_only_linkless_record` into ``allOf``."""
     schema["allOf"] = [
         {
             "description": (
@@ -823,14 +601,8 @@ class MoneyPathLink(_Strict):
     def _genesis_is_the_only_linkless_record(self) -> MoneyPathLink:
         """A predecessor is absent exactly at index 0.
 
-        Both directions are errors and both matter. A record at index > 0 with
-        no `prev_sha256` is an unverifiable hop wearing a chain's clothes. A
-        genesis record that names a predecessor is claiming a link to
-        something the chain does not contain, which verifies against nothing
-        and reads as verified.
-
-        Mirrored into the published schema by
-        :func:`_money_path_link_json_schema_extra`.
+        A later record without one is an unverifiable hop, and a genesis record with one claims a
+        link the chain does not contain. Mirrored by :func:`_money_path_link_json_schema_extra`.
         """
         linked = self.prev_sha256 is not None
         named = self.prev_run_id is not None
@@ -905,9 +677,8 @@ class LlmCallRow(_Strict):
             "could retroactively invalidate."
         )
     )
-    #: `null` is the router reporting no deployment — an ANSWER, not an
-    #: absence — so the key is required and the value is nullable
-    #: (`alpha-engine-config-I10006`, `I9995`).
+    #: `null` is the router reporting no deployment, which is an answer, so the key is required
+    #: (`alpha-engine-config-I10006`).
     fallback_used: bool = Field(
         description=(
             "Whether a fallback entry in the group's chain actually SERVED this call — the "
@@ -944,26 +715,10 @@ class LlmCallRow(_Strict):
     cache_read: Annotated[int, Field(ge=0)]
     cache_write: Annotated[int, Field(ge=0)]
     usd: Annotated[float, Field(ge=0)]
-    #: Which registered arm (`crucible.slots.arms.ArmSpec.arm_id`) this call
-    #: was made on behalf of — `null` when the call is not attributable to
-    #: one, e.g. `faults.router_probe`'s fault-injection probe, or a
-    #: call made before any arm is in scope. Required and nullable, same
-    #: shape as `served_deployment` above: an omitted key would be
-    #: indistinguishable from a call nobody classified, where a declared
-    #: `null` is an assertion that no arm was in scope.
-    #: `crucible.runner.RunContext.record_llm_call` is the ONLY writer of
-    #: this field — it reads the ambient arm set by
-    #: `RunContext.scoring_arm`, so `crucible.llm.call` (which knows the
-    #: call site but not the arm) never has to be told which arm is asking
-    #: (`alpha-engine-config-I9920`: phase 5's exit gate needs provider-side
-    #: LLM spend attributable per arm, and the call site alone cannot answer
-    #: that — two arms can share one call site). Added WITHOUT a version
-    #: bump: `crucible/llm_callsites.yaml`'s one registered call site is a
-    #: fault-injection target no arm may select
-    #: (`crucible.slots.arms._require_registered_callsite`), so no manifest
-    #: in the store carries an `llm_calls` row this could retroactively
-    #: invalidate — the same reasoning `route_degraded` and `fallback_used`
-    #: record above.
+    #: Which registered arm this call was made for; `null` asserts that no arm was in scope.
+    #: Only `crucible.runner.RunContext.record_llm_call` writes it, from the arm set by
+    #: `RunContext.scoring_arm`. LLM spend per arm needs it, because two arms can share a call
+    #: site (`alpha-engine-config-I9920`).
     arm_id: str | None = Field(
         description=(
             "The registered arm id this call was made on behalf of, or null when the call is "
@@ -982,8 +737,7 @@ class ResourceRow(_Strict):
         min_length=1, description="EC2 instance type, `lambda`, or `local` for a laptop run."
     )
     spot: bool
-    #: I5727: spot-to-on-demand fallback is a COUNTABLE metric, so it is
-    #: required rather than an optional annotation.
+    #: Required because spot-to-on-demand fallback is a counted metric.
     escalated_to_on_demand: bool = Field(
         description=(
             "I5727: spot-to-on-demand fallback emits a COUNTABLE metric. Required, so a fleet-wide "
@@ -1020,15 +774,10 @@ class AttemptRow(_Strict):
 
 
 class MetricRecordRow(BaseModel):
-    """§9.2 class 5. `MetricRecord`-shaped (`krepis.metrics.MetricRecord`),
-    open on extra fields for forward compatibility with a newer producer, but
-    strict about the two that make a number readable.
+    """§9.2 class 5. Shaped like `krepis.metrics.MetricRecord`, and open on extra fields so a
+    newer producer still validates, but strict about the two that make a number readable.
 
-    Deliberately its OWN model rather than `krepis.metrics.MetricRecord`
-    subclassed — see this module's docstring: crucible's producers write
-    `metric_type` values (`operational`, `coverage`, `drift`, ...) outside
-    `krepis.metrics.MetricTypeLiteral`, which is scoped to the System Report
-    Card v2. Reusing that model directly would have silently rejected them.
+    Its own model because crucible writes `metric_type` values that krepis's does not allow.
     """
 
     model_config = ConfigDict(
@@ -1046,9 +795,8 @@ class MetricRecordRow(BaseModel):
     module: str = Field(min_length=1)
     metric_type: str = Field(min_length=1)
     value: float | None = None
-    #: Required whenever `value` is set — see the validator below. A numeric
-    #: field with no declared unit is the defect that emitted
-    #: `avg_volume_20d` as a ratio and consumed it as raw shares.
+    #: Required whenever `value` is set (validator below): a number with no declared unit was
+    #: once emitted as a ratio and consumed as raw shares.
     unit: str | None = Field(
         default=None,
         min_length=1,
@@ -1099,9 +847,8 @@ class MetricRecordRow(BaseModel):
     )
     source_path: str = Field(min_length=1)
     last_updated_utc: UtcTimestamp
-    #: §4.12: a horizon is an INTEGER COUNT OF TRADING DAYS — 21/63/126/252.
-    #: There is no string form, so `"1 month"` fails validation. Absent when
-    #: the metric has no forward horizon.
+    #: §4.12: an integer count of TRADING days (21/63/126/252). Absent when the metric has no
+    #: forward horizon.
     horizon_trading_days: Annotated[int, Field(ge=1)] | None = Field(
         default=None,
         description=(
@@ -1126,31 +873,11 @@ class MetricRecordRow(BaseModel):
 
 
 class CostSinkRow(BaseModel):
-    """One row of `krepis.cost_sink.S3JsonlCostSink`'s per-call-site JSONL,
-    read at `crucible.llm._cost_sink_row_usd` — reconciling a run's own
-    recorded LLM spend (`llm_calls[].usd` on the run manifest) against what
-    the cost sink independently recorded for the same `run_id`.
+    """One row of `krepis.cost_sink.S3JsonlCostSink`'s JSONL, which `crucible.llm` reconciles
+    against the LLM spend on the run manifest (`alpha-engine-config-I10682`).
 
-    `extra="allow"`, matching `MetricRecordRow`'s precedent (`alpha-engine-
-    config-I9847` wave 2): this artifact is written by `krepis`/
-    `nousergon_lib`, not a `crucible` producer (`alpha-engine-config-I10682`)
-    — forbidding unknown fields here would refuse a row the moment the
-    library adds one this reader has no opinion about, a different defect
-    from the one this closes.
-
-    `cost_usd` stays `Any`, deliberately not narrowed to `float | None`: the
-    reader's OWN check — a row with no numeric `cost_usd` raises, since
-    `krepis.cost.record_llm_call` writes `cost_usd: None` for
-    `cost_source == "usage_unreported"` and summing `None` as zero would
-    understate `sink_usd` by exactly the amount a mismatch is supposed to
-    catch — must still see a `bool` as *not* numeric; pydantic's `float`
-    coercion treats `True`/`False` as `1.0`/`0.0` and would silently defeat
-    that check. This model closes the boundary that existed before it (a bare
-    `json.loads(line)` whose only failure mode was "not JSON at all" — a
-    non-object row, e.g. a JSON list or scalar, reached `row.get(...)` and
-    raised an unnamed `AttributeError` three frames from the line that broke)
-    without moving the numeric-vs-placebo judgement, which is this
-    CONSUMER's, onto the document's own shape.
+    `extra="allow"` because krepis writes it. `cost_usd` stays `Any` because the reader must
+    refuse a row with no numeric cost, and pydantic's `float` would turn a `bool` into one.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -1159,17 +886,10 @@ class CostSinkRow(BaseModel):
 
 
 def _run_manifest_v2_json_schema_extra(schema: dict[str, object]) -> None:
-    """Sets `run_manifest.v2.json`'s document-level metadata and mirrors
-    `RunManifestV2._status_and_reason_agree` into the schema's `allOf`
-    (`alpha-engine-config-I10045` row 1, PR123 review finding 3).
+    """Sets `run_manifest.v2.json`'s metadata and mirrors the model's validators into it.
 
-    The `allOf` here must stay byte-for-byte what the validator enforces: it
-    exists so a consumer with no Python import — the case the published
-    schema is FOR — gets the same status<->reason rule a
-    `crucible.manifest.validate` caller gets. It is not the source of truth;
-    the model_validator is, and this function is the one place that copies
-    it, so a future change to one and not the other is a diff in one
-    function rather than a silent drift between two independent call sites.
+    A consumer with no Python import gets the same rules. The validators are the source of
+    truth and this is the only copy, so change the two together.
     """
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = "https://github.com/nousergon/crucible/schemas/run_manifest.v2.json"
@@ -1209,9 +929,7 @@ def _run_manifest_v2_json_schema_extra(schema: dict[str, object]) -> None:
             "if": {"properties": {"status": {"const": "ok"}}, "required": ["status"]},
             "then": {"properties": {"reason": {"const": ""}}},
         },
-        # See `RunManifestV2._code_sha_is_not_the_placeholder` (alpha-engine-config-I10454)
-        # for why this is a mirrored `not` clause rather than folded into
-        # `code_sha`'s own `pattern`.
+        # See `RunManifestV2._code_sha_is_not_the_placeholder`.
         {
             "description": (
                 "code_sha is never the all-zero placeholder: it validates the same pattern "
@@ -1258,23 +976,12 @@ class RunTurnover(_Strict):
 
 
 class RunManifestV2(_Strict):
-    """`run_manifest.v2`, whole — the record every job writes at
-    `runs/{job}/{trading_day}/run.json` (plan §4.2, §9.2).
+    """`run_manifest.v2`: the record every job writes at `runs/{job}/{trading_day}/run.json`
+    (plan §4.2, §9.2).
 
-    Read by `crucible.manifest.validate`/`read_manifest`, and by every module
-    the run manifest lists as a boundary consumer
-    (`alpha-engine-config-I10045` row 1: `crucible.gate`, `.alerts`,
-    `.runner`, `.deploy`, `.release`, `.report`, `.explain`, `.console`).
-    Those consumers keep reading the plain `dict` `read_manifest` returns —
-    this model is the validator at the boundary, not a new return type, so
-    converting one boundary does not require editing every consumer in the
-    same PR (`I9847`'s own constraint).
-
-    `run_manifest.v1.json` stays FROZEN and carries no model
-    (`alpha-engine-config-I9918`): a v1 document is still checked against the
-    raw v1 schema file by `crucible.manifest.validate`, never through this
-    class, because a required field added here would retroactively
-    invalidate every v1 manifest already in the store.
+    `crucible.manifest.validate` and `read_manifest` check a document against this model;
+    readers still get the plain `dict`. A v1 document is checked against the frozen v1 schema
+    instead, because a field required here would invalidate every v1 manifest in the store.
     """
 
     model_config = ConfigDict(
@@ -1302,12 +1009,8 @@ class RunManifestV2(_Strict):
             "and is therefore unobserved."
         )
     )
-    #: Whether this run was a LIVE execution or a REPLAY of a historical
-    #: trading day. Required, closed vocabulary, deliberately NO DEFAULT: a
-    #: default is what makes a replay indistinguishable from a live run the
-    #: first time a producer forgets to set it (`alpha-engine-config-I9918`).
-    #: Set from the invocation (`crucible.runmode.resolve_run_mode`), never
-    #: derived from `trading_day`/`calendar_date`.
+    #: Required and deliberately without a default, which would let a replay read as a live run
+    #: (`alpha-engine-config-I9918`). Set from the invocation, never derived from the dates.
     run_mode: Literal["live", "replay"] = Field(
         description=(
             "Whether this run was a LIVE execution or a REPLAY of a historical trading day. "
@@ -1330,9 +1033,8 @@ class RunManifestV2(_Strict):
             "keyed to Friday's close. Never the wall-clock date."
         )
     )
-    #: Present only for a job that legitimately writes more than one
-    #: manifest for the same `job`+`trading_day` (`alpha-engine-config-
-    #: I9781`). Absent for every other job.
+    #: Present only for a job that writes more than one manifest per `job` and `trading_day`
+    #: (`alpha-engine-config-I9781`).
     discriminator: str | None = Field(
         default=None,
         min_length=1,
@@ -1347,10 +1049,8 @@ class RunManifestV2(_Strict):
             "`trading_day` already carries (I9781); see `crucible.manifest.manifest_key`."
         ),
     )
-    #: `alpha-engine-config-I10125`: present only when the run's own
-    #: evaluation logic reasoned from an OPERATOR-OVERRIDDEN instant rather
-    #: than the real wall clock at `started`/`finished`. Absent for every
-    #: natural run.
+    #: Present only when the run reasoned from an operator-supplied instant instead of the
+    #: wall clock (`alpha-engine-config-I10125`).
     now_override_utc: UtcTimestamp | None = Field(
         default=None,
         description=(
@@ -1365,9 +1065,8 @@ class RunManifestV2(_Strict):
             "from one that actually happened live."
         ),
     )
-    #: `alpha-engine-config-I10812`: present only when this process was
-    #: installed from a release's hash-locked wheelhouse. Absent for a laptop
-    #: or CI run, which installed from no wheelhouse.
+    #: Present only when the process was installed from a release's hash-locked wheelhouse
+    #: (`alpha-engine-config-I10812`).
     wheelhouse_digest: Sha256 | None = Field(
         default=None,
         description=(
@@ -1378,9 +1077,8 @@ class RunManifestV2(_Strict):
             "which installed from no wheelhouse and so has no digest to name."
         ),
     )
-    #: `alpha-engine-config-I12517` (S-29 design note §3): the release
-    #: manifest digest this run executed under, read from the environment's
-    #: release pointer at job start. Absent where no pointer is followed.
+    #: The release manifest digest this run executed under. Absent where no release pointer is
+    #: followed (`alpha-engine-config-I12517`).
     release_manifest: Sha256 | None = Field(
         default=None,
         description=(
@@ -1392,8 +1090,7 @@ class RunManifestV2(_Strict):
             "as unknown, never as green."
         ),
     )
-    #: `alpha-engine-config-I13305`: present only on a run that moves a book
-    #: (`trader.session`). Absent for every other job.
+    #: Present only on a run that moves a book, `trader.session` (`alpha-engine-config-I13305`).
     turnover: RunTurnover | None = Field(
         default=None,
         description=(
@@ -1403,9 +1100,8 @@ class RunManifestV2(_Strict):
             "run without this block reads as unknown there, never as green."
         ),
     )
-    #: `alpha-engine-config-I10343`: present only when this run's LLM routing
-    #: was deliberately redirected to a fault-injection capability class.
-    #: Absent for every natural run.
+    #: Present only when this run's LLM routing was deliberately redirected to a fault-injection
+    #: capability class (`alpha-engine-config-I10343`).
     fault_capability_class: str | None = Field(
         default=None,
         pattern=r"^[a-z][a-z0-9_]{0,63}$",
@@ -1420,9 +1116,8 @@ class RunManifestV2(_Strict):
             "manifest as `induced` evidence depends on."
         ),
     )
-    #: Wall-clock date the run actually executed on, for PROVENANCE ONLY.
-    #: Never a key, never an input to a promotion/retirement/freshness/
-    #: grading decision.
+    #: Wall-clock date of execution, for PROVENANCE ONLY. Never a key, and never an input to a
+    #: promotion, retirement, freshness or grading decision.
     calendar_date: IsoDate = Field(
         description=(
             "Wall-clock date the run actually executed on, recorded for provenance ONLY. Never "
@@ -1430,8 +1125,7 @@ class RunManifestV2(_Strict):
             "decision."
         )
     )
-    #: Exhaustive. There is deliberately no `partial`, `skipped`, `degraded`
-    #: or `unknown`.
+    #: Exhaustive: there is no `partial`, `skipped`, `degraded` or `unknown`.
     status: Literal["ok", "failed"] = Field(
         description=(
             "Exhaustive. `ok` means a complete manifest with every output written; `failed` means "
@@ -1440,10 +1134,7 @@ class RunManifestV2(_Strict):
             "unknown` (I9729) and its 32-of-33 no-op skip flags (I9721) are unrepresentable here."
         )
     )
-    #: Empty when `status` is `ok`; a specific, operator-readable cause when
-    #: `failed` — enforced by `_status_and_reason_agree` below AND, for a
-    #: consumer with no Python import, by the published schema's `allOf`
-    #: (see `_run_manifest_v2_json_schema_extra`).
+    #: Empty when `ok`, a specific cause when `failed`: `_status_and_reason_agree`.
     reason: str = Field(
         max_length=2000,
         description=(
@@ -1453,18 +1144,14 @@ class RunManifestV2(_Strict):
         ),
     )
     started: UtcTimestamp
-    #: Written in the runner's `finally` block, so it is present even when
-    #: the job raised.
+    #: Written in the runner's `finally`, so it is present even when the job raised.
     finished: UtcTimestamp = Field(
         description=(
             "Written in the runner's `finally` block, so it is present even when the job raised."
         )
     )
-    #: The all-zero placeholder is refused, not just discouraged
-    #: (alpha-engine-config-I10454): a producer that cannot measure this for
-    #: real must not write it, and `crucible.runner.resolve_code_sha` raises
-    #: before any manifest write is attempted rather than defaulting to a
-    #: value that validated and answered nothing.
+    #: A producer that cannot measure this must raise, not write the all-zero placeholder
+    #: (`alpha-engine-config-I10454`).
     code_sha: GitSha = Field(
         description=(
             "Commit sha of the crucible tree that ran. Half of `explain`'s answer to 'why did it "
@@ -1478,8 +1165,7 @@ class RunManifestV2(_Strict):
             "code_sha only when running from a working tree, where it is the same value."
         )
     )
-    #: Required, including for jobs that are deterministic today: an
-    #: unrecorded seed makes a replay diff unattributable.
+    #: Required for deterministic jobs too: without it a replay diff cannot be attributed.
     seed: Annotated[
         int,
         Field(
@@ -1510,8 +1196,7 @@ class RunManifestV2(_Strict):
             "on, and is how 901 of 903 tickers silently failed a liquidity gate for months."
         )
     )
-    #: Must be >= the sum of `llm_calls[].usd`; the runner asserts that,
-    #: since a schema cannot.
+    #: Must be >= the sum of `llm_calls[].usd`, which the runner asserts.
     cost_usd: Annotated[
         float,
         Field(
@@ -1522,8 +1207,7 @@ class RunManifestV2(_Strict):
             ),
         ),
     ]
-    #: Empty for every non-research job — LLM access is confined to research
-    #: by standing rule.
+    #: Empty for every non-research job: only research may call an LLM.
     llm_calls: list[LlmCallRow] = Field(
         description=(
             "§9.2 class 2. One entry per logical call. Empty for every non-research job — LLM "
@@ -1554,10 +1238,8 @@ class RunManifestV2(_Strict):
             "mistaken for a clean first-attempt run."
         ),
     )
-    #: `alpha-engine-config-I10414`: present exactly when this run wrote at
-    #: least one money-path artifact. Absent for every other run — the same
-    #: "omitted entirely rather than written as null" shape `discriminator`
-    #: and `now_override_utc` use.
+    #: Present exactly when this run wrote a money-path artifact
+    #: (`alpha-engine-config-I10414`).
     money_path_link: MoneyPathLink | None = Field(
         default=None,
         description=(
@@ -1574,16 +1256,10 @@ class RunManifestV2(_Strict):
 
     @model_validator(mode="after")
     def _status_and_reason_agree(self) -> RunManifestV2:
-        """The plan's central guarantee (§4.2): a failed run states why, and
-        an ok run has nothing to explain.
+        """A failed run states why, and an ok run has nothing to explain (plan §4.2).
 
-        This is the cross-field rule this module's docstring names. It stays
-        the model_validator (the enforcement point for every Python-import
-        caller) AND is mirrored into the published schema's `allOf` by
-        `_run_manifest_v2_json_schema_extra`, so the two cannot drift apart
-        silently: a change here that is not also made there is caught by
-        `tests/test_manifest_schema.py`'s plain-`jsonschema` rejection test,
-        which validates against the committed file with no model import.
+        Mirrored into the schema's `allOf` by `_run_manifest_v2_json_schema_extra`, and
+        `tests/test_manifest_schema.py` checks the committed schema refuses the same documents.
         """
         if self.status == "failed" and self.reason == "":
             raise ValueError(
@@ -1600,18 +1276,11 @@ class RunManifestV2(_Strict):
 
     @model_validator(mode="after")
     def _the_link_attests_only_to_keys_this_run_wrote(self) -> RunManifestV2:
-        """`alpha-engine-config-I10414`: a chain record attests to artifacts
-        its own run produced, or it attests to nothing.
+        """A chain record attests only to artifacts its own run produced
+        (`alpha-engine-config-I10414`).
 
-        The OTHER direction — a run that wrote a money-path artifact must
-        carry a link — deliberately is not checked here. It needs
-        `crucible.manifest`'s money-path predicates, and `crucible.manifest`
-        imports this module, so asserting it here would be the import cycle
-        this module's docstring exists to avoid. It is enforced where it can
-        be enforced against the whole store rather than one document:
-        `crucible.explain.verify_money_path_chain` fails on a money-path
-        manifest written after the genesis record that carries no link. That
-        is the stronger position anyway — a stripped link is invisible to the
+        The other direction, that a money-path write must carry a link, is checked over the whole
+        store by `crucible.explain.verify_money_path_chain`: a stripped link is invisible to the
         document it was stripped from.
         """
         if self.money_path_link is None:
@@ -1629,16 +1298,9 @@ class RunManifestV2(_Strict):
 
     @model_validator(mode="after")
     def _code_sha_is_not_the_placeholder(self) -> RunManifestV2:
-        """`alpha-engine-config-I10454`: the all-zero sha validated against
-        `code_sha`'s `pattern` (forty lowercase hex characters, same as any
-        real commit) and answered nothing — every v2 manifest a dispatched
-        box wrote carried it, silently, because nothing refused it. Kept as
-        a model_validator rather than folded into `code_sha`'s `pattern`
-        because pydantic-core's regex engine has no look-around support
-        (measured against pydantic-core 2.46.5); mirrored into the
-        published schema's `not` by `_run_manifest_v2_json_schema_extra`
-        for the same reason `_status_and_reason_agree` is mirrored into its
-        `allOf` — a consumer with no Python import gets the same refusal.
+        """The all-zero sha matches `code_sha`'s pattern and answers nothing.
+
+        See :data:`_PLACEHOLDER_GIT_SHA`; mirrored into the published schema's `not`.
         """
         if self.code_sha == _PLACEHOLDER_GIT_SHA:
             raise ValueError(
@@ -1652,15 +1314,10 @@ class RunManifestV2(_Strict):
         return self
 
 
-# ── I10045 row 2: the arm register ─────────────────────────────────────────
-# Additive only. New boundaries land as new classes appended below this
-# marker so a rebase across concurrent rows stays a pure append-append.
+# ── The arm register ───────────────────────────────────────────────────────
 
-#: §9.1 pre-registration, restated here (not imported from
-#: `crucible.slots.arms`) so the model has no import-time dependency on the
-#: reader it types. `crucible.slots.arms.REQUIRED_ARM_FIELDS` stays the
-#: public name other modules import; `tests/test_public_surface.py` pins
-#: that the two tuples are equal so they cannot drift silently.
+#: §9.1 pre-registration. Restated from `crucible.slots.arms.REQUIRED_ARM_FIELDS`, which
+#: imports this module; `tests/test_public_surface.py` pins the two equal.
 ARM_RECIPE_REQUIRED_FIELDS: tuple[str, ...] = ("name", "slot", "ranker", "params", "registered_at")
 
 
@@ -1700,10 +1357,7 @@ class ArmRecipeDocument(_Strict):
 
     model_config = ConfigDict(extra="forbid", json_schema_extra={"$id": "arm_recipe.v1"})
 
-    #: Defaulted, not required (unlike `RunManifestV2.schema_version`): this is a
-    #: NEW published contract for a document class that has never declared a
-    #: version, so every already-filed recipe omits the key. Requiring it would
-    #: fail every recipe filed before this PR on its next load.
+    #: Defaulted, because recipes filed before the contract had a version omit the key.
     schema_version: Literal["arm_recipe.v1"] = Field(
         default="arm_recipe.v1",
         description="Version of THIS schema. Defaulted for recipes filed before this "
@@ -1755,13 +1409,10 @@ class ArmRecipeDocument(_Strict):
     @model_validator(mode="before")
     @classmethod
     def _the_five_pre_registration_fields_are_present(cls, data: object) -> object:
-        """§9.1: an arm declares slot, recipe and registration date before its
-        first score. Restated as a `mode="before"` check (rather than relying
-        on pydantic's own per-field "field required" errors) so a recipe
-        missing several fields at once names ALL of them in one message, and
-        so `params: {}` — present but empty, hence falsy — is refused with
-        the same text as `params` being absent entirely, matching the
-        reader's pre-existing behaviour exactly.
+        """§9.1: an arm declares slot, recipe and registration date before its first score.
+
+        A `mode="before"` check so one message names every missing field, and so `params: {}` is
+        refused the same way as no `params`.
         """
         if not isinstance(data, dict):
             return data
@@ -1778,36 +1429,16 @@ class ArmRecipeDocument(_Strict):
         return data
 
 
-# ── I10045 row 3: the arena cycle artifact ─────────────────────────────────
-# Additive only, appended after row 2's marker for the same rebase reason.
+# ── The arena cycle artifact ───────────────────────────────────────────────
 
 
 class ArenaCycleDocument(BaseModel):
-    """The `arena_cycle` artifact this package reads back, `champion-
-    challenger-policy.md` §11.
+    """The `arena_cycle` artifact, read back with typed top-level fields
+    (`champion-challenger-policy.md` §11).
 
-    **Unlike every other model in this module, `extra` is NOT forbidden.**
-    The published contract for this document is
-    `nousergon_lib.contracts.arena_cycle.schema.json` — the LIBRARY's schema,
-    validated by `crucible.arena_io.validate_arena_cycle` on every read and
-    write, unchanged by this PR — not a schema this module owns or
-    generates. A field the library adds tomorrow is a valid `arena_cycle`
-    today's crucible does not yet know the name of; `extra="forbid"` here
-    would make THIS type reject documents the real contract accepts, which
-    is the CloudTrail-payload shape binding constraint 2 carves out (a shape
-    a third party writes), not the `components.yaml` shape (a shape that is
-    ours). `crucible.slots.arena_config_for` already returns the library's
-    own `ArenaConfig` for exactly this reason (repo AGENTS.md, "the arena is
-    called, never re-implemented") — this model does not re-implement the
-    library's `ArenaCycle` either; it exists only so
-    `crucible.arena_io.read_arena_cycle` hands its one caller named, typed
-    top-level access instead of a raw dict indexed by hand, while the
-    library schema stays what decides conformance. Nested substructures
-    (`ladders`, `ranking`, `decision`, `retirements`) are left as `dict`/
-    `list[dict]` rather than re-modelled field-by-field: the library schema
-    already fully validates their shape via `validate_arena_cycle`, and a
-    crucible-local re-typing of library-owned internals is precisely the
-    "second copy that drifts" this migration exists to avoid.
+    `extra` is allowed because the contract is `nousergon_lib`'s own schema, which
+    `crucible.arena_io.validate_arena_cycle` checks on every read and write. The nested parts
+    stay `dict` so that this is not a second copy of the library's shapes.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -1836,20 +1467,11 @@ class ArenaCycleDocument(BaseModel):
     retirements: list[dict[str, Any]] = Field(default_factory=list)
 
 
-# ── I10045 row 4: the LLM call-site registry ───────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The LLM call-site registry ─────────────────────────────────────────────
 
 
 class LlmCallSiteRow(_Strict):
-    """One row of ``callsites:`` in `llm_callsites.yaml`, plan §4.8.
-
-    `crucible.llm.load_registry` used to build this by hand: `missing = [f
-    for f in (...) if f not in row]` named every absent field in one message,
-    but a WRONGLY TYPED field (a string `max_usd_per_call`) fell through to
-    `float(row["max_usd_per_call"])`, which either coerces silently or raises
-    a bare `ValueError` naming neither the call site nor the field.
-    """
+    """One row of ``callsites:`` in `llm_callsites.yaml` (plan §4.8)."""
 
     purpose: str = Field(min_length=1, description="what this call site asks a model for")
     capability_class: str = Field(
@@ -1876,15 +1498,10 @@ class LlmCallSiteRow(_Strict):
 
 
 class LlmCallsiteRegistryDocument(_Strict):
-    """``llm_callsites.yaml`` — plan §4.8, `crucible.llm`'s module docstring.
+    """``llm_callsites.yaml`` (plan §4.8).
 
-    Two checks stay in the reader (`crucible.llm._require_capability_class`,
-    `crucible.llm.capability_group`) rather than moving onto this model,
-    because each is a membership check against `krepis.router`'s LIVE tier
-    groups plus this same document's own `capability_classes` allowlist — a
-    document-shape model cannot know the router's groups without importing
-    it, and this module (like `ArmRecipeDocument`'s) stays free of a
-    dependency on the thing it types.
+    `crucible.llm` also checks each capability class and group against `krepis.router`'s live
+    tier groups, which a document model cannot know.
     """
 
     schema_version: Literal["llm_callsite_registry.v1"] = Field(
@@ -1911,42 +1528,16 @@ class LlmCallsiteRegistryDocument(_Strict):
         return self
 
 
-# ── I10045 row 5: the release pointer + provenance ─────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The release pointer and provenance ─────────────────────────────────────
 
 
 class ReleasePointerDocument(_Strict):
-    """`releases/current` (:data:`crucible.release.POINTER_KEY`) — the one
-    mutable object the whole release layout turns on, plan §4.11.
+    """`releases/current` (:data:`crucible.release.POINTER_KEY`), the one mutable object of the
+    release layout (plan §4.11).
 
-    `alpha-engine-config-I9847` (wave 2): `crucible.release.read_pointer` used
-    to hand back `payload["sha"]` off the raw dict `load_store_document`
-    returns, and `crucible.track_c`'s smoke read the same shape through
-    `load_document_bytes(key, payload)["sha"]` — both a `KeyError` three
-    frames from the read that actually saw the bad document (`current_release`,
-    `resolve_release`, `crucible.deploy._capture`, the smoke's pointed-release
-    branch), not a named-field failure at the boundary. `extra="forbid"`:
-    a second key on this document is an edit nothing downstream was told to
-    look for.
-
-    Three fields, matching `crucible.release.pin`'s own payload exactly
-    (`target`/`pinned_at` are written alongside `sha`, both at
-    `releases/current` and at `trader/release_pin` — `crucible.release.
-    TRADER_PIN_KEY` is the SAME document shape under a different key, per
-    `pin`'s own `PIN_TARGETS`).
-
-    Deliberately NOT modelling `crucible.deploy._record`'s read
-    (`read_store_document(store, POINTER_KEY)` then `.require("sha", str)`):
-    that call site is `if: always()` and must degrade a present-but-corrupt
-    pointer into a `status: failed` manifest rather than raise, which is
-    exactly what `DocumentRead.require` already gives it, field-named,
-    without importing a model into a path that must never propagate an
-    exception (alpha-engine-config-I9945). This model is for the STRICT
-    reads only, both of which already raise on a document
-    `load_store_document`/`load_document_bytes` could not even parse — it
-    closes the gap one level up, where the document parses but does not
-    conform.
+    For strict reads only. `crucible.deploy._record` reads the pointer without this model,
+    because it must turn a corrupt pointer into a `failed` manifest and never raise
+    (`alpha-engine-config-I9945`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1968,25 +1559,13 @@ class ReleasePointerDocument(_Strict):
 
 
 class TraderReleasePinDocument(_Strict):
-    """`trader/release_pin` (:data:`crucible.keys.TRADER_PIN_KEY`) — the trader's
-    own release pointer, plan §4.11 Trader row (`alpha-engine-config-I10649`
-    deliverable 3).
+    """`trader/release_pin` (:data:`crucible.keys.TRADER_PIN_KEY`), the trader's own release
+    pointer (plan §4.11, `alpha-engine-config-I10649`).
 
-    A SEPARATE model from :class:`ReleasePointerDocument`, not the same shape
-    under a different key: a trader pin moves only on a passing `trader.smoke`
-    manifest for the sha it names (`crucible.release.pin_trader`), and a
-    pointer that does not carry that evidence cannot be walked back to it by
-    anyone reading the pin — the trader at session start, `crucible explain`,
-    a human after an incident. So the pin names the smoke run, its status and
-    its manifest key, written by `crucible.release.pin` from the
-    `TraderSmokeEvidence` it was gated on and read back strictly by
-    `crucible.release.read_pointer`.
-
-    `smoke_status` is `Literal["ok"]`: `pin` refuses any other status before it
-    writes, so a document carrying another value was not written by `pin` and
-    must not read as a pin. `smoke_manifest_key` must parse as a
-    `trader.smoke` run-manifest key, so a pin cannot cite another job's run as
-    its evidence.
+    Its own model because a trader pin moves only on a passing `trader.smoke` for its sha
+    (`crucible.release.pin_trader`), so the pin carries that evidence: the smoke run, its
+    status and its manifest key. `smoke_status` is `Literal["ok"]` and `smoke_manifest_key`
+    must parse as a `trader.smoke` key, so a pin cannot cite another job's run.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2025,21 +1604,15 @@ class TraderReleasePinDocument(_Strict):
 
 
 class TraderPinRequestDocument(_Strict):
-    """`trader/pin_request.json` (:data:`crucible.keys.TRADER_PIN_REQUEST_KEY`) —
-    a QUEUED trader pin, `trader_pin_request.v1` (`alpha-engine-config-I11545`).
+    """`trader/pin_request.json` (:data:`crucible.keys.TRADER_PIN_REQUEST_KEY`): a request to
+    move the trader's pin, never read as a pin (`alpha-engine-config-I11545`).
 
-    Not a pin and never read as one: it names the sha somebody asked the
-    trader to move to, and the pin it moved FROM when they asked. The pin
-    itself still moves only through `crucible.release.pin_trader` — inside the
-    off-market-hours window, on a passing `trader.smoke` for this sha — and
-    `crucible release.pin_apply` is the one scheduled caller that reads this
-    document to decide whether to try.
+    `crucible release.pin_apply` reads it and tries `crucible.release.pin_trader`, which
+    still needs the off-market window and a passing `trader.smoke`.
 
-    ``from_sha`` is what makes the request CONVERGENT rather than a queue: a
-    request is done when the pin already names ``sha``, and STALE when the pin
-    no longer names ``from_sha`` (somebody moved it by hand after asking, and
-    applying the old request would silently undo that). ``None`` when no
-    release had ever been pinned to the trader at request time.
+    A request is done when the pin names ``sha``, and STALE when the pin no longer names
+    ``from_sha``: applying it then would undo somebody's later move. ``from_sha`` is ``None``
+    when nothing had been pinned yet.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2059,10 +1632,9 @@ class TraderPinRequestDocument(_Strict):
     )
 
 
-#: How long after its sealed fire instant a drill may actually fire and still
-#: be the drill that seal committed to (`alpha-engine-config-I10761`). The
-#: operator fires by hand at the sealed minute; ten minutes admits a slow
-#: gateway connect and nothing like "later that session".
+#: How long after its sealed instant a drill may fire and still match the seal
+#: (`alpha-engine-config-I10761`). The operator fires by hand; ten minutes admits a slow
+#: gateway connect and no more.
 FIRE_DRILL_SEAL_TOLERANCE_SECONDS = 600
 
 #: The one commitment scheme a `fire_drill_schedule.v1` document may name.
@@ -2074,15 +1646,12 @@ _SCHEDULE_ID_PATTERN = r"^[0-9a-f]{32}$"
 
 
 def fire_drill_commitment(fire_instant: str, nonce: str) -> str:
-    """`sha256(fire_instant || nonce)`, hex — the ONE implementation of the seal.
+    """`sha256(fire_instant || nonce)`, hex: the one implementation of the seal.
 
-    ``fire_instant`` is the canonical `YYYY-MM-DDTHH:MM:SSZ` UTC string and
-    ``nonce`` 64 lowercase hex characters (256 bits); both are UTF-8 encoded
-    and concatenated with no separator. The nonce is what makes the commitment
-    HIDING: a session has only ~23,400 regular-hours seconds, so a hash of the
-    instant alone is inverted by enumeration in milliseconds. The sealer
-    (crucible-trader `fire-drill seal`) and the gate
-    (`crucible.gate._clause_kill_switch_fire_drill_passed`) both call this.
+    ``fire_instant`` is `YYYY-MM-DDTHH:MM:SSZ` in UTC and ``nonce`` is 64 lowercase hex
+    characters, UTF-8 encoded and joined with no separator. The nonce hides the instant: a
+    session has only about 23,400 seconds, so a hash of the instant alone could be guessed.
+    The sealer in crucible-trader and the gate both call this.
     """
     import hashlib  # noqa: PLC0415 - models stays import-light
 
@@ -2090,19 +1659,12 @@ def fire_drill_commitment(fire_instant: str, nonce: str) -> str:
 
 
 class FireDrillScheduleDocument(_Strict):
-    """`fire_drill_schedule.v1`, at
-    `trader/fire_drills/schedule/{window_start}_{window_end}/{schedule_id}.json`
-    (`crucible.keys.trader_fire_drill_schedule_key`) — a drill SEALED before it
-    fires (`alpha-engine-config-I10761`).
+    """`fire_drill_schedule.v1`: a drill SEALED before it fires
+    (`crucible.keys.trader_fire_drill_schedule_key`, `alpha-engine-config-I10761`).
 
-    It holds a commitment to the fire instant, never the instant and never the
-    nonce: the nonce lives where the trader's session identity cannot read it
-    (the operated stack names the location and denies it), so nothing the trader
-    can see before the fire says when the fire is.
-
-    **No field records when the seal was written, deliberately.** A writer sets
-    every field it writes; the gate reads the object's store-set write time
-    (S3 `LastModified`) instead, which no writer controls.
+    It holds a commitment to the fire instant, never the instant or the nonce, which the
+    trader's session identity cannot read. No field records when the seal was written,
+    because a writer controls every field; the gate reads the object's store-set write time.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2122,9 +1684,9 @@ class FireDrillScheduleDocument(_Strict):
 
 
 class FireDrillScheduleReveal(_Strict):
-    """What an unannounced `fire_drill.v1` document reveals after firing: the
-    schedule it fired under, its sealed instant and the nonce that opens the
-    commitment (`alpha-engine-config-I10761`)."""
+    """What an unannounced drill reveals after firing: its schedule, the sealed instant and the
+    nonce that opens the commitment (`alpha-engine-config-I10761`).
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -2136,19 +1698,11 @@ class FireDrillScheduleReveal(_Strict):
 
 
 class FireDrillDocument(_Strict):
-    """`fire_drill.v1`, at `trader/fire_drills/{trading_day}/{run_id}.json` —
-    written by the TRADER (`crucible_trader.fire_drill.drill_document`,
-    crucible-trader-PR7) as an output of its `trader.fire_drill` run.
+    """`fire_drill.v1`, at `trader/fire_drills/{trading_day}/{run_id}.json`, written by the
+    TRADER's `trader.fire_drill` run (`alpha-engine-config-I10650`, plan §9.5).
 
-    `alpha-engine-config-I10650` deliverables 2, 4 and 5; plan §9.5 kill-switch
-    row and paper->live entry condition 4. Read by
-    `crucible.gate._clause_kill_switch_fire_drill_passed`. Every field the
-    producer writes is declared, so a field it adds tomorrow is a contract
-    change visible in both repositories rather than a key silently ignored.
-
-    `passed` is the producer's own verdict and is NEVER trusted alone: the
-    clause re-derives it from `settled_at`, `settle_seconds <= bound_seconds`
-    and an empty `orders_accepted_after_fire` (:meth:`evidence_passed`).
+    `passed` is the producer's own verdict and is never trusted alone: the gate re-derives it
+    with :meth:`evidence_passed`.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2264,26 +1818,11 @@ class WheelhouseManifestDocument(_Strict):
 
 
 class ReleaseRecordDocument(_Strict):
-    """`release.json`, at `releases/{sha}/release.json` — plan §4.11. release.v4.
+    """`release.json` (release.v4), at `releases/{sha}/release.json` (plan §4.11).
 
-    `crucible.release.ReleaseRecord` (a frozen dataclass; unchanged by this
-    PR — its `.wheel_key` property and `.to_json()` method are domain
-    behaviour this module does not carry, the same reason
-    `crucible.slots.arms.ArmSpec` stayed a dataclass beside row 2's
-    `ArmRecipeDocument`) validates its own constructed payload against THIS
-    model in `__post_init__`, via `crucible.release._validate_release_artifact`
-    — replacing that function's previous hand-rolled `jsonschema`
-    `Draft202012Validator` machinery with this model, while keeping its
-    public signature, its "does not conform" message text, and both of its
-    existing direct tests (`tests/test_release.py`) unchanged.
-
-    Deterministic across every rebuild of the same commit
-    (`alpha-engine-config-I9786`) — nothing here can differ between two
-    builds of the same sha, which is what makes
-    `crucible.release.assert_immutable_write`'s byte comparison a
-    correctness check rather than a false-alarm generator. `extra="forbid"`:
-    a field a reader does not understand is a field the producer expected it
-    to act on.
+    `crucible.release.ReleaseRecord` validates its own payload against this model. Nothing
+    here may differ between two builds of one commit, because
+    `crucible.release.assert_immutable_write` compares bytes (`alpha-engine-config-I9786`).
     """
 
     model_config = ConfigDict(
@@ -2356,31 +1895,10 @@ class ReleaseRecordDocument(_Strict):
 
 
 class ReleaseRecordV3Document(_Strict):
-    """`release.json` as published before `alpha-engine-config-I10812` — READ only.
+    """`release.json` as published before the wheelhouse existed. READ only.
 
-    Kept so a release published before the wheelhouse existed stays readable
-    (rollback addressing, the smoke's pointed-release branch). Nothing writes
-    this version any more except the pre-wheelhouse test helper
-    `crucible.release.publish_release`; a box refuses to install it.
-
-    `crucible.release.ReleaseRecord` (a frozen dataclass; unchanged by this
-    PR — its `.wheel_key` property and `.to_json()` method are domain
-    behaviour this module does not carry, the same reason
-    `crucible.slots.arms.ArmSpec` stayed a dataclass beside row 2's
-    `ArmRecipeDocument`) validates its own constructed payload against THIS
-    model in `__post_init__`, via `crucible.release._validate_release_artifact`
-    — replacing that function's previous hand-rolled `jsonschema`
-    `Draft202012Validator` machinery with this model, while keeping its
-    public signature, its "does not conform" message text, and both of its
-    existing direct tests (`tests/test_release.py`) unchanged.
-
-    Deterministic across every rebuild of the same commit
-    (`alpha-engine-config-I9786`) — nothing here can differ between two
-    builds of the same sha, which is what makes
-    `crucible.release.assert_immutable_write`'s byte comparison a
-    correctness check rather than a false-alarm generator. `extra="forbid"`:
-    a field a reader does not understand is a field the producer expected it
-    to act on.
+    Keeps older releases readable for rollback (`alpha-engine-config-I10812`). A box refuses
+    to install one.
     """
 
     model_config = ConfigDict(
@@ -2444,24 +1962,14 @@ class ReleaseRecordV3Document(_Strict):
 
 
 class ReleaseProvenanceDocument(_Strict):
-    """`releases/{sha}/provenance/{run_id}-{run_attempt}.json` — plan §4.11.
+    """`releases/{sha}/provenance/{run_id}-{run_attempt}.json` (plan §4.11).
 
-    `crucible.release.ReleaseProvenance` validates against this model the
-    same way `ReleaseRecord` validates against `ReleaseRecordDocument` —
-    see that model's docstring. Immutable-checked (alpha-engine-config-I9817)
-    only WITHIN one attempt's own key: a second, distinct run_id/run_attempt
-    for an already-published sha is EXPECTED to differ here and is written as
-    its own durable record; two writes naming the SAME run_id/run_attempt
-    with differing bytes are refused.
+    A second attempt for a published sha is its own record. Two writes naming the SAME
+    attempt with different bytes are refused (`alpha-engine-config-I9817`).
     """
 
-    # Immutability within one attempt's own key is enforced by
-    # `crucible.release.assert_immutable_write` at the write site, and
-    # `built_at`'s type below by `UtcTimestamp` -- see the class docstring
-    # above for the citation (issue number kept out of these description
-    # strings on purpose: they reach `model_json_schema()`, which
-    # `tests/test_no_stale_tracker_literals.py` scans as a potential
-    # message-fragment surface, not prose).
+    # No issue numbers in these descriptions: they reach `model_json_schema()`, which
+    # `tests/test_no_stale_tracker_literals.py` scans.
     model_config = ConfigDict(
         extra="forbid",
         json_schema_extra={
@@ -2501,13 +2009,8 @@ class ReleaseProvenanceDocument(_Strict):
         description="Distinguishes a 're-run failed jobs' retry that reuses the same "
         "run_id. Part of this document's own key.",
     )
-    # built_at Gotcha (I9786): sourced from github.event.repository.updated_at
-    # in deploy.yml, which is repository metadata, not the build instant --
-    # deploy.yml should source this from github.run_started_at instead
-    # (residual tracked alpha-engine-config-I9817, out of scope for the
-    # workflow file in this change). Typed as UtcTimestamp here so a producer
-    # that DOES source it correctly cannot regress the shape while that
-    # value-correctness fix lands separately.
+    # `deploy.yml` fills this from repository metadata, not from the build instant
+    # (`alpha-engine-config-I9817`).
     built_at: UtcTimestamp = Field(
         description="When this attempt ran. Gotcha (I9786): sourced from "
         "github.event.repository.updated_at in deploy.yml, which is repository "
@@ -2524,9 +2027,7 @@ class ReleaseProvenanceDocument(_Strict):
     )
 
 
-# ── I10045 row 6: the champion pointer ──────────────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The champion pointer ───────────────────────────────────────────────────
 
 
 class ChampionEvidence(BaseModel):
@@ -2552,18 +2053,12 @@ class ChampionEvidence(BaseModel):
     mean_diff: float | None = None
     confidence_sequence: dict[str, Any] | None = None
     promote_min_weeks: Annotated[int, Field(ge=1)] | None = None
-    #: The slot's serving evidence bar, mirroring
-    #: `nousergon_lib.arena.engine.ArenaConfig.promote_evidence`
-    #: (`alpha-engine-config-I10547`). Optional because every pointer written
-    #: before 2026-09-12 predates the field, and an operator-revert pointer
-    #: carries no promotion evidence at all — never because a promotion may
-    #: omit it.
+    #: The slot's serving evidence bar, from `nousergon_lib.arena.engine.ArenaConfig`. Optional
+    #: because pointers written before the field existed and operator reverts carry none, never
+    #: because a promotion may omit it (`alpha-engine-config-I10547`).
     promote_evidence: Literal["anytime_valid", "point"] | None = None
-    #: WHO the promoted arm had to beat, mirroring
-    #: `nousergon_lib.arena.engine.ArenaConfig.promote_against`
-    #: (`alpha-engine-config#11849`). Optional for the same reason as
-    #: `promote_evidence`: every pointer written before 2026-10-03 predates it,
-    #: and was decided against the incumbent alone.
+    #: WHO the promoted arm had to beat, from the same config. Pointers without it were decided
+    #: against the incumbent alone (`alpha-engine-config#11849`).
     promote_against: Literal["incumbent", "every_arm"] | None = None
     paired_dates_required: Annotated[int, Field(ge=1)] | None = None
     operator: str | None = None
@@ -2585,15 +2080,8 @@ class ChampionAttestation(_Strict):
 
 
 def _champion_pointer_json_schema_extra(schema: dict[str, object]) -> None:
-    """Sets `champion_pointer.v1.json`'s document-level metadata and mirrors
-    `ChampionPointerDocument._code_sha_is_not_the_placeholder`
-    (`alpha-engine-config-I10506`) into the schema's `not`, same shape and
-    same reason `_run_manifest_v2_json_schema_extra` mirrors
-    `RunManifestV2._code_sha_is_not_the_placeholder` — pydantic-core's regex
-    engine has no look-around, so the refusal cannot be folded into
-    `code_sha`'s own `pattern`, and a consumer with no Python import needs
-    the same refusal restated here rather than relying on the
-    model_validator alone.
+    """Sets `champion_pointer.v1.json`'s metadata and mirrors the placeholder-sha refusal into
+    its `not`, as :func:`_run_manifest_v2_json_schema_extra` does.
     """
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = "https://github.com/nousergon/crucible/schemas/champion_pointer.v1.json"
@@ -2619,16 +2107,10 @@ def _champion_pointer_json_schema_extra(schema: dict[str, object]) -> None:
 
 
 class ChampionPointerDocument(_Strict):
-    """`champions/{slot}/current.json` — the one contract the trader reads,
-    plan §3/§4.4/§9.1; `champion-challenger-policy.md` §11.
+    """`champions/{slot}/current.json`, the contract the trader reads
+    (plan §3/§4.4/§9.1, `champion-challenger-policy.md` §11).
 
-    `crucible.champion.ChampionPointer` (a frozen dataclass; unchanged by
-    this PR — its `to_dict()` is domain behaviour this module does not
-    carry, the same reason `crucible.release.ReleaseRecord` stayed a
-    dataclass beside row 5's `ReleaseRecordDocument`) validates a payload
-    against this model in `from_dict`, replacing that method's previous
-    hand-rolled `jsonschema.Draft202012Validator` call, while keeping the
-    same `ChampionUnusableError` type and message text.
+    `crucible.champion.ChampionPointer.from_dict` validates against it.
     """
 
     model_config = ConfigDict(
@@ -2664,10 +2146,7 @@ class ChampionPointerDocument(_Strict):
         description="The run that wrote this pointer. Correlates the decision with "
         "its manifest, its logs and its cost row (§9.2).",
     )
-    # See `_code_sha_is_not_the_placeholder` below (alpha-engine-config-I10506,
-    # same reasoning as `RunManifestV2.code_sha`/-I10454) for why the all-zero
-    # placeholder is refused rather than accepted here — kept out of the
-    # `description` string itself (`tests/test_no_stale_tracker_literals.py`).
+    # Refuses the all-zero placeholder, see `_code_sha_is_not_the_placeholder` below.
     code_sha: GitSha = Field(
         description="The commit that decided. A producer that cannot measure it "
         "for real refuses to write a pointer at all, rather than substituting "
@@ -2704,14 +2183,8 @@ class ChampionPointerDocument(_Strict):
 
     @model_validator(mode="after")
     def _code_sha_is_not_the_placeholder(self) -> ChampionPointerDocument:
-        """`alpha-engine-config-I10506`: same defect, second producer.
-        `crucible.promote` defaulted an unresolved `code_sha` to the all-zero
-        placeholder on every real invocation (`crucible.cli._promote` never
-        passed one), so every champion pointer this harness ever wrote
-        carried it -- half of `explain`'s answer to "why did this promote"
-        silently absent. Mirrored into the published schema's `not` by
-        `_champion_pointer_json_schema_extra`, same shape and same reason as
-        `RunManifestV2._code_sha_is_not_the_placeholder`.
+        """Refuses :data:`_PLACEHOLDER_GIT_SHA`, so that every promotion names the commit that
+        decided it (`alpha-engine-config-I10506`). Mirrored into the published schema's `not`.
         """
         if self.code_sha == _PLACEHOLDER_GIT_SHA:
             raise ValueError(
@@ -2724,16 +2197,12 @@ class ChampionPointerDocument(_Strict):
         return self
 
 
-# ── I10045 row 7: the feature registry ─────────────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The feature registry ───────────────────────────────────────────────────
 
 _FEATURE_NAME_PATTERN = r"^[a-z0-9]+(_[a-z0-9]+)*(_raw|_ratio|_pct|_zscore|_log_return)$"
 
-#: Suffix -> the ONE unit that suffix may declare. Mirrors
-#: `crucible.features.registry._NORMALIZED_UNIT_BY_SUFFIX` exactly; restated
-#: rather than imported so this module carries no import-time dependency on
-#: the reader it types (the `ArmRecipeDocument`/row 2 precedent).
+#: Suffix -> the ONE unit it may declare. Mirrors `crucible.features.registry`, which
+#: imports this module.
 _NORMALIZED_UNIT_BY_SUFFIX: dict[str, str] = {
     "_ratio": "ratio",
     "_pct": "pct",
@@ -2743,11 +2212,8 @@ _NORMALIZED_UNIT_BY_SUFFIX: dict[str, str] = {
 
 
 def _feature_row_json_schema_extra(schema: dict[str, object]) -> None:
-    """Mirrors `FeatureRow._suffix_and_unit_agree` into the published
-    schema's `allOf`, one `if`/`then` per normalized suffix plus the `_raw`
-    exclusion — byte-for-byte what `feature_registry.v1.json` carried before
-    this PR, so a consumer with no Python import still gets the rule
-    (`RunManifestV2`/row 1 precedent: `_run_manifest_v2_json_schema_extra`).
+    """Mirrors `FeatureRow._suffix_and_unit_agree` into ``allOf``: one `if`/`then` per
+    normalized suffix plus the `_raw` exclusion.
     """
     schema["allOf"] = [
         {
@@ -2865,15 +2331,8 @@ class FeatureRow(_Strict):
         description="True when the column is computed across one day's cross-section "
         "(a z-score or a rank) rather than along one ticker's history."
     )
-    #: ADDITIVE OPTIONAL (I10114): not required, because a document written
-    #: before this field existed still validates against `feature_registry.v1`
-    #: unchanged. `bool | None = None` is the row-1 (`RunManifestV2`)
-    #: accepted-difference shape: pydantic necessarily renders an optional
-    #: field as `anyOf: [boolean, null]` rather than "boolean, or absent" --
-    #: the two are semantically distinct in JSON Schema and this migration's
-    #: own design note (row 1) already names forcing a non-nullable optional
-    #: as requiring a hand-edit of the generated output, which it exists to
-    #: prohibit.
+    #: Optional because documents written before the field existed must still validate
+    #: (`alpha-engine-config-I10114`).
     market_wide: bool | None = Field(
         default=None,
         description="True when the column's VALUE is one value repeated identically "
@@ -2891,9 +2350,10 @@ class FeatureRow(_Strict):
 
     @model_validator(mode="after")
     def _suffix_and_unit_agree(self) -> FeatureRow:
-        """The `avg_volume_20d` defect, both directions — mirrors
-        `FeatureSpec.__post_init__` exactly, and is also emitted into the
-        published schema's `allOf` by `_feature_row_json_schema_extra`."""
+        """A feature's suffix and unit agree, in both directions.
+
+        Mirrors `FeatureSpec.__post_init__`, and is mirrored by `_feature_row_json_schema_extra`.
+        """
         matched = [
             suffix
             for suffix in ("_raw", "_ratio", "_pct", "_zscore", "_log_return")
@@ -2942,15 +2402,7 @@ class FeatureRow(_Strict):
 
 
 class FeatureRegistryDocument(_Strict):
-    """`features/{version}/registry.json` — the feature layer's producer/
-    consumer contract, plan §10 component 4.
-
-    `crucible.features.registry.validate_registry_payload` routes through
-    this model instead of a hand-rolled `jsonschema.Draft202012Validator`;
-    `crucible.features.registry.load_registry_schema` is unchanged (it only
-    reads whichever file is committed, and this PR's only change to that
-    file is regenerating it from this model).
-    """
+    """`features/{version}/registry.json`, the feature layer's contract (plan §10 component 4)."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -2994,9 +2446,7 @@ class FeatureRegistryDocument(_Strict):
     )
 
 
-# ── I10045 row 8: the phase ladder + closing reading ───────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The phase ladder and closing reading ───────────────────────────────────
 
 _TRACKER_ISSUE_PATTERN = r"^alpha-engine-config-I[0-9]+$"
 _PHASE_ID_PATTERN = r"^phase[0-5]$"
@@ -3087,13 +2537,7 @@ class PhaseLadderRow(_Strict):
 
 
 class PhaseLadderDocument(_Strict):
-    """`gates/ladder.json` — plan §6's phase ladder.
-
-    `crucible.gate.Ladder`/`PhaseRow` (frozen dataclasses with `.to_dict()`/
-    `.render()`; unchanged by this PR) validate through this model in
-    `crucible.gate.validate_ladder_document`, replacing that function's
-    previous hand-rolled `jsonschema.Draft202012Validator` call.
-    """
+    """`gates/ladder.json`, plan §6's phase ladder."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -3153,13 +2597,7 @@ class ClosingReadingClauseRow(_Strict):
 
 
 class PhaseClosingReadingDocument(_Strict):
-    """The `phase_closing_reading.v1` block pasted into a phase-closing
-    comment, plan §6 rule 2.
-
-    `crucible.gate.closing_reading` builds the dict this validates via
-    `crucible.gate.validate_closing_reading_document`, replacing that
-    function's previous hand-rolled `jsonschema.Draft202012Validator` call.
-    """
+    """The `phase_closing_reading.v1` block pasted into a phase-closing comment (plan §6 rule 2)."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -3247,33 +2685,14 @@ class PhaseClosingReadingDocument(_Strict):
     clauses: list[ClosingReadingClauseRow]
 
 
-# ── I10045 row 9: the trial ledger ─────────────────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The trial ledger ───────────────────────────────────────────────────────
 
 
 class TrialRow(BaseModel):
-    """One row of `trials/ledger.jsonl` — plan §9.1 row 2, the DSR
-    multiplicity denominator.
+    """One row of `trials/ledger.jsonl`, the DSR multiplicity denominator (plan §9.1 row 2).
 
-    **Unlike most models in this module, `extra` is NOT forbidden.**
-    `crucible.ledger`'s own module docstring states the design directly:
-    "Additive on `trial.v1`: the row has no JSON Schema, every reader
-    ignores unknown keys, and an OLDER row that predates the field carries
-    no `lineage` key at all". This is the `ArenaCycleDocument` (row 3)
-    shape, not the `components.yaml` shape: there is no published contract
-    file for this document, by design, so there is nothing to generate a
-    schema from and no byte-identity test.
-
-    Used only by `crucible.ledger.trial_rows` — the WRITER — to validate a
-    row's own core fields before it is appended, the producer-validates-on-
-    the-way-out pattern every other boundary in this migration also takes.
-    `crucible.ledger.read_trials`/`append_trials`/`n_trials` are UNCHANGED:
-    they still read and compare plain dicts, because the append-only race
-    guard in `append_trials` (`current != existing`, both built from
-    `read_trials`) is exactly the kind of load-bearing, already-correct
-    logic this migration's own row 2/5/6 precedent says to leave alone
-    rather than touch for its own sake.
+    `extra` is allowed and there is no published schema: `trial.v1` is additive, and readers
+    ignore unknown keys. Only the writer, `crucible.ledger.trial_rows`, uses this model.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3295,26 +2714,14 @@ class TrialRow(BaseModel):
     written_at_utc: str = Field(pattern=_UTC_TIMESTAMP_PATTERN)
 
 
-# ── I10045 row 10: the declared universe ───────────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The declared universe ──────────────────────────────────────────────────
 
 
 class DeclaredUniverseDocument(_Strict):
-    """`declared_universe.v1`, written at `declared/{trading_day}/universe.json`
-    by `crucible.data.universe.DeclaredUniverse.record`.
+    """`declared_universe.v1`, written at `declared/{trading_day}/universe.json`.
 
-    The document this repo WRITES (an OWN artifact, `extra="forbid"`) —
-    distinct from the document it READS to build a `DeclaredUniverse` in
-    the first place (`crucible.data.universe.load_declared_universe`'s
-    membership/pointer document), which is a THIRD-PARTY artifact (the
-    fleet's live constituents artifact, written by the v1 trading path) and
-    stays untyped by this PR, the same carve-out row 12 states explicitly
-    for the CloudTrail partition payload: model what we read only when the
-    shape is ours to declare, never forbid extras on a document someone
-    else's system writes. No schema existed for this write-side document
-    before this PR; it is new, per the parent issue's own instruction for a
-    "no schema today" row.
+    Not the membership document `load_declared_universe` reads to build it: another system
+    writes that one, so it stays untyped here.
     """
 
     model_config = ConfigDict(
@@ -3351,11 +2758,7 @@ class DeclaredUniverseDocument(_Strict):
 
     @model_validator(mode="after")
     def _count_matches_the_symbol_list(self) -> DeclaredUniverseDocument:
-        """A measured-incident cross-field rule: `count` and `len(symbols)`
-        disagreeing is exactly the "denominator nobody can trust" shape this
-        whole module exists to prevent, and it is cheap enough to catch at
-        the boundary that there is no reason not to.
-        """
+        """`count` equals `len(symbols)`, or the denominator cannot be trusted."""
         if self.count != len(self.symbols):
             raise ValueError(
                 f"count={self.count} does not match len(symbols)={len(self.symbols)}. "
@@ -3365,35 +2768,14 @@ class DeclaredUniverseDocument(_Strict):
         return self
 
 
-# ── I10045 row 11: the board declaration ───────────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The board declaration ──────────────────────────────────────────────────
 
 
 class BoardDeclarationRow(_Strict):
-    """One row body of `board.yaml`'s `objectives`/`cutover` sections,
-    `alpha-engine-config-I9837`.
+    """One row body of `board.yaml`'s `objectives`/`cutover` sections.
 
-    Types the RAW document shape only — presence, absence and type of the
-    body's own keys. `crucible.board.Declaration` (a frozen dataclass with
-    its own `__post_init__`; UNCHANGED by this PR) keeps every cross-field
-    rule this migration would otherwise move onto the model: `reader` XOR
-    `planned_because`, a non-empty `artifact`/`means_when_red`, and `source`
-    membership in `crucible.board.SOURCES`. `Declaration` is constructed
-    from EVERY code path already (`crucible.board._declaration` is not the
-    only caller `tests/test_board.py` constructs it directly to prove
-    validation is structural, not per-caller — the same property row 5/6's
-    `TestValidationIsStructuralNotPerCaller` proves for `ReleaseRecord`/
-    `ChampionPointer`), so duplicating those rules here would be two
-    enforcement points for one contract.
-
-    `reader` membership in `crucible.board.READERS` also stays in the
-    reader (`crucible.board._declaration`), not here, for the same reason
-    row 2's `ArmRecipeDocument` leaves `get_ranker` membership to
-    `crucible.slots.arms._parse`: it is a live-registry membership check,
-    not a document-shape fact, and importing `crucible.board` here would
-    invert this module's own import direction (`crucible.board` imports
-    `crucible.models`, not the reverse).
+    Types the raw shape only. `crucible.board.Declaration` holds the cross-field rules, and
+    `crucible.board` checks `reader` against its live registry.
     """
 
     statement: str
@@ -3406,20 +2788,14 @@ class BoardDeclarationRow(_Strict):
     planned_because: str = ""
 
 
-# ── alpha-engine-config-I10697: the RUNTIME board document ─────────────────
-# Distinct from `BoardDeclarationRow` above: that types `board.yaml`, the
-# declaration INPUT. This types `board/current.json`
-# (`crucible.board.BOARD_CURRENT_KEY`), the rendered OUTPUT every dated board
-# key also carries — what `crucible.board.board_delta` and
-# `crucible.board.pointer_may_move` read back as the PREVIOUS board on the
-# next render.
+# ── The rendered board ─────────────────────────────────────────────────────
+# `board/current.json`, which the next render reads back as the PREVIOUS board. The
+# declaration above is its input.
 
 
 class BoardCurrentRowDocument(_Strict):
-    """One entry of `board/current.json`'s `rows` array —
-    `crucible.board.BoardRow.to_dict()`'s own output shape, `_Strict` so a
-    field the writer stops emitting or a reader does not know about is a
-    named validation error rather than a silently-ignored key.
+    """One entry of `board/current.json`'s `rows`, as `crucible.board.BoardRow.to_dict()` writes
+    it.
     """
 
     id: str
@@ -3436,9 +2812,8 @@ class BoardCurrentRowDocument(_Strict):
     #: `None` = no reading taken; `[]` = read, no clauses. Both legal.
     clauses: list[dict[str, Any]] | None = None
     setback: dict[str, Any] | None = None
-    #: `alpha-engine-config-I10872`: the classifier state behind a component
-    #: row. Defaulted, because every board written before the field existed
-    #: must still validate as a `previous`.
+    #: The classifier state behind a component row. Defaulted, because older boards must still
+    #: validate as a `previous` (`alpha-engine-config-I10872`).
     component_state: str | None = None
 
 
@@ -3453,28 +2828,12 @@ class BoardCurrentHumanTouchDocument(_Strict):
 
 
 class BoardCurrentDocument(_Strict):
-    """`board/current.json` (`crucible.board.BOARD_CURRENT_KEY`) — the
-    runtime board `crucible.board.board_payload` writes from
-    `crucible.board.Board.to_dict()`, and the artifact
-    `crucible.track_c._read_previous_board` hands back to the NEXT render as
-    `previous`, `alpha-engine-config-I10697`.
+    """`board/current.json` (`crucible.board.BOARD_CURRENT_KEY`), as
+    `crucible.board.Board.to_dict()` writes it (`alpha-engine-config-I10697`).
 
-    Out-of-scope residue from `alpha-engine-config-I10682`/`-I10045` row 11:
-    that migration typed `board.yaml` (`BoardDeclarationRow` above) but left
-    this separate artifact — the one `crucible.board.board_delta` and
-    `crucible.board.pointer_may_move` read back as `previous` — indexed by
-    hand. `_read_previous_board` stays on the guarded raw-dict read by
-    design (it must return `None`, not raise, on a genuinely absent key);
-    validation happens here, once, at both call sites, before either reads
-    `rows`/`id`/`state`/`trading_day` off the result — replacing a bare
-    `KeyError` (missing/renamed row field) and a hand-rolled
-    `isinstance`/truthiness check (missing/malformed `trading_day`) with one
-    named boundary error, per the `alpha-engine-config-I9847` pattern.
-
-    `extra="forbid"`, matching the model's own writer: this is a
-    `crucible`-owned artifact, not a third-party payload, so an unknown key
-    is an edit somebody made and nothing performed — never something a
-    future producer is allowed to add silently.
+    `crucible.board.board_delta` and `pointer_may_move` validate the previous board with it.
+    `crucible.track_c._read_previous_board` does not, because it must return `None` for an
+    absent key.
     """
 
     schema_version: str
@@ -3487,16 +2846,14 @@ class BoardCurrentDocument(_Strict):
     human_touch_count: BoardCurrentHumanTouchDocument | None = None
 
 
-# ── I10045 row 12: the CloudTrail partition payload ────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The CloudTrail partition payload ───────────────────────────────────────
 
 
 class CloudTrailSessionIssuer(BaseModel):
-    """`userIdentity.sessionContext.sessionIssuer` — the assumed ROLE, not
-    the session. `extra="allow"` throughout this boundary: AWS owns this
-    shape, not us, and forbidding a field AWS adds tomorrow is the defect
-    binding constraint 2 names for a third-party payload."""
+    """`userIdentity.sessionContext.sessionIssuer`: the assumed ROLE, not the session.
+
+    `extra="allow"` on every CloudTrail model, because AWS owns the shape.
+    """
 
     model_config = ConfigDict(extra="allow")
 
@@ -3519,25 +2876,12 @@ class CloudTrailUserIdentity(BaseModel):
 
 
 class CloudTrailRecord(BaseModel):
-    """One CloudTrail event record — plan §2 row 1 / §11 risk 8, the
-    autonomy gate's own "0 human mutating calls" measurement.
+    """One CloudTrail event record, for the autonomy gate's count of human mutating calls
+    (plan §2 row 1, §11 risk 8).
 
-    `crucible.autonomy._principal` used to walk `record.get("userIdentity",
-    {}) or {}` three levels deep by hand; a typo'd key at any level (`Sessi
-    onIssuer`, `userame`) would resolve to `{}` and silently read as "no
-    issuer" rather than raising, which is invisible in exactly the way this
-    whole migration exists to prevent EXCEPT that this document is a
-    third-party shape: `extra="allow"` at every level, because CloudTrail's
-    schema varies by event source and this reader must not refuse a field
-    it does not yet know the name of. Scoped to the KEPT records only
-    (`crucible.autonomy.count_operator_actions`'s `read.records`, already
-    filtered down from the full scanned archive by `_is_candidate`) — the
-    per-object hot path (`_touches`, `_is_candidate`) stays on raw dicts,
-    unchanged, for the memory/throughput reason
-    `crucible.autonomy.iter_archive_records`'s own docstring measures:
-    ~181k records/day on 2026-09-03 and ~465k on 2026-09-21
-    (`alpha-engine-config-I11448`), far past a runner's memory if every one
-    were held or validated.
+    Only the records `crucible.autonomy` KEEPS are validated. The scan over the archive,
+    hundreds of thousands of records a day, stays on raw dicts
+    (`alpha-engine-config-I11448`).
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3550,15 +2894,13 @@ class CloudTrailRecord(BaseModel):
     readOnly: bool | None = None
 
 
-# ── I10045 row 13: the review artifact ─────────────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── The review artifact ────────────────────────────────────────────────────
 
 
 class GitHubCommitIdentity(BaseModel):
-    """`commit.author`/`commit.committer` on one `GET /pulls/{n}/commits`
-    row — the git identity, not the GitHub account. `extra="allow"`: GitHub
-    owns this shape, not us (the CloudTrail-record carve-out, row 12)."""
+    """`commit.author`/`commit.committer` on a commits-API row: the git identity, not the GitHub
+    account. `extra="allow"` on every GitHub model, because GitHub owns the shape.
+    """
 
     model_config = ConfigDict(extra="allow")
 
@@ -3574,10 +2916,9 @@ class GitHubCommitDetail(BaseModel):
 
 
 class GitHubUser(BaseModel):
-    """The top-level `author`/`committer` on one commit row — the GitHub
-    ACCOUNT, distinct from `GitHubCommitDetail`'s git identity. `None` for a
-    commit GitHub cannot associate with an account, which
-    `crucible.review.author_identities` must still read without raising."""
+    """The top-level `author`/`committer` on a commit row: the GitHub ACCOUNT. `None` for a
+    commit GitHub cannot associate with one.
+    """
 
     model_config = ConfigDict(extra="allow")
 
@@ -3585,17 +2926,8 @@ class GitHubUser(BaseModel):
 
 
 class GitHubCommit(BaseModel):
-    """One row of `GET /pulls/{n}/commits` — plan §11 risk 1,
-    `crucible.review.author_identities`'s independence derivation.
-
-    `author_identities` used to walk `commit.get("commit") or {}`, then
-    `(payload.get("author") or {}).get("email")`, by hand, for both the git
-    identity and the GitHub account, plus the `Claude-Session:` trailer scan
-    over the message. A typo'd key at any level resolved silently to `{}`/
-    `None` rather than surfacing — the same defect class row 12 fixes for
-    CloudTrail. `extra="allow"` throughout: a real commits-API response
-    carries dozens of fields this reader never looks at (`sha`, `url`,
-    `stats`, `files`, `parents`...), and none of them should be refused.
+    """One row of `GET /pulls/{n}/commits`, from which `crucible.review.author_identities`
+    derives reviewer independence (plan §11 risk 1).
     """
 
     model_config = ConfigDict(extra="allow")
@@ -3606,34 +2938,12 @@ class GitHubCommit(BaseModel):
 
 
 class ReviewDocument(_Strict):
-    """`review.v1` — `crucible.review.review_document`'s output, at
-    `reviews/{phase}/{trading_day}/{reviewer}/{verdict}.json`, plan §11
-    risk 1.
+    """`review.v1`, at `reviews/{phase}/{trading_day}/{reviewer}/{verdict}.json`
+    (plan §11 risk 1).
 
-    A FINAL, defense-in-depth check inside `review_document` — added AFTER
-    that function's own pre-existing checks (a non-'pass'/'fail' `verdict`
-    and a malformed `head_sha` each already raise `ReviewError` with their
-    own tested message text, `tests/test_review.py::
-    test_a_third_verdict_is_refused`/`test_a_review_that_names_no_commit_
-    is_refused`, both unchanged and both firing before this model is ever
-    reached). This model additionally catches what those two checks do
-    not: an empty/blank `phase`, a non-`session_*` `reviewer`, a non-list
-    or empty `authors`, a wrong-typed `pr_number`, or an unknown extra key.
-
-    `crucible.gate._review_problem` — the READ side, cited alongside this
-    module in the parent issue — is DELIBERATELY UNCHANGED. It already
-    performs the equivalent checks by hand (`schema_version`, `authors`
-    shape, `head_sha` pattern) with specific, already-tested message text
-    (`tests/test_gate_independent_review.py`:
-    `"non-empty list of identities"`, `"40-hex commit sha"`) AND a control-
-    flow shape no other boundary in this migration shares: every branch
-    returns a `(problem, review)` tuple rather than raising, because a gate
-    clause must render UNMEASURABLE, never throw. Routing that function's
-    checks through a raise-based model without changing its tested
-    behaviour is a real refactor for the read side alone, and this row
-    scopes to the WRITE side plus `author_identities`'s commits-API
-    boundary; the read side's own migration is a separate, better-isolated
-    follow-up if one is wanted.
+    A last check inside `crucible.review.review_document`, after its own. The reader,
+    `crucible.gate._review_problem`, checks by hand because a gate clause must report
+    UNMEASURABLE and never raise.
     """
 
     schema_version: Literal["review.v1"]
@@ -3647,26 +2957,15 @@ class ReviewDocument(_Strict):
     reviewed_at: str = Field(min_length=1)
 
 
-# ── I10045 row 14: promote.py's event logs ─────────────────────────────────
-# Additive only, appended after the prior rows' markers for the same
-# rebase reason.
+# ── Promotion event logs ───────────────────────────────────────────────────
 
 
 class RetirementLogRow(_Strict):
-    """One row of `retirements/{slot}.jsonl`, written by
-    `crucible.promote._append_retirement_events`, policy §6.1: "a
-    retirement list containing only retirements cannot be audited" — so
-    every active arm gets a row, survivors included, not only the retired
-    ones.
+    """One row of `retirements/{slot}.jsonl`. Every active arm gets one, survivors included,
+    because a list of retirements alone cannot be audited (policy §6.1).
 
-    `as_of`/`slot` are this writer's own; the rest is
-    `nousergon_lib.arena.RetirementVerdict.to_dict()` verbatim — the
-    library's shape, restated here as required fields (not re-imported,
-    per the row-2/row-3 precedent: this module carries no import-time
-    dependency on the library type it mirrors). `event_id` is stamped
-    AFTER this validation, by `crucible.promote._append_events`, and is
-    therefore not part of this model — validating it here would validate a
-    field that does not exist yet at the point this model is used.
+    Beyond `as_of` and `slot` it is `nousergon_lib.arena.RetirementVerdict.to_dict()`.
+    `event_id` is not here: `crucible.promote._append_events` stamps it after validation.
     """
 
     as_of: IsoDate
@@ -3696,9 +2995,7 @@ class PromotionEventRow(_ExperimentEventBase):
 
 
 class NegativeResultEventRow(_ExperimentEventBase):
-    """A challenger that was measured and did not win — plan §9.1's
-    negative result, durable rather than a private doc somebody remembers
-    to edit."""
+    """A challenger that was measured and did not win (plan §9.1)."""
 
     kind: Literal["negative_result"]
     arm_id: str = Field(min_length=1)
@@ -3713,20 +3010,19 @@ class EligibilityHoldEventRow(_ExperimentEventBase):
     kind: Literal["eligibility_hold"]
     reason: str
     promote_min_weeks: Annotated[int, Field(ge=1)]
-    #: Which bar the hold was measured against (`alpha-engine-config-I10547`).
-    #: Optional so rows already on the feed still validate; the writer always
-    #: sets it.
+    #: Which bar the hold was measured against. Optional so older rows still validate; the
+    #: writer always sets it (`alpha-engine-config-I10547`).
     promote_evidence: Literal["anytime_valid", "point"] | None = None
-    #: Who a held leader had to beat (`alpha-engine-config#11849`). Optional
-    #: so rows already on the feed still validate; the writer always sets it.
+    #: Who a held leader had to beat. Optional for the same reason
+    #: (`alpha-engine-config#11849`).
     promote_against: Literal["incumbent", "every_arm"] | None = None
     paired_dates_required: Annotated[int, Field(ge=1)]
 
 
 class RetirementEventRow(_ExperimentEventBase):
-    """The RETIRED subset of a cycle's verdicts, also mirrored onto the
-    experiments feed so "why did nothing happen this week" is answerable
-    from one place."""
+    """A cycle's RETIRED verdicts, repeated on the experiments feed so that one place answers
+    "why did nothing happen this week".
+    """
 
     kind: Literal["retirement"]
     arm_id: str = Field(min_length=1)
@@ -3734,9 +3030,9 @@ class RetirementEventRow(_ExperimentEventBase):
 
 
 class NoComparisonEventRow(_ExperimentEventBase):
-    """A cycle with no comparisons at all (a single-arm slot, an
-    unservable slot) still emits its shape, because a feed silent on a
-    cycle is indistinguishable from a cycle that never ran."""
+    """A cycle with no comparisons still emits a row, because a silent feed looks like a cycle
+    that never ran.
+    """
 
     kind: Literal["no_comparison"]
     status: str
@@ -3752,16 +3048,12 @@ ExperimentEventRow = Annotated[
     Field(discriminator="kind"),
 ]
 
-#: The one adapter for the closed `kind` union above. A `TypeAdapter`
-#: rather than five separate `model_validate` call sites, so a row with an
-#: unrecognized `kind` is refused BY THE UNION'S OWN DISCRIMINATOR, naming
-#: the five legal values, instead of failing against whichever branch a
-#: caller happened to try first.
+#: The one adapter for the `kind` union above, so an unknown `kind` is refused naming the
+#: legal values.
 EXPERIMENT_EVENT_ROW_ADAPTER: TypeAdapter[ExperimentEventRow] = TypeAdapter(ExperimentEventRow)
 
 
-# ── The fault-injection record (`alpha-engine-config-I10320`/`-I10322`) ────
-# Additive only, appended after the prior rows for the same rebase reason.
+# ── The fault-injection record ─────────────────────────────────────────────
 
 
 class ClosedPathRow(_Strict):
@@ -3815,26 +3107,12 @@ class ClosedPathRow(_Strict):
 
 
 class FaultRecordDocument(_Strict):
-    """`fault_record.v1`, written at `faults/{trading_day}/{fault_id}.json`
-    by `crucible.faults.record_fault` (`crucible fault.record`).
+    """`fault_record.v1`, written at `faults/{trading_day}/{fault_id}.json` by
+    `crucible.faults.record_fault` (plan §10.7), which also checks that `fault_id` is one of
+    `crucible.gate.SCRIPTED_FAULTS`.
 
-    The document this repo WRITES (an OWN artifact, `extra="forbid"`), per
-    plan §10.7 and `crucible.gate._clause_fault_injection_against_scheduled_
-    path`, which declared the key shape and the two field names
-    (`manifest_key`, `bus_key`) first and found no producer
-    (`alpha-engine-config-I10320`). This model conforms to that contract
-    rather than restating it — `fault_id` is deliberately a pattern-
-    constrained string, not a `Literal` over `crucible.gate.SCRIPTED_FAULTS`,
-    because `crucible.gate` already imports this module and a reverse import
-    would be circular; `crucible.faults.record_fault` is where membership in
-    `SCRIPTED_FAULTS` is actually enforced, at write time.
-
-    **`outcome` decides which other fields are legal, and none of them is
-    optional** (`alpha-engine-config-I10327`). The producer shipped with ONE
-    shape — a `run_id` naming a manifest reading `status: failed` — and two of
-    plan §10.7's four faults never produce one: fault 1 is ABSORBED by the
-    declared transient class (the manifest reads `ok`) and fault 4's state
-    cannot be entered at all. A vocabulary of one kind cannot record them.
+    `outcome` decides which other fields are legal, and none is optional
+    (`alpha-engine-config-I10327`):
 
     +----------------+-----------+-----------+---------------+
     | field          | induced   | absorbed  | unreachable   |
@@ -3846,28 +3124,12 @@ class FaultRecordDocument(_Strict):
     | `closed_paths` | **null**  | **null**  | required      |
     +----------------+-----------+-----------+---------------+
 
-    **`bus_key` is required for `induced`, FORBIDDEN for `absorbed`, absent
-    for `unreachable` — never optional, and never borrowable from an
-    unrelated incident.** It was nullable-for-any-outcome when this shipped,
-    and `alpha-engine-config-I10317`'s agent proposed satisfying §10.7 by
-    naming an existing bus row: that is the rubber stamp the `run_id` refusal
-    exists to prevent, arriving through the other field. A page on an
-    `absorbed` record would mean the retry did NOT work, so its absence is
-    required rather than tolerated; and an `induced` fault that paged nobody
-    is half the §10.7 exercise, so its presence is required rather than
-    deferred.
+    An `induced` fault must have paged, and a page on an `absorbed` one means the retry did
+    not work, so `bus_key` is never optional.
 
-    **`run_id` is the whole design constraint from `-I10322`, and only
-    `induced` carries the excusal.** A fault record names the run it excuses;
-    `crucible.gate._clause_arc_runs_ok` (and `_clause_replays_ok`, which reads
-    the same predicate) excludes a failed manifest from those clauses ONLY
-    when an **`induced`** record's `run_id` matches that manifest's own
-    `run_id` — never the trading day alone, so a genuine failure on a day a
-    fault was once induced still fails the clause. `absorbed` names an `ok`
-    manifest and `unreachable` names none, so neither can excuse anything: the
-    exclusion is keyed on `run_id` and narrowed by `outcome`, and widening
-    either would make a fault record a way to turn an arbitrary red clause
-    green.
+    The gate excuses a failed manifest ONLY when an `induced` record names its exact `run_id`
+    (`alpha-engine-config-I10322`), never by trading day. Widening either condition would let
+    a fault record turn any red clause green.
     """
 
     model_config = ConfigDict(
@@ -3947,11 +3209,8 @@ class FaultRecordDocument(_Strict):
         "exercise."
     )
 
-    #: Per outcome, the fields that MUST be non-null and the fields that MUST
-    #: be null. Declared as data rather than written out as a chain of `if`s
-    #: so the table in the class docstring and the enforcement cannot drift,
-    #: and so `tests/test_typed_boundary_fault_record.py` can walk every cell
-    #: of it instead of asserting the handful somebody remembered.
+    #: Per outcome, the fields that must be non-null and those that must be null. Data, so that
+    #: `tests/test_typed_boundary_fault_record.py` can check every cell of the table above.
     _REQUIRED_BY_OUTCOME: ClassVar[dict[str, tuple[str, ...]]] = {
         "induced": ("run_id", "manifest_key", "bus_key"),
         "absorbed": ("run_id", "manifest_key", "attempt"),
@@ -4002,24 +3261,14 @@ class FaultRecordDocument(_Strict):
         return self
 
 
-# ── The M champion's serving feed (alpha-engine-config-I10129) ─────────────
-# Additive only, appended after the prior rows' markers for the same rebase
-# reason. This is the SECOND half of the trader contract: `AGENTS.md` — "the
-# trader reads one contract — `champions/{slot}/current.json` plus
-# `predictions/{trading_day}.json`" — and until this model existed only the
-# first half had a schema, so a second implementation of the trader could
-# type-check the pointer and had to guess at the payload it points to.
+# ── The M champion's serving feed ──────────────────────────────────────────
+# The second half of the contract the trader reads, beside `champions/{slot}/current.json`
+# (`alpha-engine-config-I10129`).
 
 
 def _predictions_feed_json_schema_extra(schema: dict[str, object]) -> None:
-    """Sets `predictions_feed.v1.json`'s document-level metadata.
-
-    No `not`/`allOf` mirror: every rule this document carries is expressible
-    in the field constraints themselves (a closed `slot`, a date pattern, a
-    non-empty `predicted_alpha`), so unlike `champion_pointer.v1` there is no
-    cross-field rule that pydantic can state and JSON Schema cannot. Stated
-    rather than left implicit, because "this extra hook has no mirror" and
-    "somebody forgot the mirror" are otherwise the same absence.
+    """Sets `predictions_feed.v1.json`'s metadata. It mirrors no validator because this document
+    has no cross-field rule.
     """
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = "https://github.com/nousergon/crucible/schemas/predictions_feed.v1.json"
@@ -4039,15 +3288,11 @@ def _predictions_feed_json_schema_extra(schema: dict[str, object]) -> None:
 
 
 class PredictionsFeedDocument(_Strict):
-    """`predictions/{trading_day}.json` — what the trader serves, plan §3/§4.4.
+    """`predictions/{trading_day}.json`, what the trader serves (plan §3/§4.4).
 
-    Its own schema rather than a second `feed.v*` variant
-    (`alpha-engine-config-I10129` deliverable 3): R's and U's `feed.v1`
-    carries `members`, a SELECTION, and M's payload is a predicted-alpha
-    CROSS-SECTION. Reusing `feed.v1` with a differently-typed field would
-    make one `schema_version` string mean two document shapes, and every
-    consumer would then have to discriminate on the slot after claiming to
-    have validated the document.
+    Its own schema and not a `feed.v*` variant: R's and U's `feed.v1` carries `members`, a
+    SELECTION, and this carries a predicted-alpha CROSS-SECTION
+    (`alpha-engine-config-I10129`).
     """
 
     model_config = ConfigDict(
@@ -4095,11 +3340,9 @@ class PredictionsFeedDocument(_Strict):
         "producer that failed and wrote anyway, and the trader must page rather than "
         "flatten the book on it.",
     )
-    # `alpha-engine-config-I11791`. Carried through from the republished
-    # arm_predictions.v1 document, never computed here. Optional because a
-    # document written before the producer emitted them carries none; the
-    # trader, not this schema, decides that a champion with no std is a
-    # failure (the executor's conviction gate turns OFF without one).
+    # Carried through from arm_predictions.v1, never computed here. Optional because older
+    # documents lack it; the trader decides that a champion without a std is a failure
+    # (`alpha-engine-config-I11791`).
     predicted_alpha_std: dict[str, Annotated[float, Field(gt=0)]] | None = Field(
         default=None,
         description="Name -> TOTAL predictive std of the champion's label, "
@@ -4134,29 +3377,12 @@ class PredictionsFeedDocument(_Strict):
 
 
 class DispatchRecordDocument(BaseModel):
-    """`runs/_dispatch/{job}/{dispatch_id}.json` — AGENTS.md "Alerting":
-    the second INPUT to the absence condition, written by the v2 dispatcher
-    (infrastructure outside this package) before its launch call returns,
-    and read by `crucible.alerts.evaluate_dispatch_absence`.
+    """`runs/_dispatch/{job}/{dispatch_id}.json`: the dispatcher's record of a launch, written
+    before its launch call returns and read by `crucible.alerts.evaluate_dispatch_absence`.
 
-    `extra="allow"`, not forbidden: unlike `components.yaml` or a run
-    manifest, this document is written by infrastructure this repository
-    does not own or test against (AGENTS.md: "job, args, instance id,
-    requester, dispatch time"), the same reason `MetricRecordRow` stays open
-    — forbidding here would refuse a record the moment the dispatcher adds a
-    field this reader has no opinion about, which is a different defect from
-    the one this migration closes.
-
-    Every field is optional with a safe default rather than required: before
-    this model existed, `evaluate_dispatch_absence` read every one of them
-    with `document.get(...)`, already treating a missing key as "unknown"
-    rather than a hard failure (`instance_id` defaults to `"unknown"` in the
-    reader today), and the page this function emits must never be the thing
-    that fails to page because a partially-written dispatch record could not
-    be parsed. A field present with the WRONG TYPE still refuses — that is
-    the gap this closes: `document.get("dispatched_at_utc")` returning `42`
-    used to reach `_parse_dispatch_time` and fail there with no mention of
-    which document was bad; now it fails at the boundary, named.
+    `extra="allow"` because the dispatcher is outside this package. Every field is optional,
+    because a partly written record must not stop the absence page. A field of the WRONG TYPE
+    is still refused.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -4169,72 +3395,40 @@ class DispatchRecordDocument(BaseModel):
     dispatched_at_utc: str | None = None
 
 
-# -- The trader's consumer evidence (alpha-engine-config-I10648) ------------
-# Appended after the prior rows' markers for the same rebase reason as every
-# block above. This is the artifact the PHASE-4 GATE reads
-# (`crucible.gate.TRADER_EVIDENCE_KEY`), and the trader is its producer.
-#
-# It exists because the harness may not reach into the trader (plan §3): the
-# two are separate systems coupled by contract documents, so the only honest
-# way to grade "the trader ran a week on the v2 champion" is to read an artifact
-# the trader agreed to write. Its integrity comes from the money-path hash chain
-# (`crucible.explain.verify_money_path_chain`), not from the writer being a
-# different party.
+# ── The trader's consumer evidence ─────────────────────────────────────────
+# The trader writes it and the phase 4 gate reads it (`alpha-engine-config-I10648`), since
+# the harness may not reach into the trader (plan §3). Its integrity comes from the
+# money-path hash chain, `crucible.explain.verify_money_path_chain`.
 
 
-#: How the trader served a day. `shadow`: the session resolved the champion,
-#: built the book and recorded the day, and sent no order. `live`: the same,
-#: with the book's orders routed to the (paper) broker. `simulated`: the same
-#: book, planned by the prod planner under the prod caps and filled at the
-#: session close by a router that cannot reach a broker — STAGING ONLY
-#: (`alpha-engine-config-I12685`, the follow-up to S-19 `-I12507`). No order
-#: left the trader on a simulated day, and the plan was filled on paper.
+#: How the trader served a day. `shadow`: resolved the champion, built the book, sent no
+#: order. `live`: the same, with orders routed to the (paper) broker. `simulated`: the same,
+#: filled on paper at the close by a router that cannot reach a broker. STAGING ONLY
+#: (`alpha-engine-config-I12685`).
 SessionModeLiteral = Literal["shadow", "live", "simulated"]
 
-#: The session modes that make a trading day a SERVED day — the unit
-#: `trading_days` counts and phase 4's `trader_one_week_on_v2_champion` grades.
-#:
-#: **Both modes count, and that is a ruling, not an inference.** Brian,
-#: 2026-09-24 21:08Z on `alpha-engine-config-I11545`, ruling 2: *"A shadow
-#: session counts as a served day. A shadow session resolves the champion,
-#: builds the book and records the session without sending orders. It starts
-#: the trader-week clock before order routing exists."* The mode is still
-#: RECORDED per day (`session_modes`) so the gate can say how many of the days
-#: it counted were shadow — a week of shadow sessions is a different fact from a
-#: week of routed ones, and the reading must not blur the two just because the
-#: count treats them alike.
-#:
-#: These are PRODUCTION's served modes, and the default for every environment
-#: that is not staging. `simulated` is deliberately absent: a simulated fill
-#: is never a production served day (`alpha-engine-config-I12685`).
+#: The modes that make a trading day a SERVED day in production, which `trading_days` counts
+#: and phase 4's `trader_one_week_on_v2_champion` grades. A shadow session counts
+#: (`alpha-engine-config-I11545`), and `session_modes` records which days were shadow. A
+#: simulated fill never counts here (`alpha-engine-config-I12685`).
 SERVED_SESSION_MODES: tuple[str, ...] = ("shadow", "live")
 
-#: The fleet's environment selector (`nousergon_lib.env.ENV_VAR`). Read for ONE
-#: purpose: which session modes count as served. Restated by value because this
-#: package's `nousergon-lib` pin predates `nousergon_lib.env`, the same reason
-#: `crucible_trader.order_router.ENVIRONMENT_VAR` restates it.
+#: The fleet's environment selector (`nousergon_lib.env.ENV_VAR`), read only to choose which
+#: session modes count as served.
 SESSION_ENVIRONMENT_VAR = "NE_ENV"
 #: The environment whose trader may only shadow or simulate (S-19).
 STAGING_ENVIRONMENT = "staging"
 
-#: The session modes that make a day served IN STAGING
-#: (`alpha-engine-config-I12685`). `simulated` counts, because staging's trader
-#: exists to exercise the plan-and-fill path end to end without a broker;
-#: `live` never does, because staging never routes (the trader refuses the
-#: routing switch under `NE_ENV=staging` before any SDK load), so a `live` day
-#: in a staging record is a record staging could not have produced.
+#: The modes that make a day served IN STAGING (`alpha-engine-config-I12685`). `live` is
+#: absent because staging never routes an order.
 STAGING_SERVED_SESSION_MODES: tuple[str, ...] = ("shadow", "simulated")
 
 
 def served_session_modes(environment: str | None) -> tuple[str, ...]:
     """The session modes that count as a served day in ``environment``.
 
-    :data:`STAGING_SERVED_SESSION_MODES` when ``environment`` names staging
-    (case and surrounding whitespace ignored, as the trader's own
-    `is_staging` reads it); :data:`SERVED_SESSION_MODES` otherwise — unset,
-    `prod`, or anything unrecognised. The default is production's set, so the
-    failure direction of a missing or misspelled selector is that a simulated
-    day is NOT counted, never that it is.
+    Anything but staging (case and spaces ignored) gets production's set, so a missing or
+    misspelled selector leaves a simulated day UNCOUNTED.
     """
     if environment is not None and environment.strip().lower() == STAGING_ENVIRONMENT:
         return STAGING_SERVED_SESSION_MODES
@@ -4242,16 +3436,11 @@ def served_session_modes(environment: str | None) -> tuple[str, ...]:
 
 
 def _trader_evidence_json_schema_extra(schema: dict[str, object]) -> None:
-    """Sets `trader_evidence.v2.json`'s document-level metadata and mirrors the
-    cross-field rules pydantic states and JSON Schema cannot.
+    """Sets `trader_evidence.v2.json`'s metadata and states its cross-field rules.
 
-    `trading_days` must equal `len(days_served)`, and `session_modes` must key
-    exactly the days in `days_served`. A model_validator enforces it
-    in-process; the published schema carries it in `description` and in a
-    `$comment`, because a second implementation of the trader reads this file
-    without a Python import and would otherwise be free to file a count its own
-    day list does not support — which is the whole forgery this document exists
-    to prevent.
+    `trading_days` equals `len(days_served)` and `session_modes` keys exactly those days. JSON
+    Schema cannot express that, so it goes in `description` and `$comment` for a second
+    implementation of the trader.
     """
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = "https://github.com/nousergon/crucible/schemas/trader_evidence.v2.json"
@@ -4372,18 +3561,12 @@ class TraderEvidenceDocument(_Strict):
 
     @model_validator(mode="after")
     def _count_is_supported_by_the_days(self) -> TraderEvidenceDocument:
-        """The count and the day list agree, and the days are real and ordered.
-
-        Mirrored into the published schema by
-        :func:`_trader_evidence_json_schema_extra`.
-        """
+        """The count and the day list agree, and the days are real and ordered."""
         for day in self.days_served:
             try:
                 dt.date.fromisoformat(day)
             except ValueError as exc:
-                # Re-raised, never swallowed: the caller must see WHICH entry is
-                # malformed, and `fromisoformat` says "invalid isoformat string"
-                # without naming the field it came from.
+                # Re-raised to name WHICH entry is malformed; `fromisoformat` does not.
                 raise ValueError(
                     f"days_served carries {day!r}, which is not a calendar date. Every "
                     "entry is a NYSE trading day (§4.12), and a shape-only check would "
@@ -4425,27 +3608,17 @@ class TraderEvidenceDocument(_Strict):
         return self
 
 
-# ---------------------------------------------------------------------------
-# metron_consumers.yaml — alpha-engine-config-I10739
-# ---------------------------------------------------------------------------
+# ── metron_consumers.yaml (alpha-engine-config-I10739) ─────────────────────
 
 
-#: The schedule owners a producer can run under, as SYMBOLS rather than AWS
-#: resource names. This repository forbids infrastructure identifiers
-#: (`AGENTS.md`, "Visibility"), and a symbol is also the more durable fact: a
-#: state machine gets renamed, "the v1 orchestration stack" does not.
-#:
-#: `v1_orchestration` is the one phase 4 tears down
-#: (`alpha-engine-config-I9760` deliverable "old SFs disabled"). Every other
-#: value names something phase 4 leaves running.
+#: The schedule owners a producer can run under, as symbols: this repository holds no
+#: infrastructure names. `v1_orchestration` is the only one phase 4 tears down
+#: (`alpha-engine-config-I9760`).
 ScheduleOwnerLiteral = Literal[
-    # The three v1 Step Functions in the v1 orchestration stack. PHASE 4
-    # DISABLES THESE. A Metron-read artifact whose only producer runs here is
-    # exactly the defect this register exists to catch.
+    # The v1 Step Functions, which PHASE 4 DISABLES. An artifact whose only producer runs here
+    # is what this register exists to catch.
     "v1_orchestration",
-    # The standalone data-collection stack component 1 owns (nousergon-data,
-    # shipped DISABLED, cut over in one maintenance window —
-    # `data_collection_plan_260914.md` section 6.2).
+    # The standalone data-collection stack that nousergon-data owns.
     "data_collection_stack",
     # A systemd timer on the shared application host. Outside every stack.
     "host_timer",
@@ -4453,15 +3626,10 @@ ScheduleOwnerLiteral = Literal[
     "trader_host",
     # This harness's own scheduler (component 2).
     "v2_dispatcher",
-    # A trigger that exists, sits OUTSIDE the v1 orchestration stack, and is
-    # administratively disabled. Phase 4 neither causes nor fixes this, so it
-    # is not a failure of THIS clause — but it is not `none` either, and it is
-    # never silently folded into a green reading: the clause names every
-    # paused row in its detail. The staleness itself is somebody else's
-    # detector (the artifact freshness registry).
+    # A trigger outside the v1 stack that is administratively disabled. Phase 4 neither causes
+    # nor fixes that, so it does not fail the clause, which names every paused row.
     "paused_outside_v1",
-    # Nothing starts it. A producer with no trigger is not a producer, and
-    # saying so is the whole point of writing this value down.
+    # Nothing starts it.
     "none",
 ]
 
@@ -4469,32 +3637,23 @@ ScheduleOwnerLiteral = Literal[
 Phase4DispositionLiteral = Literal[
     # Its producer schedule is not in `v1_orchestration` and never was.
     "survives",
-    # Its producer schedule moved off `v1_orchestration` onto a surviving
-    # owner. `schedule_owner` already names where it moved TO.
+    # Its schedule moved to the surviving owner that `schedule_owner` names.
     "rehomed",
-    # Brian ruled the Metron feature retires rather than acquiring a new
-    # producer (`architecture.d/146` rule 4). Requires `ruling`.
+    # The Metron feature retires instead (`architecture.d/146` rule 4). Requires `ruling`.
     "retired_by_ruling",
-    # Neither. This is the value that FAILS the gate, and it is the value a
-    # new row carries until someone decides — an artifact nobody has thought
-    # about must read as undecided, never as fine.
+    # Undecided, which FAILS the gate. Every new row starts here.
     "unresolved",
 ]
 
-#: The owners phase 4 disables. A frozenset rather than a bare comparison so
-#: that adding a second retired owner is one edit in one place.
+#: The owners phase 4 disables.
 PHASE4_RETIRED_SCHEDULE_OWNERS: frozenset[str] = frozenset({"v1_orchestration"})
 
 
 class MetronConsumerRow(_Strict):
     """One artifact Metron reads, and what produces it.
 
-    A row is a DECLARATION, not a derivation: this package cannot enumerate
-    another repository's readers, and pretending otherwise would be the
-    "registry checked against itself" defect `llm_callsites.yaml` names. What
-    keeps it honest is provenance — `reader` cites the Metron file and line
-    the read happens at, and the document as a whole carries the commit the
-    sweep was taken against.
+    A declaration, because this package cannot enumerate another repository's readers.
+    `reader` cites the Metron file and line, and the document carries the commit swept.
     """
 
     object_key: str = Field(
@@ -4551,10 +3710,9 @@ class MetronConsumerRow(_Strict):
 
 
 class MetronConsumerRegisterDocument(_Strict):
-    """``metron_consumers.yaml`` — `alpha-engine-config-I10739` deliverable 1.
+    """``metron_consumers.yaml`` (`alpha-engine-config-I10739`).
 
-    Its gate clause is `metron_read_artifacts_have_surviving_producer`
-    (`crucible.gate`, phase 4).
+    Graded by phase 4's `metron_read_artifacts_have_surviving_producer` clause.
     """
 
     schema_version: Literal["metron_consumer_register.v1"] = Field(
@@ -4581,9 +3739,7 @@ class MetronConsumerRegisterDocument(_Strict):
 
     @model_validator(mode="after")
     def _non_empty_and_unique(self) -> MetronConsumerRegisterDocument:
-        # EMPTY IS NOT A VALID REGISTER. The clause treats an empty list as
-        # UNMEASURABLE rather than MET, but a document that ships empty is a
-        # broken build, not a measurement — Metron demonstrably reads things.
+        # Metron does read things, so an empty register is a broken build.
         if not self.reads:
             raise ValueError(
                 "the Metron consumer register is empty. A property over an empty set "
@@ -4598,22 +3754,14 @@ class MetronConsumerRegisterDocument(_Strict):
         return self
 
 
-# -- The dispatch's terminal record (alpha-engine-config-I11050) -------------
-# Appended after the prior rows' markers for the same rebase reason as every
-# block above. `DispatchRecordDocument` a few blocks up is the REQUEST; this
-# is how that request ENDED, written by the box's own exit path.
+# ── The dispatch's terminal record ─────────────────────────────────────────
+# How the request in `DispatchRecordDocument` ENDED, written by the box's own exit path
+# (`alpha-engine-config-I11050`).
 
 
-#: `exit_class` — five values, and the set is closed. The split that matters
-#: is `spot_reclaimed` (re-dispatch is the fix) against everything else
-#: (investigate), which is the split `crucible.alerts._classify_dispatch_
-#: absence` existed to make and could not (`alpha-engine-config-I11049`:
-#: EC2 purges a terminated instance ~1h after termination and the absence
-#: horizon is 3h, so the marker it read was gone before any page it fires).
-#: `refused` is argparse's exit 2 — a malformed DISPATCH, where the box, the
-#: wheel, the store and the data were all fine and `run_job` was never
-#: entered; `bootstrap_failed` is the box dying before `crucible` was
-#: installed, which is the one class the wheel cannot write for itself.
+#: The closed `exit_class` vocabulary. `spot_reclaimed` means dispatch again; everything else
+#: means investigate. `refused` is argparse's exit 2, a malformed DISPATCH. With
+#: `bootstrap_failed` the box died before `crucible` was installed, so the shell writes it.
 DISPATCH_EXIT_CLASSES: Final[tuple[str, ...]] = (
     "ok",
     "failed",
@@ -4622,18 +3770,13 @@ DISPATCH_EXIT_CLASSES: Final[tuple[str, ...]] = (
     "refused",
 )
 
-#: The one `exit_class` for which another attempt is owed
-#: (`alpha-engine-config-I11051`). The box suppresses its manifest on this
-#: path on the ground that the dispatcher re-launches the job; that promise
-#: is what `redispatch_expected` records, and an unkept one is what
-#: `crucible.alerts` now pages about instead of reporting a bare absence.
+#: The one class for which another attempt is owed (`alpha-engine-config-I11051`). The box
+#: writes no manifest because the dispatcher will relaunch; `redispatch_expected` records
+#: that promise and `crucible.alerts` pages when it is not kept.
 DISPATCH_EXIT_CLASS_RECLAIMED: Final[str] = "spot_reclaimed"
 
-#: How much of the box console the record carries. Bounded on purpose: this
-#: document is read by a detector on every sweep, and an unbounded tail would
-#: make the sweep's cost a function of how noisy the failing box was. The
-#: full console is in CloudWatch under `log_group`/`log_stream`, which the
-#: record names precisely so the tail never has to be complete.
+#: How much of the box console the record carries. Bounded because every sweep reads it; the
+#: full console is in CloudWatch under `log_group`/`log_stream`.
 DISPATCH_EXIT_CONSOLE_TAIL_MAX = 4000
 
 
@@ -4702,8 +3845,8 @@ class DispatchExitDocument(_Strict):
     log_group: str | None
     log_stream: str | None
     expected_manifest_key: str | None = Field(
-        # `alpha-engine-config-I11048` is what a second derivation of this
-        # costs: a range job graded against a key nothing writes.
+        # Written by the box, because a second derivation once graded a job against a key nothing
+        # writes (`alpha-engine-config-I11048`).
         description="the key this dispatch's manifest binds to, as the BOX resolved it "
         "— the authoritative answer to 'which manifest', written by the party that "
         "actually wrote (or did not write) it."
@@ -4714,9 +3857,8 @@ class DispatchExitDocument(_Strict):
         "other class is a run that died before it could record itself."
     )
     redispatch_expected: bool = Field(
-        # `alpha-engine-config-I11051`: the reclaimed path suppresses its
-        # manifest on exactly this promise, and until this field existed an
-        # unkept promise was indistinguishable from a successful re-dispatch.
+        # Without it an unkept promise looks like a successful re-dispatch
+        # (`alpha-engine-config-I11051`).
         description="did this attempt end declaring that another attempt is owed? A "
         "reclaimed attempt writes no manifest because another one will; this is that "
         "promise, recorded where a detector can check whether it was kept."
@@ -4739,11 +3881,8 @@ class DispatchExitDocument(_Strict):
 
     @model_validator(mode="after")
     def _the_class_and_the_code_must_agree(self) -> DispatchExitDocument:
-        # A record whose class and code disagree is worse than no record:
-        # every consumer of this document splits on `exit_class`, and a
-        # `ok`-classed non-zero exit would silence a page for a run that
-        # failed. Raised, never repaired — repairing it here would decide
-        # which of the two fields was the lie.
+        # Every consumer splits on `exit_class`, so an `ok` with a non-zero code would silence a
+        # page for a failed run. Raised, never repaired.
         if self.exit_class == "ok" and self.exit_code != 0:
             raise ValueError(
                 f"exit_class 'ok' with exit_code {self.exit_code}: an exit record whose "
@@ -4767,26 +3906,8 @@ class DispatchExitDocument(_Strict):
                 f"anywhere else would owe an attempt nothing launches. Class was "
                 f"{self.exit_class!r}."
             )
-        # `exit_class: ok` with `manifest_written: false` is DELIBERATELY not
-        # raised here (`alpha-engine-config-I11050`, corrected 2026-09-18). It
-        # was, and the refusal is what made this whole document dead on
-        # arrival: the box's trap runs the writer, the writer raised, the
-        # `|| echo` fell into a console that had already been shipped, and
-        # ZERO exit records existed fleet-wide for the eight days the
-        # mechanism was live. The first live clean dispatch after the trap
-        # shipped (`data.heal`, dispatch 4deef7de…, 2026-09-18T19:23Z, exit 0)
-        # wrote no record for exactly this reason.
-        #
-        # The other clauses above are contradictions WITHIN the document —
-        # two fields that cannot both be true of any world, where writing
-        # either one is writing a lie. This one is a finding ABOUT the world:
-        # "the job said it succeeded and no manifest is there" is a real,
-        # observable state, and it is precisely the state a reader most needs
-        # recorded. A document that refuses to carry its own worst finding
-        # reports nothing at all.
-        #
-        # Repo rule 1 is unweakened: it is enforced where it can page, in
-        # `crucible.alerts._exit_record_classification`, which renders this
-        # combination as its own loud cause sentence. Detection moved; it did
-        # not disappear.
+        # `ok` with `manifest_written: false` is deliberately NOT refused
+        # (`alpha-engine-config-I11050`). The clauses above are contradictions within the document;
+        # this is a real state of the world, and refusing it means no record is written at all.
+        # `crucible.alerts._exit_record_classification` pages on it.
         return self

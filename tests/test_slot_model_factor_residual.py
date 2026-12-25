@@ -1,17 +1,8 @@
-"""The M slot's factor-residual target (`alpha-engine-config-I11791`).
+"""The M slot's factor-residual target.
 
-An arm declaring `target: factor_residual_forward_return` is FITTED to the
-21-session forward return with its point-in-time exposure to the attribution
-spec's beta/sector/size factors removed, and GRADED — like every other arm —
-against the slot's signed forward return. Four properties are held here:
-
-1. the residual carries no factor return (exactly, on a noise-free panel);
-2. no look-ahead: a name's betas on session ``t`` are a function of returns
-   realized by close ``t`` and nothing later — asserted by truncation and by a
-   regime break that a leaky estimator cannot pass;
-3. grading is unchanged: an arm with an oracle for the RESIDUAL is scored
-   against the RAW return, so an easier label cannot win by being easier;
-4. the arm still serves a positive std, and it calibrates.
+An arm with `target: factor_residual_forward_return` is fitted to the 21-session return with its
+beta, sector and size exposure removed, but graded on the raw return like every other arm. Held
+here: no factor return left, no look-ahead, unchanged grading, and a calibrated std.
 """
 
 from __future__ import annotations
@@ -47,8 +38,8 @@ HORIZON = 21
 WINDOW = 60
 PROXIES = ("SPY", "IWM", "XLK")
 
-#: Three factors, one per category the attribution spec requires: market
-#: (SPY), size as the IWM-minus-SPY spread, and one sector ETF.
+#: One factor per category the attribution spec requires: market (SPY), size (IWM minus SPY) and one
+#: sector ETF.
 PARAMS = AttributionFactorParams(
     factors={
         "market": FactorDef(category="beta", proxy="SPY"),
@@ -89,11 +80,9 @@ def _recipe(
 class _World:
     """A synthetic market: three factors, constant betas, a planted drift.
 
-    Daily LOG returns are ``drift + beta . f + idio``, so the model the
-    residualizer fits is the model that generated the data and the 21-session
-    decomposition is exact. Proxies carry their factor's cumulative return as
-    their log close; IWM carries SPY's plus the size spread, so IWM - SPY IS
-    the size factor.
+    Daily log returns are ``drift + beta . f + idio``, the model the residualizer fits, so the
+    21-session split is exact. Each proxy's log close is its factor's cumulative return; IWM
+    carries SPY's plus the size spread.
     """
 
     def __init__(
@@ -162,8 +151,7 @@ class _World:
         if x is not None:
             padded = np.zeros_like(closes)
             padded[:, : self.n_names] = x
-            # Proxies get an uninformative column on the stocks' scale, never
-            # a hole: their residual is ~0 by construction (each IS a factor).
+            # Proxies get small noise, not a hole: each is a factor, so its residual is about 0.
             padded[:, self.n_names :] = np.random.default_rng(1).normal(
                 0.0, 0.001, size=(self.n_days, len(PROXIES))
             )
@@ -243,9 +231,7 @@ class TestTheRecipe:
 
 class TestTheResidualIsOrthogonalToTheFactors:
     def test_on_a_noise_free_panel_the_residual_is_exactly_the_drift(self) -> None:
-        """With no idiosyncratic noise the betas are recovered exactly, so
-        what is left of a 21-session log return is 21 sessions of the name's
-        own drift — not one basis point of factor return."""
+        """Without noise the betas are exact, so only 21 sessions of the name's own drift remain."""
         world = _World(idio_sd=0.0)
         panel, betas = factor_residual_panel(_recipe(), world.panel(), PARAMS)
         label = panel.target_returns[FACTOR_RESIDUAL_TARGET][:, : world.n_names]
@@ -281,12 +267,10 @@ class TestTheResidualIsOrthogonalToTheFactors:
         # The raw label loads on the factors at the planted betas...
         assert np.abs(on_raw[1:].T - world.betas).mean() < 0.1
         assert float(np.median(r_squared(raw[keep]))) > 0.6
-        # ...and what they explain of the residual is the sampling floor of a
-        # three-regressor fit on ~25 independent 21-session windows.
+        # What they explain of the residual is the sampling floor of a three-regressor fit on about
+        # 25 independent windows.
         assert float(np.median(r_squared(label[keep]))) < 0.2
-        # The factor component is gone up to beta-estimation error: what the
-        # residual differs from the planted stock-specific return by is a
-        # small fraction of what the raw label differed from it by.
+        # Only beta-estimation error separates the residual from the planted stock-specific return.
         idio = world.idio_forward()[WINDOW:][keep]
         contamination = float(np.var(label[keep] - idio))
         factor_part = float(np.var(raw[keep] - idio))
@@ -295,9 +279,9 @@ class TestTheResidualIsOrthogonalToTheFactors:
 
 class TestNoLookAhead:
     def test_a_beta_is_unchanged_by_every_session_after_it(self) -> None:
-        """Truncating the return history at session ``i`` leaves row ``i``'s
-        betas bit-identical. An estimator reading ANY later session — a
-        centred window, a full-sample fit, the label window — changes them."""
+        """Truncating the history at session ``i`` leaves row ``i``'s betas identical; an estimator
+        that reads any later session changes them.
+        """
         world = _World(idio_sd=0.004)
         stock = np.diff(world.log_closes[:, : world.n_names], axis=0, prepend=np.nan)
         factors = world.factor_daily.copy()
@@ -309,13 +293,12 @@ class TestNoLookAhead:
             assert np.isfinite(full[i]).all()
 
     def test_a_beta_regime_break_is_not_seen_before_it_happens(self) -> None:
-        """Name 0 has NO market exposure before session B and 2.0 from B on.
-        The label starting at B - 1 is realized entirely inside the new
-        regime, so an estimator with look-ahead — any window touching the
-        label's sessions — reads a market beta pulled toward 2. Point-in-time
-        betas on B - 1 have seen only the old regime and read ~0, and the
-        residual on that row therefore still carries the 2x market move,
-        which is the honest answer on the day."""
+        """Name 0's market beta goes from 0 to 2.0 at session B.
+
+        The label at B - 1 falls wholly in the new regime, so a leaky estimator reads a beta near
+        2 there. A point-in-time one reads about 0, and its residual still carries the 2x market
+        move.
+        """
         brk = 200
         world = _World(idio_sd=0.002, beta_break=brk)
         panel, betas = factor_residual_panel(_recipe(), world.panel(), PARAMS)
@@ -347,17 +330,13 @@ class TestNoLookAhead:
 
 class TestGradingIsUnchanged:
     def test_an_oracle_for_the_residual_is_scored_against_the_raw_return(self) -> None:
-        """The arm's one feature knows the RESIDUAL. It is fitted to the
-        residual, but every walked date is scored as the rank IC of its
-        prediction against the RAW forward return — the factor noise it does
-        not predict is charged to it, exactly as for any arm.
+        """An arm that knows the residual is still scored on the raw return, factor noise included.
 
-        Exact, not statistical: a one-feature linear fit with a positive slope
-        ranks names by the feature, so each date's score must EQUAL the rank
-        IC of the feature against the raw return, and differ from its IC
-        against the residual it was fitted to."""
-        # Deep enough that the unsettled tail stays under the default
-        # incomplete-row ceiling inside every CPCV fold.
+        The check is exact: a one-feature linear fit ranks names by that feature, so each date's
+        score equals the feature's rank IC against the raw return.
+        """
+        # Deep enough that the unsettled tail stays under the incomplete-row ceiling in every CPCV
+        # fold.
         world = _World(n_days=480, idio_sd=0.004)
         x = _oracle_x(world, noise=0.001)
         panel, _ = factor_residual_panel(_recipe(), world.panel(x=x), PARAMS)
@@ -423,8 +402,7 @@ class TestTheStdIsServedAndCalibrated:
         std = np.array(list(document["predicted_alpha_std"].values()))
         assert set(document["predicted_alpha_std"]) == set(document["predicted_alpha"])
         assert (std > 0).all()
-        # Units: a 21-session log return. The served dispersion sits on the
-        # residual label's own scale, not on a z-score's.
+        # Units: a 21-session log return, not a z-score.
         label_sd = float(np.nanstd(panel.target_returns[FACTOR_RESIDUAL_TARGET]))
         assert 0.2 < float(np.std(alpha)) / label_sd < 1.5
         assert float(np.median(std)) < 3 * label_sd
@@ -435,9 +413,9 @@ class TestTheStdIsServedAndCalibrated:
         assert lo <= grade.calibration.z_var <= hi
 
     def test_the_std_is_measured_against_the_residual_not_the_raw_return(self) -> None:
-        """The std is a claim about the error of the number served, and the
-        number served predicts the residual. Against the raw return the same
-        std would read overconfident by the whole factor variance."""
+        """The served number predicts the residual; against the raw return its std would look
+        overconfident.
+        """
         world = _World(n_days=380, idio_sd=0.004)
         panel, _ = factor_residual_panel(
             _recipe(), world.panel(x=_oracle_x(world, noise=0.02)), PARAMS

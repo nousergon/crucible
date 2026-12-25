@@ -802,16 +802,14 @@ class TestChampionMutations:
         assert _read(v2, v1).met, "S's deferred champion row is the live, correct state"
 
     def test_a_deferral_that_has_cleared_is_unmet(self, v2: LocalStore, v1: LocalStore) -> None:
-        """`-I10961`: `migrate.history` ran `slots=("u","r")` and the deferral
-        had NO trigger. Once the deferred arm is registered and producing and
-        the pointer is still absent, the import is outstanding work and this
-        goes red."""
+        """Once the deferred arm is registered and producing and the pointer is
+        still absent, the seat is outstanding work and this goes red."""
         _put_register(v2, "s", ["stock_registry"])
         _put_produced(v2, "s", "stock_registry")
         clause = _read(v2, v1)
         assert not clause.met and not clause.unmeasurable
         assert "the deferral has CLEARED" in clause.detail
-        assert "migrate.history" in clause.detail
+        assert "crucible promote --slot s --revert-to" in clause.detail
 
 
 class TestParameterMutations:

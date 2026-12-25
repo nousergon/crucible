@@ -1,7 +1,7 @@
 """The `krepis` pin must carry the `openai` extra, or no box can make a call
 in that wire format.
 
-`alpha-engine-config-I10473`, measured 2026-09-10 on `i-0fcd1c9649a27aa62`,
+`alpha-engine-config-I10473`, measured 2026-09-10 on `i-00000000000000007`,
 release `ab8ed65`:
 
     FaultProbeFailure: fault_probe_outcome=routing_refusal: … Underlying

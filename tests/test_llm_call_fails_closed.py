@@ -1,36 +1,11 @@
-"""`crucible.llm.call` must FAIL when its preconditions are unmet — never
-complete a degraded, unrecorded call.
+"""`crucible.llm.call` fails when a krepis precondition is unmet, and never completes unrecorded.
 
-Normative source: `alpha-engine-config-I9986` deliverable 3 (`I9972`
-deliverable 4, `#9972`'s own measured facts). Two independent fail-closed
-behaviors live inside the installed `krepis` (0.59.50) and this package
-reaches both of them through `crucible.llm.call` — the one door — using the
-REAL `krepis.llm.LLMClient`, not the stub every other test in this package
-uses, because the whole point is to observe krepis's OWN precondition
-checks firing through this adapter rather than a stub that would swallow
-them by construction.
+These tests use the real `krepis.llm.LLMClient`, because a stub would hide its checks:
 
-1. **DLP scanning.** `krepis.llm.LLMClient._dlp_scan_request` runs before
-   every forwarded payload and fails closed
-   (`krepis.session_dlp.dlp_enabled()` is `True` by default) when the
-   gitleaks config chain does not resolve. `session_dlp.GITLEAKS_DIR` /
-   `GITLEAKS_CONFIG` are resolved ONCE, at import time, from
-   `KREPIS_GITLEAKS_DIR` and a short list of standard paths
-   (`krepis/session_dlp.py:108`) — so a test cannot make this deterministic
-   by setting an environment variable after import; it patches the two
-   already-resolved module globals directly, which is also what makes this
-   test pass identically on a laptop that DOES have a gitleaks config
-   provisioned (this one does, under `.llm-routing/`) and on a CI runner
-   that has none (`alpha-engine-config-I7913`, `I7660`).
-
-2. **The cost sink.** `krepis.cost_sink.default_sink_from_env` raises
-   `CostSinkConfigError` when exactly ONE of `KREPIS_COST_SINK_BUCKET` /
-   `KREPIS_COST_SINK_PREFIX` is set — deliberately, per `I5206` — and
-   returns `None` (no raise) when NEITHER is set, which is the "this
-   consumer deliberately wants no cost telemetry" case krepis treats as
-   legitimate. The gotcha named in this issue: a test that unsets ONE
-   variable to simulate "unconfigured" is testing the RAISE branch, not the
-   `None` branch; both are exercised below, separately.
+* DLP: with no gitleaks config the scan refuses. The config path is resolved at import, so the
+  tests patch the module globals, which also makes a laptop with a config behave like CI.
+* Cost sink: exactly one of the two variables set raises. With neither set krepis returns no
+  sink, which is legitimate.
 """
 
 from __future__ import annotations
@@ -81,19 +56,15 @@ def _body():
 
 
 class TestNoGitleaksConfigAndNoCostSinkVariables:
-    """Both preconditions absent at once — the exact shape `I9972` measured
-    on a fresh crucible-v2 spot box: neither the DLP config nor the cost
-    sink is provisioned there."""
+    """Neither the DLP config nor the cost sink is set up, as on a fresh spot box."""
 
     def test_the_call_raises_rather_than_completing(self, tmp_path, monkeypatch) -> None:
         import krepis.session_dlp as session_dlp
         from krepis.llm import LLMError
         from krepis.llm_config import ModelSpec
 
-        # Neither cost-sink variable set: krepis reads this as "no telemetry
-        # wanted" and returns a None sink WITHOUT raising
-        # (`default_sink_from_env`) — legitimate on its own. The missing
-        # gitleaks config is what must fail THIS call closed.
+        # With neither variable set krepis returns no sink without raising, so the missing gitleaks
+        # config is what must fail this call.
         monkeypatch.delenv("KREPIS_COST_SINK_BUCKET", raising=False)
         monkeypatch.delenv("KREPIS_COST_SINK_PREFIX", raising=False)
         monkeypatch.delenv("KREPIS_DLP_DISABLED", raising=False)
@@ -120,12 +91,10 @@ class TestNoGitleaksConfigAndNoCostSinkVariables:
 
 
 class TestHalfConfiguredCostSinkAlsoFailsClosed:
-    """The gotcha this issue names explicitly: unsetting ONE cost-sink
-    variable to simulate 'unconfigured' tests the RAISE
-    (`CostSinkConfigError`), not the legitimate `None` path both variables
-    absent produce. DLP is administratively disabled here so this test
-    isolates the cost-sink precondition rather than re-proving the one
-    above."""
+    """One cost-sink variable without the other raises `CostSinkConfigError`.
+
+    DLP is turned off here so that only the cost sink can fail.
+    """
 
     def test_exactly_one_cost_sink_variable_set_raises(self, tmp_path, monkeypatch) -> None:
         from krepis.cost_sink import CostSinkConfigError, reset_default_sink_for_tests

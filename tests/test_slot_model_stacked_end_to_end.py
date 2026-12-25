@@ -1,21 +1,7 @@
-"""A stacked M arm trains END TO END, through the production seam.
+"""A stacked M arm trains end to end through the production path, with nothing stubbed.
 
-The 2026-09-01 adversarial review of `crucible-PR28` found that
-`stack_prediction_columns` and `write_arm_predictions` had **zero production
-callers**: a well-formed stacked arm registered cleanly and then died in
-`train_arm` with `KeyError: feature 'predicted_alpha_base_raw' is not in this
-panel`. That is `alpha-engine-config-I9777` reproduced one frame later — the
-refusal moved from `FeatureLayerSource.panel()` to `FeaturePanel.column()`
-and the defect did not move at all.
-
-So this file drives the real path with no stubs anywhere: a real feature
-layer on disk, the real loader, the real `design_panel` seam, the real
-producer, and the real `train_arm`/`grade_arm`. Two arms, the second stacked
-on the first. If the wiring is ever removed again, this file fails at the
-line that trains, not at a line that asserts a call site exists.
-
-Dates are fixed literals derived from one pinned start session, never `today`
-arithmetic (AGENTS.md test discipline).
+A real feature layer, loader, `design_panel`, producer, `train_arm` and `grade_arm`, with the
+second arm stacked on the first. If the prediction columns are not wired in, training fails here.
 """
 
 from __future__ import annotations
@@ -50,15 +36,12 @@ from crucible.slots.model import (
 )
 from crucible.store import LocalStore
 
-#: The two catalogue columns the fixture arms declare. Real names from
-#: `crucible.features.CATALOG`, so the default catalogue the loader resolves
-#: is the one under test — a fixture catalogue would let a registration check
-#: pass against a registry production never sees.
+#: Real names from `crucible.features.CATALOG`, so registration is checked against the catalogue
+#: production uses.
 BASE_COLUMN = "momentum_20d_zscore"
 STACKED_COLUMN = "volatility_20d_ratio"
 
-#: 45 sessions from a pinned Monday. Weekends are dropped so the axis reads
-#: like a session axis; the panel's axis is the store's keys either way.
+#: Sessions from a pinned Monday, with weekends dropped.
 _START = dt.date(2026, 6, 1)
 _SESSIONS = 45
 _NAMES = ("AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH")
@@ -85,9 +68,8 @@ def layer(tmp_path):
         frame = pd.DataFrame(
             {
                 "ticker": list(_NAMES),
-                # A drifting positive price series, so forward returns are
-                # finite and non-constant rather than a flat block the
-                # trainability guard would (correctly) refuse.
+                # A drifting price, so forward returns are finite and not constant; the trainability
+                # guard refuses a flat block.
                 "close_raw": 100.0 + i * 0.5 + rng.normal(0.0, 1.0, len(_NAMES)),
                 BASE_COLUMN: rng.normal(0.0, 1.0, len(_NAMES)),
                 STACKED_COLUMN: rng.normal(1.0, 0.3, len(_NAMES)),
@@ -161,7 +143,7 @@ def _base_panel(layer, base, ctx=None):
 
 
 def _produce_base_history(layer, base, *, ctx):
-    """Fit `base` and write its cross-section for EVERY session on the panel."""
+    """Fit `base` and write its cross-section for every session on the panel."""
     panel = _base_panel(layer, base)
     fit = train_arm(base, panel, as_of=_sessions()[-1])
     written = [
@@ -172,11 +154,7 @@ def _produce_base_history(layer, base, *, ctx):
 
 class TestTheStackedArmTrains:
     def test_a_stacked_arm_trains_and_grades_through_the_seam(self, layer, recipes) -> None:
-        """The review's failing case, end to end, with nothing stubbed.
-
-        Before this wiring existed the last line of this test raised
-        `KeyError: feature 'predicted_alpha_base_raw' is not in this panel`.
-        """
+        """Without the wiring, the last line raises `KeyError` on the base's prediction column."""
         by_name, loaded = recipes
         ctx = _Ctx(layer)
         _, base_fit, written = _produce_base_history(layer, by_name["base"], ctx=ctx)
@@ -248,12 +226,10 @@ class TestTheGapCannotReopen:
     def test_a_panel_built_without_the_seam_names_the_seam_not_the_parquet_layer(
         self, layer, recipes
     ) -> None:
-        """The review's exact reproduction, now refused with an actionable message.
+        """A panel straight from `FeatureLayerSource.panel()` has no prediction columns.
 
-        A panel straight from `FeatureLayerSource.panel()` carries feature
-        columns only. Training on it used to raise `KeyError` about a missing
-        parquet column — sending an operator to the feature layer for a
-        column the feature layer can never produce.
+        The refusal must say so, not send an operator to the feature layer for a column it never
+        produces.
         """
         by_name, _ = recipes
         stacked = by_name["stacked"]
@@ -274,11 +250,8 @@ class TestTheGapCannotReopen:
     def test_a_base_arm_that_has_never_run_names_the_producer_and_the_command(
         self, layer, recipes
     ) -> None:
-        """Registration proves the base arm EXISTS; only the store knows it ran.
-
-        The review's second half of finding 1: a stacked arm over a long
-        window needs one base artifact per session, and nothing said whether
-        they existed. One refusal, with the count and the command.
+        """Registration proves the base arm exists, not that it ran: one refusal, with the count of
+        missing sessions and the command that fills them.
         """
         by_name, loaded = recipes
         with pytest.raises(BasePredictionsUnavailableError) as excinfo:
@@ -291,10 +264,7 @@ class TestTheGapCannotReopen:
             )
         message = str(excinfo.value)
         assert f"{_SESSIONS} of {_SESSIONS} panel session(s)" in message
-        # alpha-engine-config-I10696: the instruction is the RANGE job now.
-        # A per-session `experiment.run` loop is unreachable from the weekly
-        # cadence for a 504-session window, so naming it was an operator
-        # instruction nobody could follow.
+        # The range job: weekly `experiment.run` calls could never fill a 504-session window.
         assert "crucible experiment.backfill --slot m --arm base" in message
         assert "--run-mode replay" in message
 
@@ -322,7 +292,7 @@ class TestTheDeclaredNameBindsToTheArmActuallyRead:
     def test_another_arms_predictions_cannot_be_stacked_under_a_declared_base(
         self, layer, recipes
     ) -> None:
-        """The review's E3: `predicted_alpha_base_raw` carried a stranger's opinion."""
+        """A stacked column must not carry another arm's predictions."""
         by_name, loaded = recipes
         ctx = _Ctx(layer)
         _produce_base_history(layer, by_name["base"], ctx=ctx)
@@ -341,7 +311,7 @@ class TestTheDeclaredNameBindsToTheArmActuallyRead:
     def test_the_seam_derives_the_id_so_a_caller_cannot_supply_a_wrong_one(
         self, layer, recipes
     ) -> None:
-        """`design_panel` takes recipes, not ids — there is nothing to get wrong."""
+        """`design_panel` takes recipes, not ids."""
         by_name, loaded = recipes
         _produce_base_history(layer, by_name["base"], ctx=_Ctx(layer))
         panel = design_panel(
@@ -374,24 +344,17 @@ class TestTheDeclaredNameBindsToTheArmActuallyRead:
 
 
 class TestTheIntersectionReachesTheArtifactAndTheManifest:
-    """`alpha-engine-config-I10947` deliverables 1 and 2, on the real path.
-
-    A base model drops the rows whose features are null, so on any real
-    session it has an opinion on slightly fewer names than the panel carries.
-    Here one name is taken out of the base's cross-section for the served
-    session, and the two properties the ruling turns on are read off what the
-    production path actually wrote: the stacked arm published a cross-section
-    over the INTERSECTION, and the shortfall is a number on the manifest.
+    """When the base scores fewer names than the panel holds, the stacked arm publishes only the
+    names both have, and the shortfall is a number on the manifest.
     """
 
     @pytest.fixture
     def wide_ceiling_recipes(self, tmp_path):
-        """The same two arms, with a completeness ceiling this 8-name fixture
-        can express. One excluded name of eight is 12.5% — above the 10%
-        default `max_incomplete_row_ratio`, which on the real ~900-name panel
-        a three-name shortfall is nowhere near. The ceiling under test here is
-        the COVERAGE floor, so the unrelated one is widened rather than the
-        fixture being made to look like production."""
+        """The same two arms with a wider completeness ceiling.
+
+        One missing name of eight is 12.5%, over the 10% default `max_incomplete_row_ratio`. The
+        coverage floor is what these tests check, so the other limit is moved out of the way.
+        """
         arms = tmp_path / "wide" / "arms" / "m"
         _write_recipe(arms, "base", features=[BASE_COLUMN])
         _write_recipe(
@@ -409,10 +372,8 @@ class TestTheIntersectionReachesTheArtifactAndTheManifest:
         self, layer, wide_ceiling_recipes, monkeypatch
     ) -> None:
         by_name, loaded = wide_ceiling_recipes
-        # Eight names: one unscored name is a 12.5% shortfall, so the declared
-        # 0.90 floor would refuse a fixture that is fine in production (three
-        # names of nine hundred). The floor is moved, not bypassed — and the
-        # move is what shows the slot's declared value is the one being read.
+        # One unscored name of eight would trip the declared 0.90 floor. Moving the floor also shows
+        # that the slot's declared value is the one read.
         monkeypatch.setitem(SLOTS, "m", replace(SLOTS["m"], stacked_base_coverage_floor=0.80))
 
         ctx = _Ctx(layer)

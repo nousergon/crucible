@@ -1,9 +1,5 @@
-"""Grading: the I9745 shape, the control ordering, and replay determinism.
-
-These are the three claims the whole harness rests on. The first is the
-defect v1 shipped for months; the second is the only evidence the grader
-measures anything at all; the third is what makes a replay diff mean
-something.
+"""Grading: arms are scored independently, the planted and null controls prove the grader measures
+something, and a replay gives the same result.
 """
 
 from __future__ import annotations
@@ -47,8 +43,7 @@ from crucible.slots.grading import (
     write_cross_section_settled,
 )
 
-#: Enough decision dates that a 21-session horizon has settled for several of
-#: them by the cycle date, so the ladder has more than one rung.
+#: Enough dates that a 21-session horizon has settled for several of them by the cycle date.
 DECISION_DATES = 6
 HORIZON = 21
 
@@ -103,27 +98,21 @@ class TestScoreIsCountMatchedAgainstThePopulation:
         assert score == pytest.approx(0.10 - (0.10 + 0.05 - 0.05) / 3)
 
     def test_a_selection_with_nothing_settled_is_a_MISS_not_a_slot_failure(self) -> None:
-        """Rewritten (§11 risk 1). The previous assertion was
-        `pytest.raises(ValueError)`, which is true of any implementation that
-        refuses at all — including the one that took the whole slot down. The
-        claim under test is the DISTINCTION: an arm whose picks are all
-        unscoreable, against an intact population, is a miss."""
+        """An arm whose picks cannot be scored, against an intact population, is a miss for that arm
+        only.
+        """
         with pytest.raises(SelectionMissError) as exc:
             score_selection(("GONE",), ("A", "B", "C"), {"A": 0.1, "B": 0.2, "C": 0.0})
         assert "MISS" in str(exc.value)
         assert not isinstance(exc.value, PopulationIntegrityError)
 
     def test_an_unusable_population_is_compromised_inputs_not_a_miss(self) -> None:
-        """The other half. Every arm in the slot is benchmarked against the
-        population, so a population that cannot form a benchmark is a defect
-        in the cycle's shared inputs — plan §4.4, and it still fails the run."""
+        """Every arm is benchmarked against the population, so a broken one fails the whole run."""
         with pytest.raises(PopulationIntegrityError, match="not a benchmark"):
             score_selection(("A",), ("A",), {"A": 0.1})
 
     def test_the_population_is_judged_before_the_selection(self) -> None:
-        """Both conditions hold at once when the population has collapsed.
-        Reporting that as a miss would file broken inputs under "this arm had
-        nothing to say", which is the confusion policy §3 forbids."""
+        """When both fail, a miss would hide broken inputs behind "this arm had nothing to say"."""
         with pytest.raises(PopulationIntegrityError):
             score_selection(("GONE",), ("A",), {"A": 0.1})
 
@@ -137,13 +126,8 @@ class TestScoreIsCountMatchedAgainstThePopulation:
 
 class TestI9745NoCrossArmIntersection:
     def test_an_arm_with_no_shadow_does_not_null_another_arms_paired_figure(self) -> None:
-        """The v1 defect, reproduced as a shape and refuted.
-
-        `apply_cohort_intersection` recomputed every arm's figure over the
-        dates on which EVERY registered arm had scored. One arm with no
-        shadow at all emptied that intersection, and every other arm's
-        `topn_alpha_vs_champion` went null with `no_common_cohort` — including
-        arms that shared full history with the champion.
+        """Scoring only the dates every arm shares would let one arm with no shadow empty every
+        other arm's figure.
         """
         champion = ArmSeries(
             arm_id="u:champion:aaa", scores={"2026-08-03": 0.01, "2026-08-04": 0.02}
@@ -158,8 +142,7 @@ class TestI9745NoCrossArmIntersection:
         assert window.n_dates == 2
         assert window.mean_diff == pytest.approx(0.005)
 
-        # The starved arm is still SUPPLIED. Its presence must change nothing
-        # about the pair above — which is the whole of the fix.
+        # The starved arm is still supplied; its presence must not change the pair above.
         starved_window = pair_on_common_window(starved, champion, min_dates=1)
         assert not starved_window.measurable
         assert window.mean_diff == pytest.approx(0.005)
@@ -168,7 +151,7 @@ class TestI9745NoCrossArmIntersection:
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
         settings, decision_days = _seed_cycle(store, source, strategy_dir, cycle_date, tmp_path)
-        # Remove one arm's shadows entirely: the I9745 trigger.
+        # Remove one arm's shadows entirely.
         from crucible.slots.arms import load_arm_specs
 
         specs = load_arm_specs("u", strategy_dir=strategy_dir)
@@ -203,10 +186,7 @@ class TestI9745NoCrossArmIntersection:
             v for v in verdicts if v["arm_a"] in survivor_ids and v["arm_b"] in survivor_ids
         ]
         assert survivor_pairs, "the surviving arms must still be compared with each other"
-        # If the starved arm nulled them, this is alpha-engine-config-I9745 all over
-        # again: v1 recomputed every figure over the dates on which EVERY registered
-        # arm had scored, so one arm with no shadow emptied the lot. Historical
-        # citation, not a phase pointer (alpha-engine-config-I9839).
+        # An arm with no shadow must not empty the pairs between arms that did produce.
         assert all(v["n_dates"] > 0 for v in survivor_pairs), (
             "every pair between two arms that both produced must keep its own window."
         )
@@ -274,14 +254,9 @@ class TestControlArms:
 
 
 class TestLabelControl:
-    """§10.1 over the half of the grader the planted/null pair cannot see.
-
-    Both controls are generated from and scored against the same `returns`
-    mapping the real arms are scored against, so a defect in
-    :func:`forward_returns` moves planted and null identically and their
-    margin survives it. Reproduced before the fix: forcing a 5-session
-    horizon published a clean cycle at `control margin=0.025838, n_paired=6`
-    while every `verdict.json` in the run claimed `horizon_trading_days: 21`.
+    """The planted and null controls share the real arms' `returns`, so an error in
+    :func:`forward_returns` moves both alike and their margin cannot show it. These tests check
+    the labels themselves.
     """
 
     def test_the_two_label_constructions_agree_on_a_healthy_panel(self, source, cycle_date) -> None:
@@ -301,9 +276,7 @@ class TestLabelControl:
     def test_a_horizon_that_is_not_the_declared_one_voids_the_cycle(
         self, source, cycle_date
     ) -> None:
-        """The reproduced defect, at the unit: labels measured over 5 sessions
-        while the cycle declares 21. Before the fix the horizon was a literal
-        passed beside the returns, so nothing in the system could disagree."""
+        """Labels measured over 5 sessions must not be published by a cycle that declares 21."""
         panel = source.load_panel(end=cycle_date, lookback_days=1200)
         start = sessions_ending(cycle_date, HORIZON + 2)[0]
         short = forward_returns(panel, start=start, horizon_trading_days=5)
@@ -312,10 +285,9 @@ class TestLabelControl:
             assert_label_control(short, reference, slot="u", declared_horizon_trading_days=HORIZON)
 
     def test_a_corrupted_label_value_voids_the_cycle(self, source, cycle_date) -> None:
-        """The class where the session count is right and the NUMBERS are
-        wrong — a close paired with the wrong session, a pivot aggregating
-        duplicate rows. The planted/null margin is blind to it because both
-        controls read the corrupted mapping."""
+        """The session count is right but the numbers are wrong, which the control margin cannot
+        see.
+        """
         panel = source.load_panel(end=cycle_date, lookback_days=1200)
         start = sessions_ending(cycle_date, HORIZON + 2)[0]
         window = forward_returns(panel, start=start, horizon_trading_days=HORIZON)
@@ -351,12 +323,9 @@ class TestLabelControl:
     def test_a_mutated_label_horizon_fails_the_whole_grade_run(
         self, store, source, strategy_dir, cycle_date, tmp_path, monkeypatch
     ) -> None:
-        """The mutation harness's own case, driven through the real cycle.
-
-        Before the fix this published a clean cycle: `control margin` positive,
-        `n_paired=6`, verdicts written, pointer decided — and every verdict
-        claiming a 21-session horizon it had not measured. The run must now
-        FAIL rather than publish."""
+        """Through the real cycle: a wrong horizon must fail the run, not publish verdicts claiming
+        21 sessions.
+        """
         settings, _ = _seed_cycle(store, source, strategy_dir, cycle_date, tmp_path)
 
         from crucible.slots import cycle as cycle_module
@@ -379,15 +348,9 @@ class TestLabelControl:
     def test_a_verdict_states_the_horizon_THE_PANEL_actually_walked(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """The horizon on a verdict is checked against the panel, not against
-        the constant the test passed in.
-
-        The previous assertion — `verdict["horizon_trading_days"] == HORIZON`
-        — was true for any implementation, because that literal was written
-        straight through from the caller. Here the claim is falsifiable: the
-        artifact names the session its return settled at, and the count of
-        panel sessions between anchor and settle must equal the horizon it
-        claims."""
+        """Comparing with the constant passed in would pass for any implementation, so this counts
+        the panel sessions between the anchor and the settle date the verdict names.
+        """
         settings, decision_days = _seed_cycle(store, source, strategy_dir, cycle_date, tmp_path)
         run_job(
             "experiment.grade",
@@ -411,11 +374,8 @@ class TestLabelControl:
 
 
 class TestOneBrokenArmDoesNotTakeTheSlotDown:
-    """`I9757` defect 6: the `ChallengerShadowGapError` shape, one step later.
-
-    `score_selection` raised on an all-delisted selection and the `run_grade`
-    call site had no handler, so the raise propagated and the whole slot
-    failed: no arena cycle and no verdict for any healthy arm.
+    """One arm whose picks are all delisted must not stop the cycle and verdicts of the healthy
+    arms.
     """
 
     @staticmethod
@@ -448,9 +408,7 @@ class TestOneBrokenArmDoesNotTakeTheSlotDown:
             trading_day=cycle_date,
         )
 
-        # The miss is recorded as a miss — on a durable surface, named by arm
-        # and date. Policy §3: silent absence and a genuine zero must never
-        # render identically, and a gap in a series is silent absence.
+        # Recorded as a miss, by arm and date: a silent gap would look the same as a genuine zero.
         assert result["misses"] == {broken.arm_id: [day.isoformat()]}
         assert day.isoformat() not in result["unsettled"].get(broken.arm_id, []), (
             "a miss is not an unsettled horizon; the two are separate events"
@@ -475,10 +433,7 @@ class TestOneBrokenArmDoesNotTakeTheSlotDown:
     def test_a_population_that_cannot_form_a_benchmark_still_fails_the_slot(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """The distinction, from the other side. Making the failure survivable
-        must not make it silent: compromised inputs are a TASK FAILURE (plan
-        §4.4, Brian's 2026-08-29 ruling), never a miss and never a degraded
-        verdict."""
+        """Surviving one bad arm must not hide bad shared inputs: those fail the run."""
         from nousergon_lib.arena.engine import TrainingIntegrityError
 
         settings, decision_days = _seed_cycle(store, source, strategy_dir, cycle_date, tmp_path)
@@ -527,8 +482,7 @@ class TestReplayDeterminism:
         }
 
         assert first_verdicts == second_verdicts, "a replayed verdict must be byte-identical"
-        # `as_of` is the only thing that legitimately differs between two runs
-        # of the same cycle, and it does not: the artifact is keyed by it.
+        # Two runs of the same cycle also share `as_of`, because the artifact is keyed by it.
         assert (
             json.loads(first)["decision"]["champion"] == json.loads(second)["decision"]["champion"]
         )
@@ -536,22 +490,9 @@ class TestReplayDeterminism:
 
 
 class TestDryRunReachesTheArenaCycleWrite:
-    """`experiment.grade --dry-run` is a rehearsal, not a narration.
-
-    `alpha-engine-config-I10721`. The branch this replaces printed "would
-    call grade, score every settled cut and run the slot's arena cycle" and
-    returned 0 having opened nothing — the sentence-restating-its-own-source
-    shape `alpha-engine-config-I11012` removed from `experiment.run`,
-    surviving one handler over, in `crucible.track_a`.
-
-    It was the blindest instance of the class. `experiment.grade` is the only
-    writer of `arena/{slot}/{day}/arena_cycle.json`, and that artifact is
-    what `crucible.gate._clause_arms_all_scored` reads to decide whether every
-    registered arm was scored on a given day. So the one question an operator
-    brings to this flag before replaying historical sessions — "would
-    replaying this past day rewrite that day's arena cycle, or leave it as
-    the arc first wrote it?" — was the only question the flag could not
-    answer, and the one whose wrong answer costs a five-week calendar.
+    """`experiment.grade --dry-run` runs the real grade against a store that captures writes. It
+    must show whether replaying a past day would rewrite that day's `arena_cycle.json`, which the
+    gate reads to decide whether every arm was scored.
     """
 
     def test_a_dry_run_reaches_the_cycle_write_and_performs_none_of_it(
@@ -583,25 +524,18 @@ class TestDryRunReachesTheArenaCycleWrite:
         finally:
             end_capture()
 
-        # Nothing NEW landed: the rehearsal is structurally incapable of the
-        # write, per rule 1's `--dry-run` exception.
+        # Nothing new landed.
         assert sorted(store.list_keys()) == before
-        # ...and it REACHED it. This is the property the replay batch rests
-        # on, asserted rather than assumed: a replayed past session names
-        # that session's own arena cycle in the key set it would write, so a
-        # replay rewrites the cycle `arms_all_scored` grades.
+        # But the rehearsal reached the write: it names the past session's own arena cycle, so a
+        # real replay would rewrite it.
         assert arena_cycle_key("u", cycle_date.isoformat()) in ledger.keys
         assert any(key.startswith("runs/experiment.grade/") for key in ledger.keys)
 
     def test_the_rehearsal_fails_where_the_run_fails(
         self, store, source, strategy_dir, cycle_date, tmp_path
     ) -> None:
-        """A dry run over a store with no settled shadow RAISES.
-
-        The narration returned 0 here — the shape that let a rehearsal report
-        a clean run for a command that dies on its first real session
-        (`alpha-engine-config-I11012`, measured on `experiment.backfill`).
-        Nothing is seeded, so `grade` has nothing to grade.
+        """With nothing seeded there is nothing to grade, so the dry run must raise as the real run
+        would.
         """
         from crucible.store import begin_capture, end_capture
 
@@ -627,8 +561,7 @@ class TestDryRunReachesTheArenaCycleWrite:
         finally:
             end_capture()
 
-        # The failure is recorded the way a real failure is — the manifest is
-        # assembled through the ordinary write path and captured, not skipped.
+        # The failed manifest goes through the ordinary write path and is captured, not skipped.
         assert any(key.startswith("runs/experiment.grade/") for key in ledger.keys)
         assert arena_cycle_key("u", cycle_date.isoformat()) not in ledger.keys
 
@@ -708,19 +641,15 @@ class TestVerdictArtifacts:
         arm = load_arm_specs("u", strategy_dir=strategy_dir)[0]
         settled = decision_days[0].isoformat()
         verdict = json.loads(store.get_bytes(verdict_key(arm.arm_id, settled)))
-        # The horizon claim moved to
-        # `TestLabelControl::test_a_verdict_states_the_horizon_THE_PANEL_actually_walked`
-        # (§11 risk 1). Asserting it equals the constant this test passed in
-        # was true for any implementation, because the constant was written
-        # straight through to the artifact — which is the defect, not the test.
+        # The horizon is checked in
+        # `TestLabelControl::test_a_verdict_states_the_horizon_THE_PANEL_actually_walked`.
         assert verdict["benchmark"] == "population", "never SPY for a selection slot"
         assert isinstance(verdict["score_ratio"], float)
         assert dt.date.fromisoformat(verdict["trading_day"]) == decision_days[0]
 
 
 class TestSpearmanIC:
-    """`spearman_ic` — the formula `crucible.report`'s rank-IC rows reduce
-    over settled dates (alpha-engine-config-I9778)."""
+    """`spearman_ic`, the formula behind the rank-IC rows in `crucible.report`."""
 
     def _names(self, n: int) -> list[str]:
         return [f"T{i:02d}" for i in range(n)]
@@ -748,20 +677,18 @@ class TestSpearmanIC:
         assert spearman_ic(score, realized) is RankICSkip.TOO_FEW_NAMES
 
     def test_only_the_paired_intersection_counts_toward_the_floor(self) -> None:
-        """A ticker scored but never settled (or vice versa) is unpaired and
-        does not count toward `CROSS_SECTION_MIN_NAMES` — the same "absent is
-        absent" rule the rest of this module holds."""
+        """A ticker scored but not settled, or settled but not scored, does not count toward
+        `CROSS_SECTION_MIN_NAMES`.
+        """
         names = self._names(CROSS_SECTION_MIN_NAMES)
         score = {t: float(i) for i, t in enumerate(names)}
         realized = {t: float(i) for i, t in enumerate(names[:-1])}  # one short
         assert spearman_ic(score, realized) is RankICSkip.TOO_FEW_NAMES
 
     def test_tied_scores_are_degenerate_not_a_measured_zero(self) -> None:
-        """`alpha-engine-config-I9778` review, finding 1: every score tied (a
-        constant ranker) makes the correlation UNDEFINED, not `0.0`. Prior to
-        the fix this returned `(0.0, n)` and was counted as a real
-        observation — the exact mechanism the review used to turn a `WATCH`
-        row `GREEN` on a date that carried no information at all."""
+        """A constant ranker's correlation is undefined; returning 0.0 would count a date that
+        carried no information as an observation.
+        """
         names = self._names(CROSS_SECTION_MIN_NAMES)
         score = dict.fromkeys(names, 1.0)
         realized = {t: float(i) for i, t in enumerate(names)}
@@ -789,8 +716,7 @@ class TestSpearmanIC:
 
 
 class TestScoredCrossSection:
-    """`produce_cross_section`/`write_cross_section` — the produce-time half
-    of `shadow.v2` (alpha-engine-config-I9778)."""
+    """`produce_cross_section` and `write_cross_section`, the produce-time half of `shadow.v2`."""
 
     def test_produce_ranks_the_whole_population_not_only_top_n(
         self, store, source, strategy_dir, cycle_date, tmp_path
@@ -866,9 +792,9 @@ class TestSettleCrossSection:
 
 
 class TestCycleWritesShadowV2:
-    """The wiring inside `crucible.slots.cycle`: `run_produce` writes
-    `cross_section.json` beside `shadow.json`, and `run_grade` settles it
-    beside `verdict.json`, once its horizon settles."""
+    """`run_produce` writes `cross_section.json` beside `shadow.json`, and `run_grade` settles it
+    beside `verdict.json` once its horizon settles.
+    """
 
     def test_produce_writes_a_cross_section_for_every_shadow(
         self, store, source, strategy_dir, cycle_date, tmp_path

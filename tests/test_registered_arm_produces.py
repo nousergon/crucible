@@ -1,27 +1,8 @@
-"""Registered is not producing (`alpha-engine-config-I11030`).
+"""A registered arm must produce.
 
-Measured 2026-09-24, read-only against the v2 store. Three R arms are ACTIVE
-in `arms/r/register.jsonl` and have never written under `experiments/` or
-`arm_predictions/`: `scanner_predictor_direct` (filed 2026-07-13),
-`scanner_top20_predictor` (2026-07-20) and `thinktank_coverage`
-(2026-06-22). Every `experiment.run[r]` manifest refuses them BY NAME: each
-ranker reads a column the feature catalogue declares no producer for
-(`predicted_alpha_ratio`, `thinktank_rating_ratio`). Meanwhile
-`experiment.register[r]` read the same four recipes and refused none.
-
-Two halves, tested separately:
-
-* **the class.** A U/R recipe load applies the catalogue partition
-  `experiment.run` applies. A recipe reading a column nothing will produce
-  never registers. A recipe WAITING on a declared pending producer
-  (`crucible.features.PENDING_COLUMNS`) registers, which is what its ranker
-  says ("Registered now, servable when ..."), and the run still refuses it;
-* **the detector.** `every_registered_arm_produces` reads UNMET while an
-  ACTIVE, non-control registered arm has produced nothing past its slot's
-  settle window and waits on no declared producer. A waiting arm is named
-  with its producer and not counted mute (the 2026-09-24 ruling: the three
-  arms stay, parked on purpose). The wait lapses on its own the day the
-  catalogue produces the column.
+A recipe that reads a column nothing will produce never registers; one waiting on a declared
+pending producer does. `every_registered_arm_produces` reads UNMET while an active, non-control
+arm is silent past its window and waits on no declared producer.
 """
 
 from __future__ import annotations
@@ -47,9 +28,7 @@ from crucible.slots.cycle import ARM_REFUSED_METRIC, partition_by_catalog
 from crucible.slots.inputs import SlotUnservableError
 from crucible.store import LocalStore
 
-#: The read day of every clause below, and the day the arms are FILED on in
-#: the "mute" fixtures: 2026-07-13, 51 sessions earlier, is the live filing
-#: date of `scanner_predictor_direct`.
+#: The day every clause below reads, and a filing day 51 sessions earlier for the silent arms.
 AS_OF = dt.date(2026, 9, 23)
 FILED_LONG_AGO = "2026-07-13"
 FILED_LAST_WEEK = "2026-09-18"
@@ -86,8 +65,7 @@ THINKTANK = ("thinktank_coverage", "thinktank_rating_direct")
 
 @pytest.fixture
 def no_pending_producer(monkeypatch) -> None:
-    """`predicted_alpha_ratio` with no declared producer: the column is then
-    one nothing will ever materialise, which is the defect class."""
+    """`predicted_alpha_ratio` with no declared producer: a column nothing will ever produce."""
     monkeypatch.delitem(PENDING_COLUMNS, "predicted_alpha_ratio")
 
 
@@ -104,9 +82,9 @@ def producer_landed(monkeypatch) -> None:
 
 class TestRegistrationAppliesTheRunsPartition:
     def test_a_recipe_waiting_on_a_declared_producer_registers(self, store) -> None:
-        """Its ranker reads "Registered now, servable when the M slot
-        materializes predicted_alpha_ratio (track B)". The release declares
-        it, so it registers, and the load says what it waits on."""
+        """The release declares the missing column's producer, so the arm registers and the load
+        says what it waits on.
+        """
         _seed(store, PRODUCIBLE, PENDING, THINKTANK)
         load = load_registrable_recipes("r", store=store)
         assert set(load.names) == {
@@ -155,8 +133,7 @@ class TestRegistrationAppliesTheRunsPartition:
     def test_a_slot_whose_every_recipe_is_refused_raises_never_loads_empty(
         self, store, no_pending_producer
     ) -> None:
-        """The module's rule 5: an empty load reads like a slot whose arms
-        were all already registered."""
+        """An empty load would look like a slot whose arms were all registered already."""
         _seed(store, PENDING)
         with pytest.raises(SlotUnservableError):
             load_registrable_recipes("r", store=store)
@@ -173,10 +150,10 @@ class TestRegistrationAppliesTheRunsPartition:
 
 
 def _register(store: LocalStore, *, filed_on: str, names: tuple[str, ...]) -> list[str]:
-    """Register ``names`` (plus the slot's controls) the way the arms were
-    registered live: straight into the register, whether or not the run can
-    produce them. Loaded with the partition bypassed on purpose, because the
-    live rows predate it."""
+    """Register ``names`` and the slot's controls straight into the register.
+
+    The producibility check is bypassed on purpose: the live rows predate it.
+    """
     from crucible.slots import get_slot
     from crucible.slots.arms import load_arm_specs
 
@@ -192,8 +169,8 @@ def _produce(store: LocalStore, arm_id: str, day: str = "2026-09-18") -> None:
     store.put_bytes(f"{experiments_prefix(arm_id)}{day}/shadow.json", b"{}")
 
 
-#: `SILENCE_SESSIONS` (10) trading sessions before `AS_OF`, and one more.
-#: Labor Day (2026-09-07) is not a session, so these are not calendar offsets.
+#: `SILENCE_SESSIONS` (10) trading sessions before `AS_OF`, and one more. Labor Day is not a
+#: session, so these are not calendar offsets.
 TEN_SESSIONS_AGO = "2026-09-09"
 ELEVEN_SESSIONS_AGO = "2026-09-08"
 
@@ -207,9 +184,9 @@ def _clause(store: LocalStore, monkeypatch):
 
 class TestTheDetector:
     def test_a_registered_arm_mute_past_its_window_reads_unmet(self, store, monkeypatch) -> None:
-        """A recipe the run CAN produce, registered and silent. Controls are
-        skipped: they are scored, not produced, and a clause that demanded
-        their output would be red over the harness's own design."""
+        """A producible arm that stays silent. Controls are skipped: they are scored, not
+        produced.
+        """
         _seed(store, PRODUCIBLE, PENDING)
         quant, scanner = _register(
             store, filed_on=FILED_LONG_AGO, names=("no_agent_quant", "scanner_predictor_direct")
@@ -224,7 +201,7 @@ class TestTheDetector:
     def test_an_arm_waiting_on_a_declared_producer_is_named_not_mute(
         self, store, monkeypatch
     ) -> None:
-        """The live state on 2026-09-24: three R arms parked on purpose."""
+        """An arm parked on a declared producer is named but not counted as silent."""
         _seed(store, PRODUCIBLE, PENDING, THINKTANK)
         quant, scanner, thinktank = _register(
             store,
@@ -255,8 +232,7 @@ class TestTheDetector:
     def test_the_wait_lapses_once_the_catalogue_produces_the_column(
         self, store, monkeypatch, producer_landed
     ) -> None:
-        """The other direction: the waiver is tied to a column the catalogue
-        LACKS, so it lapses by itself, and a still-silent arm is mute."""
+        """Once the column exists the wait ends by itself, and a silent arm is a finding."""
         _seed(store, PRODUCIBLE, PENDING)
         quant, scanner = _register(
             store, filed_on=FILED_LONG_AGO, names=("no_agent_quant", "scanner_predictor_direct")
@@ -270,8 +246,7 @@ class TestTheDetector:
     def test_a_column_with_no_declared_producer_earns_no_wait(
         self, store, monkeypatch, no_pending_producer
     ) -> None:
-        """No arm can declare itself waiting: without a declared producer for
-        the column it lacks, a silent arm is mute."""
+        """An arm cannot declare itself waiting; the column needs a declared producer."""
         _seed(store, PRODUCIBLE, PENDING)
         quant, scanner = _register(
             store, filed_on=FILED_LONG_AGO, names=("no_agent_quant", "scanner_predictor_direct")
@@ -282,8 +257,7 @@ class TestTheDetector:
         assert "1 registered arm(s) MUTE" in clause.detail and scanner in clause.detail
 
     def test_an_arm_no_recipe_in_force_hashes_to_earns_no_wait(self, store, monkeypatch) -> None:
-        """The wait is read off the recipe the arm id is the hash of. An arm
-        whose recipe was since edited cannot borrow its successor's wait."""
+        """An arm whose recipe was edited cannot borrow the new recipe's wait."""
         _seed(store, PRODUCIBLE, PENDING)
         quant, scanner = _register(
             store, filed_on=FILED_LONG_AGO, names=("no_agent_quant", "scanner_predictor_direct")
@@ -342,8 +316,7 @@ class TestTheDetector:
         assert f"{quant} (3/21)" in clause.detail
 
     def test_a_retired_arm_is_not_held_to_it(self, store, monkeypatch) -> None:
-        """Deliverable 4: an arm that will never produce says so with a
-        `retired` event, and then it is no longer mute."""
+        """A `retired` event ends the obligation to produce."""
         _seed(store, PRODUCIBLE, PENDING)
         quant, scanner = _register(
             store, filed_on=FILED_LONG_AGO, names=("no_agent_quant", "scanner_predictor_direct")
@@ -371,8 +344,7 @@ class TestTheDetector:
         assert clause.unmeasurable and not clause.met
 
     def test_no_arm_registered_anywhere_is_unmeasurable_never_met(self, store, monkeypatch) -> None:
-        """Every register absent: a clause over zero arms read nothing, and
-        MET over an empty denominator is the vacuous pass."""
+        """A clause over zero arms measured nothing."""
         clause = _clause(store, monkeypatch)
         assert clause.unmeasurable and not clause.met
         assert "zero arms" in clause.detail
@@ -382,11 +354,9 @@ class TestTheDetector:
 
 
 class TestProducedOnceIsNotProducing:
-    """`alpha-engine-config-I12539`. The predicate was "ever produced", so an
-    arm that wrote once and then went silent read produced forever: two
-    stacked M arms last wrote on 2026-09-25 and 2026-08-12, every weekly run
-    refused them, and this clause stayed MET. An ACTIVE arm whose NEWEST
-    output is more than `SILENCE_SESSIONS` sessions old now reads mute."""
+    """An arm whose newest output is more than `SILENCE_SESSIONS` sessions old is silent, even
+    though it once produced.
+    """
 
     def test_the_fixture_dates_are_the_declared_threshold(self) -> None:
         assert gate_module.SILENCE_SESSIONS == 10
@@ -415,8 +385,7 @@ class TestProducedOnceIsNotProducing:
         assert "0 mute" in clause.detail
 
     def test_the_newest_output_under_either_prefix_counts(self, store, monkeypatch) -> None:
-        """An M arm's daily output is `arm_predictions/{arm}/{day}.json`; the
-        old `experiments/` session does not make it silent."""
+        """A recent `arm_predictions/` file counts even if the `experiments/` one is old."""
         _seed(store, PRODUCIBLE)
         (quant,) = _register(store, filed_on=FILED_LONG_AGO, names=("no_agent_quant",))
         _produce(store, quant, "2026-08-12")
@@ -454,8 +423,7 @@ class TestProducedOnceIsNotProducing:
         assert f"{scanner} waits on predicted_alpha_ratio" in clause.detail
 
     def test_read_production_keeps_its_meaning(self, store) -> None:
-        """The migration admission rule and the carry-over clause still ask
-        "ever": an arm silent for months has produced."""
+        """The carry-over clause still asks whether an arm has ever produced."""
         arm = "r:no_agent_quant:0123456789ab"
         _produce(store, arm, "2026-03-02")
         assert read_production(store, arm).produced is True

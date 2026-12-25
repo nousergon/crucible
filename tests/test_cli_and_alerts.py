@@ -16,7 +16,7 @@ import datetime as dt
 import pytest
 
 from crucible.alerts import PAGE_CONDITIONS, Page, dedup_key
-from crucible.cli import HANDLERS, JOBS, NON_JOB_HANDLERS, build_parser, main, resolve_date
+from crucible.cli import HANDLERS, JOBS, build_parser, main, resolve_date
 from crucible.data.point_in_time import UnavailablePointInTimeSource
 
 FRIDAY = dt.date(2026, 8, 28)
@@ -194,7 +194,6 @@ class TestJobSurface:
             # ruled bench record. Never scheduled, for the reason `holdout`
             # gives — benching a slot is a human ruling.
             "bench",
-            "migrate.history",
             "release.pin",
             # alpha-engine-config-I9898: the repair for a release published
             # before I9787's write-time Object Lock fix.
@@ -266,15 +265,8 @@ class TestJobSurface:
             build_parser().parse_args([])
 
     def test_every_job_has_a_handler(self) -> None:
-        """A job with no handler, or a handler with no job, fails here.
-
-        `NON_JOB_HANDLERS` is the one named exception: a handler wired into
-        `HANDLERS` for a repair tool that patches an existing document rather
-        than writing a new `run_manifest.v2` (`migrate.code_sha`,
-        alpha-engine-config-I10626) and so deliberately claims no `JOBS`
-        slot. Only names listed there are exempt — anything else missing
-        from `JOBS` still fails this assertion."""
-        assert set(HANDLERS) - NON_JOB_HANDLERS == set(JOBS)
+        """A job with no handler, or a handler with no job, fails here."""
+        assert set(HANDLERS) == set(JOBS)
 
 
 class TestDateResolution:
@@ -495,9 +487,9 @@ class TestDryRunNeverWrites:
     relying on the store guard alone keep passing. Any exception at all is a
     test failure, not a swallowed pass.
 
-    Five jobs are excluded, each for a stated reason rather than silently:
+    Four jobs are excluded, each for a stated reason rather than silently:
     `experiment.new` needs a synced strategy tree with real arm
-    recipes; `migrate.history` needs seeded v1 sources; `smoke` needs a
+    recipes; `smoke` needs a
     published release publishing through `crucible.deploy`'s own flow;
     `release.lock` is S3-only (`apply_release_retention` refuses a
     `LocalStore` outright) and is covered instead, against a fake S3 client,
@@ -607,7 +599,6 @@ class TestDryRunNeverWrites:
             "against a seeded LocalStore, by tests/test_experiment_register.py::"
             "TestDryRun::test_a_dry_run_reports_the_diff_and_writes_nothing"
         ),
-        "migrate.history": "needs seeded v1 sources",
         "release.pin_request": (
             "refuses on a fresh store by design -- a request for a sha with no published "
             "wheel is refused before anything is written; its dry-run property (the "

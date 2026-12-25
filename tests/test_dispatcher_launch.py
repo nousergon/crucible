@@ -94,11 +94,11 @@ def test_a_started_job_without_a_record_looks_like_one_never_due(dispatcher) -> 
 
 
 def test_a_job_that_must_outlive_spot_gets_spot(dispatcher) -> None:
-    dispatcher.start("migrate.history", market="on-demand")
+    dispatcher.start("experiment.backfill", market="on-demand")
     assert dispatcher.aws.requests("create_fleet") == []
     assert len(dispatcher.aws.requests("run_instances")) == 1
     with pytest.raises(ValueError, match="market must be"):
-        dispatcher.start("migrate.history", market="ondemand")
+        dispatcher.start("experiment.backfill", market="ondemand")
 
 
 @pytest.mark.parametrize("fleet_errors", [[], NO_CAPACITY])

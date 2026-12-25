@@ -1,44 +1,23 @@
-"""Where the store, the strategy tree and the price source come from.
+"""Where the store, the strategy tree and the price source come from (plan §4.11, §4.12, principle
+8).
 
-Normative source: plan §4.11 ("`alpha-engine-config/strategy/` is config, not
-code"), §4.12, and principle 8.
+**No literal bucket, prefix or path appears anywhere in the package**, because this repository is
+public. Each value has one resolution order: explicit argument, then environment variable, then
+the declared default:
 
-**No literal bucket, prefix or path appears anywhere else in the package.**
-The CloudFormation template that creates the v2 bucket lands with track C;
-until it does, the bucket is an assumption recorded on
-`alpha-engine-config-I9757` (the store bucket named there, prefix `crucible/`)
-and resolved only through `CRUCIBLE_STORE_URI` / `--store` — never a literal
-in this package, which goes PUBLIC at phase-1 exit (`crucible/AGENTS.md`
-Visibility). It lives HERE, in one declared adapter, so the track-C change is
-a one-line edit rather than a grep across the tree.
+* the **store** (`--store` / ``CRUCIBLE_STORE``): an ``s3://bucket/prefix`` URI or a directory
+  path;
+* the **strategy tree** (``--strategy-dir`` / ``CRUCIBLE_STRATEGY_DIR``): a checkout; absent,
+  arms are read from the store under ``strategy/current/``, which is what a spot instance sees;
+* the **ArcticDB bucket** (``CRUCIBLE_ARCTIC_BUCKET``): the production price source;
+* the **declared universe** (``CRUCIBLE_UNIVERSE_URI``): the document the data jobs measure
+  coverage against without ``--symbols`` (:mod:`crucible.data.universe`);
+* the **CloudTrail archive** (``CRUCIBLE_CLOUDTRAIL_ARCHIVE``): what the autonomy gate reads;
+* the **stack name** (``CRUCIBLE_STACK``): the CloudFormation stack the tag audit and
+  `crucible.autonomy.machine_principals` both read.
 
-Three things are resolved, and each has exactly one resolution order —
-explicit argument, then environment variable, then the declared default:
-
-* the **store** (`--store` / ``CRUCIBLE_STORE``), an ``s3://bucket/prefix``
-  URI or a directory path;
-* the **strategy tree** (``--strategy-dir`` / ``CRUCIBLE_STRATEGY_DIR``), a
-  checkout of ``alpha-engine-config/strategy/`` when running from a laptop;
-  absent, arms are read from the store under ``strategy/current/``, which is
-  what a spot instance sees;
-* the **ArcticDB bucket** (``CRUCIBLE_ARCTIC_BUCKET``), the production price
-  source's backing bucket;
-* the **declared universe** (``CRUCIBLE_UNIVERSE_URI``), the document the
-  data jobs measure coverage against when ``--symbols`` is not given — see
-  :mod:`crucible.data.universe` for the two accepted shapes and why a
-  source-derived denominator is refused;
-* the **CloudTrail archive** (``CRUCIBLE_CLOUDTRAIL_ARCHIVE``), an
-  ``s3://bucket/prefix`` URI the autonomy gate reads human-originated mutating
-  calls from (§11 risk 8);
-* the **stack name** (``CRUCIBLE_STACK``), the CloudFormation stack whose
-  resources must all carry `system=crucible-v2` (§11 risk 7). The same name
-  is what `crucible.autonomy.machine_principals` lists `AWS::IAM::Role`
-  resources from to derive the §11 risk 8 allowlist
-  (`alpha-engine-config-I10307`) — one resolved name, read by both.
-
-A resolution that fell through to a default says so in
-:attr:`Settings.origins`, so `explain` can report *why* a run read what it
-read (principle 1) instead of only what it read.
+:attr:`Settings.origins` records where each value came from, so `explain` can report *why* a run
+read what it read.
 """
 
 from __future__ import annotations
@@ -78,113 +57,56 @@ __all__ = [
     "store_from_uri",
 ]
 
-#: **There is no default store, deliberately.** An earlier revision defaulted
-#: to a production research bucket, which contradicted `store.open_store`'s own
-#: refusal — "a job that wrote to production because a flag was missing is
-#: noticed once" — and meant `crucible experiment.grade --slot r --dry-run`
-#: with no `--store` wrote verdicts, the arm register, the arena cycle and
-#: ledger rows into that bucket. The resolution now falls through to `None`,
-#: and :meth:`Settings.store` refuses with the same message `open_store` uses,
-#: so the two entry points agree.
+#: **There is no default store, deliberately**: a job must not write to production because a flag
+#: was missing. :meth:`Settings.store` refuses with the same message `open_store` uses.
 DEFAULT_STORE_URI: str | None = None
 
-#: The ArcticDB store is a v1 asset v2 READS and never writes to from a
-#: laptop (the standing in-region rule). **No default, deliberately**
-#: (`alpha-engine-config-I9906` finding 3): the bucket name is an
-#: infrastructure identifier `crucible/AGENTS.md` (Visibility) forbids in this
-#: repo, which goes PUBLIC at phase-1 exit. Set `CRUCIBLE_ARCTIC_BUCKET`;
-#: `ArcticPriceSource.__init__` raises on an empty bucket rather than reaching
-#: S3 with one — same shape as `DEFAULT_CLOUDTRAIL_ARCHIVE` below.
+#: **No default, deliberately**: the bucket name is an infrastructure identifier this public
+#: repository may not hold. `ArcticPriceSource.__init__` raises on an empty bucket.
 DEFAULT_ARCTIC_BUCKET = ""
 
-#: The declared universe the data jobs grade coverage against when
-#: `--symbols` is absent — a membership document or a pointer to one
-#: (`crucible.data.universe`). **No default, deliberately**, for the same two
-#: reasons as `DEFAULT_ARCTIC_BUCKET`: the value is an `s3://` URI into a
-#: bucket this public-at-phase-1 tree may not name, and an empty value must
-#: keep producing `UndeclaredUniverseError` rather than a guessed document.
-#: Measured 2026-09-04: every scheduled `data.daily` failed on exactly that
-#: refusal because nothing on a schedule can type a 903-name `--symbols`.
+#: **No default, deliberately**: the value is an `s3://` URI this public repository may not hold,
+#: and an empty one must keep producing `UndeclaredUniverseError` rather than a guessed document.
 DEFAULT_UNIVERSE_URI = ""
 
-#: The strategy tree's home inside the store. `current` is a pointer prefix,
-#: not a mutable directory: a strategy change is a sync of a new tree, and
-#: the run manifest records that tree's hash as an input.
+#: The strategy tree's home inside the store. `current` is a pointer prefix: a strategy change syncs
+#: a new tree, and the run manifest records that tree's hash as an input.
 STRATEGY_PREFIX = "strategy/current"
 
-#: The CloudFormation stack the tag audit reads (§11 risk 7). One name, here,
-#: so the audit carries no literal and a second account is one variable.
+#: The CloudFormation stack the tag audit reads. One name, here, so a second account is one
+#: variable.
 DEFAULT_STACK_NAME = "crucible-v2"
 
-#: The environment variable :data:`DEFAULT_CLOUDTRAIL_ARCHIVE` falls back
-#: from, named once so `crucible.gate.GATE_REQUIRED_ENV`
-#: (`alpha-engine-config-I10492`) cannot drift from the literal `_resolve`
-#: reads below.
+#: Named once, so `crucible.gate.GATE_REQUIRED_ENV` cannot drift from what `_resolve` reads.
 CLOUDTRAIL_ARCHIVE_VAR = "CRUCIBLE_CLOUDTRAIL_ARCHIVE"
 
-#: The CloudTrail archive the autonomy gate reads (§11 risk 8). Empty by
-#: default and NOT a guess: the account had no trail at all when this was
-#: written, and a plausible-looking bucket name here would have produced a
-#: `NoSuchBucket` that reads like a permissions problem rather than the honest
-#: answer, which is that the archive does not exist yet. `crucible.autonomy`
-#: raises `ArchiveMissingError` on an empty value.
-#:
-#: **This default is why `crucible gate`/`crucible gate.close` refuse at
-#: startup when `CRUCIBLE_CLOUDTRAIL_ARCHIVE` is unset**
-#: (`crucible.gate.missing_required_env`, `alpha-engine-config-I10492`): an
-#: empty value here reads as a clean UNMEASURABLE from phase 2's
-#: `zero_human_mutating_calls` clause, indistinguishable from a real archive
-#: read that failed — so a laptop session missing this var was writing that
-#: same string over a correct CI reading. The refusal happens before this
-#: default is ever reached.
+#: Empty, and NOT a guess: `crucible.autonomy` raises `ArchiveMissingError` on it. `crucible gate`
+#: and `gate.close` refuse at startup when the variable is unset
+#: (`crucible.gate.missing_required_env`), so a laptop without it cannot overwrite a correct reading
+#: with UNMEASURABLE.
 DEFAULT_CLOUDTRAIL_ARCHIVE = ""
 
-#: The environment variable naming the per-calendar-day CloudTrail result
-#: cache (`crucible.autonomy.configured_day_cache`, `alpha-engine-config-I11792`).
+#: Names the per-day CloudTrail result cache (`crucible.autonomy.configured_day_cache`).
 CLOUDTRAIL_DAY_CACHE_VAR = "CRUCIBLE_CLOUDTRAIL_DAY_CACHE"
 
-#: Empty by default: no cache, the uncached archive read exactly. Set per
-#: WORKFLOW, never defaulted, because each scheduled identity may write only
-#: its own prefix — the board caches under the `board/` prefix it already
-#: owns — and a cache one identity writes must not become another's grading
-#: input. An `s3://bucket/prefix` URI.
+#: Empty: no cache. An `s3://bucket/prefix` URI, set per WORKFLOW and never defaulted, because a
+#: cache one identity writes must not become another's grading input.
 DEFAULT_CLOUDTRAIL_DAY_CACHE = ""
 
-#: The SSM parameter name `crucible.iac_conformance.declared_inventory_from_ssm`
-#: reads the plan's own declared IaC inventory from — comparison (b),
-#: `alpha-engine-config-I10418`. **No default, deliberately**, same shape as
-#: `DEFAULT_CLOUDTRAIL_ARCHIVE`: this is an infrastructure identifier this
-#: tree may not guess, and an operator sets it once, by hand, independently
-#: of any `aws cloudformation deploy` — see that module's docstring for why
-#: the declared inventory must live outside the template it is checked
-#: against. Empty means UNMEASURABLE, never "zero roles declared".
+#: The SSM parameter `crucible.iac_conformance.declared_inventory_from_ssm` reads. **No default,
+#: deliberately**: an infrastructure identifier, set by an operator outside the template it is
+#: checked against. Empty means UNMEASURABLE, never "zero roles declared".
 DEFAULT_IAC_DECLARED_INVENTORY_PARAM = ""
 
-#: The fleet console's base URL (`policy-console`), where the board's rows are
-#: rendered as Decision entities at a STABLE address — the durable replacement
-#: for the presigned board link the morning report otherwise carries
-#: (`alpha-engine-config-I9926`). Empty by default, deliberately: a hostname is
-#: an infrastructure identifier this tree carries none of (it goes public at
-#: phase-1 exit), and an unset value means the report falls back to the
-#: presigned page and SAYS so, rather than linking a console that may not have
-#: the board yet. Set `CRUCIBLE_CONSOLE_URL`, scheme and host, no trailing slash.
+#: The fleet console's base URL, scheme and host with no trailing slash. Empty by default because a
+#: hostname is an infrastructure identifier; unset, the morning report links the presigned page and
+#: SAYS so.
 DEFAULT_CONSOLE_URL = ""
 
-#: `alpha-engine-config-I10416`, §11 row 9: the CloudTrail `eventName`s the
-#: standing monthly autonomy count EXCLUDES even though they are human-
-#: originated and mutating — IB Gateway paper re-auth, privileged SSO
-#: actions, rulings on holdout unseal and trader release pin. Empty by
-#: default, deliberately: the exclusion list is declared in CONFIG (the issue's own words), never a
-#: Python literal in this public-at-phase-1-exit tree, so widening it is one
-#: `gh variable set` an operator can audit rather than a code change that
-#: could quietly grow to cover an unreviewed action. A name here is an AWS
-#: CloudTrail `eventName` — not a resource identifier — so it carries no
-#: bucket, ARN or account number and is safe to publish.
-#:
-#: `crucible.autonomy.count_operator_actions`'s ``reserved`` filters on this
-#: set AFTER the machine-principal allowlist — an event both a machine
-#: principal made AND a reserved name is already excluded by the first test,
-#: so the two never double-count.
+#: The CloudTrail `eventName`s the monthly autonomy count EXCLUDES although they are human and
+#: mutating (§11 row 9). Empty by default and set in CONFIG, so widening the list is auditable and
+#: not a literal here. Applied after the machine-principal allowlist
+#: (`crucible.autonomy.count_operator_actions`).
 DEFAULT_AUTONOMY_RESERVED_EVENTS = ""
 
 
@@ -192,76 +114,42 @@ DEFAULT_AUTONOMY_RESERVED_EVENTS = ""
 class Settings:
     """One resolved configuration, with the provenance of every value."""
 
-    #: `None` when nothing resolved it. Not an error at resolution time — a
-    #: `crucible report --help` or an LLM-cap lookup needs no store — but
-    #: :meth:`store` refuses, so the failure lands where the write would.
+    #: `None` when nothing resolved it. Not an error at resolution time, because some commands need
+    #: no store; :meth:`store` refuses instead.
     store_uri: str | None
     arctic_bucket: str
     strategy_dir: Path | None
-    #: See :data:`DEFAULT_UNIVERSE_URI`. Read by `crucible.track_a` for the
-    #: three data jobs; empty means "nothing declared", and the job refuses.
+    #: See :data:`DEFAULT_UNIVERSE_URI`. Empty means the data jobs refuse.
     universe_uri: str = DEFAULT_UNIVERSE_URI
     cloudtrail_archive: str = DEFAULT_CLOUDTRAIL_ARCHIVE
     #: See :data:`DEFAULT_CLOUDTRAIL_DAY_CACHE`. Empty means no cache.
     cloudtrail_day_cache: str = DEFAULT_CLOUDTRAIL_DAY_CACHE
     stack_name: str = DEFAULT_STACK_NAME
-    #: See :data:`DEFAULT_IAC_DECLARED_INVENTORY_PARAM`. Read by
-    #: `crucible.iac_conformance.declared_inventory_from_ssm`.
+    #: See :data:`DEFAULT_IAC_DECLARED_INVENTORY_PARAM`.
     iac_declared_inventory_param: str = DEFAULT_IAC_DECLARED_INVENTORY_PARAM
-    #: `alpha-engine-config-I9926` — see :data:`DEFAULT_CONSOLE_URL`. Read by
-    #: `crucible.morning`; nothing else in this tree links out.
+    #: See :data:`DEFAULT_CONSOLE_URL`. Read by `crucible.morning` only.
     console_url: str = DEFAULT_CONSOLE_URL
-    #: See :data:`DEFAULT_AUTONOMY_RESERVED_EVENTS`. A tuple of CloudTrail
-    #: `eventName`s, resolved from a comma-separated `CRUCIBLE_AUTONOMY_
-    #: RESERVED_EVENTS`; empty means no reservation, not "unmeasured" —
-    #: `crucible.autonomy.count_operator_actions` treats an empty set as a
-    #: normal, valid (if narrow) exclusion list rather than raising, unlike
-    #: :attr:`cloudtrail_archive`, whose empty default IS a refusal to guess
-    #: a bucket. The two default to the empty string/tuple for unrelated
-    #: reasons and must not be read as the same kind of "unset".
+    #: See :data:`DEFAULT_AUTONOMY_RESERVED_EVENTS`. Resolved from a comma-separated variable. Empty
+    #: is a valid exclusion list, unlike an empty :attr:`cloudtrail_archive`, which is refused.
     autonomy_reserved_events: tuple[str, ...] = ()
     origins: dict[str, str] = field(default_factory=dict)
-    #: The per-weekly-run LLM spend ceiling, in USD (plan §2 row 3). Declared
-    #: HERE, in config, rather than at a call site: a ceiling that lives beside
-    #: the code it bounds is one that moves whenever that code is edited.
-    #: `crucible.llm.SpendCap` refuses the call that would cross it, before the
-    #: provider is reached, and the run fails rather than overspending.
+    #: The per-weekly-run LLM spend ceiling, in USD (plan §2 row 3). `crucible.llm.SpendCap` refuses
+    #: the call that would cross it before the provider is reached.
     llm_cap_usd: float = DEFAULT_LLM_CAP_USD
-    #: `alpha-engine-config-I9778`/`alpha-engine-config-I9823`: whether
-    #: :data:`~crucible.llm.DEFAULT_LLM_CAP_USD` traces back to a phase-5
-    #: cost-sink measurement — nothing else. Tracks
-    #: `crucible.llm.DEFAULT_LLM_CAP_USD_MEASURED` exactly, and ONLY that: an
-    #: operator override (`--llm-cap-usd` or `CRUCIBLE_LLM_CAP_USD`) does not
-    #: flip it, on either value. The review that opened I9823 found the prior
-    #: shape — `origins["llm_cap_usd"] != "default" or
-    #: DEFAULT_LLM_CAP_USD_MEASURED` — let a caller re-declare the identical
-    #: $5.00 default through the env var and have it read back as "measured";
-    #: an assertion is not a measurement, and conflating the two made the
-    #: flag flippable by anyone who could set an env var. Provenance of an
-    #: operator override is already recorded, verbatim, in
-    #: ``origins["llm_cap_usd"]`` (``"argument"`` / ``"environ:..."`` /
-    #: ``"default"``) — nothing here needed a second, weaker channel to carry
-    #: the same fact.
+    #: Tracks `crucible.llm.DEFAULT_LLM_CAP_USD_MEASURED`, and ONLY that: whether the default comes
+    #: from a measured cost. An operator override never flips it, because an assertion is not a
+    #: measurement; the override's provenance is in ``origins["llm_cap_usd"]``.
     llm_cap_usd_measured: bool = False
-    #: alpha-engine-config-I9922. Set from `--dry-run` at resolution
-    #: (`track_a._settings`), so every track-A handler's store is read-only
-    #: without each of the eight handlers threading the flag individually —
-    #: one field on the object every one of them already carries.
+    #: Set from `--dry-run` at resolution, so every handler's store is read-only without threading
+    #: the flag.
     dry_run: bool = False
 
     def store(self) -> Store:
-        """The resolved store, or a refusal naming how to resolve one.
+        """The resolved store, or the same refusal `crucible.store.open_store` gives.
 
-        Deliberately the same refusal `crucible.store.open_store` gives. Two
-        entry points into the same decision that disagreed is what let a
-        `--dry-run` reach a production bucket through one of them.
-
-        Wrapped by :func:`crucible.store.capturing` when :attr:`dry_run` is
-        set — the same wrapping `open_store(..., dry_run=True)` does, so a
-        caller cannot get a real write out of `--dry-run` by resolving its
-        store through this method instead of that function, and both entry
-        points give a dry run the same REHEARSAL rather than one refusing and
-        the other recording (alpha-engine-config-I11012).
+        Wrapped by :func:`crucible.store.capturing` when :attr:`dry_run` is set, as
+        `open_store(..., dry_run=True)` does, so neither entry point can write for real in a dry
+        run.
         """
         if not self.store_uri:
             raise ValueError(
@@ -369,14 +257,7 @@ def settings(
     else:
         origins["strategy_dir"] = f"store:{STRATEGY_PREFIX}"
         resolved_dir = None
-    # `alpha-engine-config-I9823`: MEASURED tracks DEFAULT_LLM_CAP_USD_MEASURED
-    # ONLY — a code-level fact nothing at runtime can flip. An operator
-    # override (argument or CRUCIBLE_LLM_CAP_USD) is an assertion, not a
-    # measurement, and asserting the identical $5.00 default through the env
-    # var must not read back as "measured" — that was exactly the tamper
-    # vector the prior `origins[...] != "default" or ...` shape left open.
-    # The override's own provenance is still recorded, verbatim, in
-    # origins["llm_cap_usd"].
+    # A code-level fact nothing at runtime can flip; see :attr:`Settings.llm_cap_usd_measured`.
     cap_measured = DEFAULT_LLM_CAP_USD_MEASURED
     return Settings(
         store_uri=resolved_store,
@@ -397,12 +278,8 @@ def settings(
 
 
 def _positive_cap(raw: str, origin: str) -> float:
-    """The cap as a positive float, or a refusal naming where it came from.
-
-    A malformed or non-positive cap RAISES rather than falling back to the
-    default. A ceiling silently replaced by another number is a ceiling nobody
-    is actually running under, and the environment variable is exactly where
-    that typo happens.
+    """The cap as a positive float, or a refusal naming where it came from. A malformed or
+    non-positive cap RAISES rather than falling back to the default.
     """
     try:
         value = float(raw)
@@ -422,16 +299,9 @@ def _positive_cap(raw: str, origin: str) -> float:
 def store_from_uri(uri: str) -> Store:
     """``s3://bucket/prefix`` to an :class:`S3Store`; anything else to a directory.
 
-    Scheme classification (`s3://` vs an unknown scheme vs a local path)
-    delegates to `crucible.store.parse_store_scheme`
-    (`alpha-engine-config-I10519`) — the same check `crucible.store.open_store`
-    runs, so a `--store` value the CLI accepts and a `Settings.store_uri` this
-    function resolves are refused identically rather than by two
-    independently maintained copies of the same three branches. A URI
-    carrying a scheme this function does not know RAISES: reading an unknown
-    scheme as a relative directory would silently write a production run's
-    artifacts into a folder named after the scheme, beside the source tree,
-    and report success.
+    `crucible.store.parse_store_scheme` classifies the scheme, as it does for `open_store`. An
+    unknown scheme RAISES: read as a directory name, it would write a production run into a local
+    folder and report success.
     """
     kind, rest = parse_store_scheme(uri)
     if kind == "s3":

@@ -1,21 +1,18 @@
 """Every store key shape, in one place.
 
-Normative source: plan §4.12 — the key of every artifact is an NYSE trading
-day — and the M0 contract discipline: a key format restated at each call site
-is a contract restated fifty times, and one of them has already drifted.
+Every dated artifact is keyed by an NYSE trading day (plan §4.12);
+`crucible.store.Store.assert_keys_bind_to_trading_days` walks the store and refuses
+any other date. No other module builds a key from a literal.
 
-`crucible.store.Store.assert_keys_bind_to_trading_days` walks the store and
-refuses any key whose date component is not a session. That walk is the
-enforcement; this module is the single producer, so there is exactly one
-thing for the walk to be right about.
+Arm ids look like ``{slot}:{name}:{spec_hash}``. A colon is legal in an S3 key but
+breaks local paths, `aws s3 cp` and URLs, so :func:`arm_key_segment` translates it
+and :func:`arm_id_from_segment` is its inverse.
 
-**Arm ids are not key-safe as written.** `nousergon_lib.arena.derive_arm_id`
-returns ``{slot}:{name}:{spec_hash}``, and a colon inside an S3 key is legal
-but breaks every path-shaped tool that reads one (a local `LocalStore` path,
-`aws s3 cp`, a URL). :func:`arm_key_segment` is the one translation, and
-:func:`arm_id_from_segment` is its inverse — round-tripping is a test, so a
-future change to the separator cannot orphan the artifacts already written
-under the old one without failing.
+A `*_prefix` function returns what every matching `*_key` starts with, for readers that
+list instead of guessing a day. They refuse an empty segment: a listing of
+`runs//` returns nothing, which reads as "no data" instead of as the caller's bug.
+A `parse_*` function is the inverse of its key function and returns ``None`` for a key
+of another shape; the caller decides whether that is an error.
 """
 
 from __future__ import annotations
@@ -47,7 +44,6 @@ __all__ = [
     "FAULT_INJECTION_ROOT",
     "INTEGRATION_STORE_SUBPREFIX",
     "MANIFEST_BASENAME",
-    "MIGRATIONS_ROOT",
     "MONEY_PATH_CLAIMS_PREFIX",
     "POINTER_KEY",
     "PREDICTIONS_PREFIX",
@@ -127,7 +123,6 @@ __all__ = [
     "manifest_key",
     "manifest_prefix",
     "manifest_ran_on",
-    "migration_key",
     "money_path_claim_key",
     "morning_history_row_key",
     "morning_report_key",
@@ -139,7 +134,6 @@ __all__ = [
     "parse_dispatch_key",
     "parse_fault_injection_key",
     "parse_manifest_key",
-    "parse_migration_key",
     "parse_weekly_backstop_exhausted_key",
     "predictions_key",
     "reopen_record_key",
@@ -174,96 +168,33 @@ __all__ = [
 #: reads one. `~` is legal in both and appears in no arm name.
 ARM_SEGMENT_SEPARATOR = "~"
 
-#: The root namespace segment every run manifest lives under — the prefix
-#: `manifest_key`, `manifest_prefix` and `runs_prefix` all in turn narrow. A
-#: caller with no job and no trading day at all — an existential "has
-#: ANYTHING ever run" scan (`crucible.explain.load_manifests`,
-#: `crucible.llm.week_to_date_llm_spend`, `crucible.console.render.build_page`'s
-#: week-cost/deploys loop, `crucible.alerts._week_summary`) — lists this
-#: constant directly rather than hardcoding `"runs/"` at the call site.
+#: Root of every run manifest. List it only to scan all jobs and days.
 RUNS_ROOT = "runs/"
 
-#: The root namespace segment every dated arm artifact lives under —
-#: `experiments_prefix` narrows it to one arm. A caller with no arm at all —
-#: an existential "every settled verdict, across every slot and arm" scan
-#: (`crucible.explain.select_newest_settled_verdict`,
-#: `alpha-engine-config-I10858`) — lists this constant directly rather than
-#: hardcoding `"experiments/"` at the call site.
+#: Root of every dated arm artifact. List it only to scan all slots and arms.
 EXPERIMENTS_ROOT = "experiments/"
 
-#: The basename EVERY run manifest is written under, and the only object under
-#: a manifest prefix that is a manifest.
-#:
-#: A manifest prefix is a namespace, not a manifest list: a job may legitimately
-#: file its own evidence beside its manifest, and `report.morning` does exactly
-#: that (`morning_report_key` -> `{manifest_prefix}/{calendar_date}/message.txt`,
-#: deliberately under the job's own prefix so the delivery needs no second IAM
-#: grant). A reader that `json.loads` every key it lists under a manifest prefix
-#: therefore parses a plain-text message as a manifest and raises — which is
-#: `alpha-engine-config-I9900`, observed live on 2026-09-03: one `message.txt`
-#: took `crucible board` down for seven hours, publishing no board and no
-#: ladder at all.
-#:
-#: Named here rather than as a `"run.json"` literal at each filter so
-#: `manifest_key`, `parse_manifest_key` and every consumer that narrows a
-#: listing agree by construction. Consumers should prefer
-#: :func:`is_manifest_key`, which additionally checks the root and the arity.
+#: The basename of every run manifest. A manifest prefix can hold other files too
+#: (`report.morning` files its message there), so narrow a listing with
+#: :func:`is_manifest_key` before parsing (`alpha-engine-config-I9900`).
 MANIFEST_BASENAME = "run.json"
 
-#: The one declaration of where the dedicated integration store sits relative
-#: to the production store's root — `alpha-engine-config-I10706`. The
-#: nightly integration tier (`.github/workflows/integration-nightly.yml`)
-#: writes through `CRUCIBLE_INTEGRATION_STORE_URI`, a repository variable
-#: whose value is the production root plus this sub-prefix
-#: (`tests/integration/conftest.py::integration_store_uri` refuses any URI
-#: that does not carry an `integration` path segment, for the same reason
-#: this file forbids literal infrastructure identifiers: it cannot compare
-#: against the production prefix by name). Every reader of the tier's
-#: manifests FROM the production store — today, only
-#: `crucible.gate._clause_integration_tier_current` — narrows through this
-#: constant rather than restating `"integration/"` as a literal, so a future
-#: change to the sub-prefix has exactly one place to change.
+#: Where the nightly integration store sits under the production store's root.
+#: `CRUCIBLE_INTEGRATION_STORE_URI` is that root plus this prefix.
 INTEGRATION_STORE_SUBPREFIX = "integration/"
 
 
 def integration_store_key(relative_key: str) -> str:
-    """Translate a key or prefix relative to the dedicated integration store
-    (the shape every other key function in this module already produces —
-    `runs/test.integration/{day}/run.json`, `runs/test.integration/`) into
-    the real key under :data:`INTEGRATION_STORE_SUBPREFIX` in the production
-    store the phase gate reads. The one call site,
-    `crucible.gate._DedicatedSubtreeView`, translates every `Store` call at
-    this boundary through here rather than restating the shape inline
-    (`tests/test_no_inline_store_keys.py`).
-    """
+    """The production-store key of an integration-store key or prefix."""
     return f"{INTEGRATION_STORE_SUBPREFIX}{relative_key}"
 
 
-#: The root namespace segment every alert bus row lives under, narrowed by
-#: `crucible.alerts.bus_key` (an architectural exception — see
-#: `tests/test_key_construction_placement.py`). `crucible.alerts.pages_in_window`
-#: lists this constant rather than hardcoding `"alerts/"` when it counts every
-#: incident across the whole trailing window, not one group.
+#: Root of every alert bus row. `crucible.alerts.bus_key` builds the keys.
 ALERTS_ROOT = "alerts/"
 
 
 def parse_bus_key(key: str) -> tuple[str, str] | None:
-    """The inverse of `crucible.alerts.bus_key`: ``(trading_day, incident_id)``.
-
-    The CONSTRUCTION of a bus key stays in `crucible.alerts` (it is a function
-    of that module's derived `incident_id`, see `bus_key`); the PARSE belongs
-    here, with every other key shape, because more than one reader counts the
-    bus — `crucible.alerts.pages_in_range` and `crucible.gate`'s phase-2
-    ceiling clause — and each one that restated the shape as ``len(parts) !=
-    3`` would be a second contract invisible to any grep for a key-shaped
-    literal. That is the `parse_manifest_key` failure one namespace over
-    (alpha-engine-config-I9879), where an arity restated as an integer
-    silently dropped 100% of discriminated manifests.
-
-    Returns ``None`` for any key that is not a bus row under this shape, so
-    the caller decides whether an unrecognised key under `alerts/` is an error
-    or simply not of interest.
-    """
+    """The inverse of `crucible.alerts.bus_key`: ``(trading_day, incident_id)``."""
     if not key.startswith(ALERTS_ROOT) or not key.endswith(".json"):
         return None
     parts = key.split("/")
@@ -273,36 +204,17 @@ def parse_bus_key(key: str) -> tuple[str, str] | None:
     return trading_day, filename[: -len(".json")]
 
 
-#: The root namespace segment every fault-injection record lives under
-#: (plan §10.7). One record per scripted fault induced against the real
-#: scheduled path, naming the manifest key and the bus row that fault
-#: actually produced, so "we ran fault injection" is a reading rather than a
-#: sentence in a session transcript.
-#:
-#: Deliberately a sibling of :data:`RUNS_ROOT` rather than nested under it,
-#: for the reason :data:`DISPATCH_ROOT` is: a fault record is EVIDENCE ABOUT
-#: a run, not a run, and a `runs/{job}/` listing must not be able to reach
-#: it even by accident.
-#:
-#: **No producer files one today.** The two halves that would — a live sweep
-#: reaching a safely-old trading day, and an authorized seam for the three
-#: faults that have none — are open on the tracker, and the reader below is
-#: what makes that absence visible on the phase ladder instead of only in an
-#: issue. A shape declared by its reader is the honest state: the reader can
-#: say exactly which key it looked for, and a producer arriving later has one
-#: contract to write against rather than inventing a second.
+#: Root of the fault-injection records (plan §10.7): one per scripted fault, naming the
+#: manifest and the bus row it produced. Not under :data:`RUNS_ROOT`, because a record is
+#: evidence about a run and not a run. No producer files one yet; this declares the
+#: shape its reader looks for.
 FAULT_INJECTION_ROOT = "faults/"
 
 
 def fault_injection_key(fault_id: str, trading_day: str) -> str:
-    """`faults/{trading_day}/{fault_id}.json` — one record per induced fault.
+    """`faults/{trading_day}/{fault_id}.json`: one record per fault and trading day.
 
-    Keyed by trading day and not by wall clock: a fault is induced against a
-    trading day's scheduled path, and the manifest and bus row it produced
-    are both keyed that way (rule 3). Inducing the same fault again on the
-    same day overwrites in place, which is correct — the record describes the
-    day's state, and two records for one (fault, day) would be two answers to
-    one question.
+    Inducing the same fault again on the same day overwrites the record.
     """
     assert_trading_day(trading_day, context=f"fault_injection_key({fault_id!r})")
     if not _DISCRIMINATOR_RE.match(fault_id):
@@ -314,13 +226,7 @@ def fault_injection_key(fault_id: str, trading_day: str) -> str:
 
 
 def parse_fault_injection_key(key: str) -> tuple[str, str] | None:
-    """The inverse of :func:`fault_injection_key`: ``(trading_day, fault_id)``.
-
-    Returns ``None`` for anything not under :data:`FAULT_INJECTION_ROOT` in
-    this exact three-segment shape, so a caller listing the whole root
-    decides what an unrecognised key means rather than this function
-    guessing — the same contract :func:`parse_bus_key` keeps.
-    """
+    """The inverse of :func:`fault_injection_key`: ``(trading_day, fault_id)``."""
     if not key.startswith(FAULT_INJECTION_ROOT) or not key.endswith(".json"):
         return None
     parts = key.split("/")
@@ -330,29 +236,14 @@ def parse_fault_injection_key(key: str) -> tuple[str, str] | None:
     return trading_day, filename[: -len(".json")]
 
 
-#: `alpha-engine-config-I10134` deliverable 1/2: proof that a job was
-#: EXPLICITLY dispatched, written by the v2 dispatcher before
-#: `RunInstances` returns, so a later sweep can grade "requested but never
-#: completed" — a state a *scheduled* job's `components.yaml` deadline
-#: cannot represent for an on-demand job (`data.heal`'s row carries
-#: `deadline: null`). Deliberately a sibling of `RUNS_ROOT` rather than
-#: nested under it: a dispatch record is not a manifest and must never be
-#: mistaken for one by a `runs/{job}/` listing — `parse_manifest_key`'s own
-#: suffix check (`/run.json`) already excludes it, but a *second*, syntactic
-#: separation is what makes that true by construction rather than by one
-#: function agreeing to filter it out.
+#: Root of the dispatch records: proof that a job was explicitly dispatched, written before
+#: the machine starts, so a sweep can find "requested but never completed". A dispatch
+#: record is not a manifest, and :func:`parse_manifest_key` refuses it.
 DISPATCH_ROOT = "runs/_dispatch/"
 
 
 def dispatch_prefix(job: str) -> str:
-    """Every dispatch record ever written for ``job``, across every attempt.
-
-    `crucible.alerts.evaluate_dispatch_absence` lists this prefix — it has no
-    trading day to key on ahead of time (that is resolved from the record's
-    own `dispatched_at_utc`, the same way :func:`crucible.calendar.
-    resolve_trading_day` resolves every other wall-clock firing), so it reads
-    every dispatch for the job rather than guessing a day.
-    """
+    """Every dispatch record of ``job``, across every attempt and day."""
     if not job:
         raise ValueError(
             "job must be non-empty — a blank job would list every job's dispatch "
@@ -364,13 +255,7 @@ def dispatch_prefix(job: str) -> str:
 
 
 def dispatch_key(job: str, dispatch_id: str) -> str:
-    """`runs/_dispatch/{job}/{dispatch_id}.json` — one record per attempt.
-
-    ``dispatch_id`` is a path segment (the dispatcher's own random token, not
-    a ULID library this Lambda would have to vendor), validated against the
-    same charset a manifest discriminator is, for the same reason: it is
-    about to become a key component no path-shaped tool may choke on.
-    """
+    """`runs/_dispatch/{job}/{dispatch_id}.json`: the request record of one attempt."""
     if not _DISCRIMINATOR_RE.match(dispatch_id):
         raise ValueError(
             f"dispatch_id {dispatch_id!r} must be 1-64 characters of [A-Za-z0-9_.-] "
@@ -384,29 +269,17 @@ def dispatch_attempts_prefix(job: str, dispatch_id: str) -> str:
     return dispatch_key(job, dispatch_id).removesuffix(".json")
 
 
-#: The suffix separating a dispatch's TERMINAL record from its request record
-#: (`alpha-engine-config-I11050`). Both live under
-#: :func:`dispatch_prefix` and both end `.json`, so the two are told apart by
-#: this suffix and by nothing else — which is why :func:`parse_dispatch_key`
-#: refuses it explicitly below rather than leaving the distinction to a
-#: caller. Without that refusal every exit record read back as a dispatch
-#: record for a `dispatch_id` ending `.exit`, with no manifest anywhere near
-#: it, and the detector meant to explain absences would have MANUFACTURED one
-#: per box.
+#: Tells a dispatch's exit record from its request record; both share the prefix and end in
+#: `.json`. :func:`parse_dispatch_key` must refuse it, or every exit record would read as a
+#: dispatch that never completed.
 DISPATCH_EXIT_SUFFIX = ".exit.json"
 
 
 def dispatch_exit_key(job: str, dispatch_id: str) -> str:
-    """`runs/_dispatch/{job}/{dispatch_id}.exit.json` — what the box's own
-    exit path recorded about how this dispatch ENDED.
+    """`runs/_dispatch/{job}/{dispatch_id}.exit.json`: how this dispatch ended.
 
-    `alpha-engine-config-I11050`. The dispatch record is the request; this is
-    the terminal document, written from the box's EXIT trap (or, when the box
-    died before `crucible` was installed, by the bootstrap shell) before the
-    instance goes away. It is the only durable account of an exit that leaves
-    no manifest — the reclaimed path deliberately writes none — and it is
-    what `crucible.alerts` reads so an absence page names a cause instead of
-    telling a human to go and look at a box that no longer exists.
+    Written by the machine's exit trap. It is the only durable account of an exit that
+    leaves no manifest, and `crucible.alerts` reads it to name a cause in an absence page.
     """
     if not _DISCRIMINATOR_RE.match(dispatch_id):
         raise ValueError(
@@ -417,15 +290,7 @@ def dispatch_exit_key(job: str, dispatch_id: str) -> str:
 
 
 def parse_dispatch_key(key: str) -> tuple[str, str] | None:
-    """The inverse of :func:`dispatch_key`: ``(job, dispatch_id)``.
-
-    Returns ``None`` for anything not under :data:`DISPATCH_ROOT` in this
-    exact three-segment-under-the-root shape, so a caller listing the whole
-    root decides what an unrecognised key means rather than this function
-    guessing — and ``None`` for an EXIT record
-    (:data:`DISPATCH_EXIT_SUFFIX`), which shares the prefix and the `.json`
-    suffix but is a different document about the same dispatch.
-    """
+    """The inverse of :func:`dispatch_key`: ``(job, dispatch_id)``; ``None`` for an exit record."""
     if not key.startswith(DISPATCH_ROOT) or not key.endswith(".json"):
         return None
     if key.endswith(DISPATCH_EXIT_SUFFIX):
@@ -448,12 +313,10 @@ def parse_dispatch_exit_key(key: str) -> tuple[str, str] | None:
     return job, filename[: -len(DISPATCH_EXIT_SUFFIX)]
 
 
-#: Where the crucible-v2 dispatcher's weekday weekly-arc backstop keeps its
-#: append-only markers (`alpha-engine-config-I13712`): one directory per owed
-#: week, holding `attempt-<n>.json` per relaunch and, once it has stopped
-#: relaunching, ONE `exhausted.json`. Written by the dispatcher Lambda, never
-#: by this package; five segments deep, so :func:`parse_dispatch_key` and
-#: :func:`parse_dispatch_exit_key` refuse every key under it.
+#: The dispatcher's weekly backstop keeps its append-only markers here
+#: (`alpha-engine-config-I13712`): one directory per owed week, with `attempt-<n>.json` per
+#: relaunch and one `exhausted.json` when it has stopped. Both dispatch parsers refuse
+#: every key under it, because it is one segment deeper.
 WEEKLY_BACKSTOP_ROOT = f"{DISPATCH_ROOT}weekly-backstop/"
 WEEKLY_BACKSTOP_EXHAUSTED_NAME = "exhausted.json"
 
@@ -466,28 +329,26 @@ def _is_iso_date(value: str) -> bool:
 
 
 def daily_notice_marker_key(trading_day: dt.date) -> str:
-    """`alerts/daily-notice/{YYYY-MM-DD}.json` — the per-trading-day delivery
-    marker the daily notice reserves (compare-and-swap, create-only) before it
-    sends, so a rerun or a re-launched process cannot send the day twice."""
+    """The marker the daily notice reserves (create-only) before it sends, so no rerun sends
+    the same day twice.
+    """
     return f"alerts/daily-notice/{trading_day.isoformat()}.json"
 
 
 def weekly_backstop_prefix() -> str:
-    """`runs/_dispatch/weekly-backstop/` — every week's backstop markers."""
+    """`runs/_dispatch/weekly-backstop/`: every week's backstop markers."""
     return WEEKLY_BACKSTOP_ROOT
 
 
 def weekly_backstop_exhausted_key(week: str) -> str:
-    """`runs/_dispatch/weekly-backstop/{week}/exhausted.json` — the incident
-    marker the backstop writes once per week after its last relaunch."""
+    """The marker the backstop writes once per week, after its last relaunch."""
     if not _is_iso_date(week):
         raise ValueError(f"week {week!r} must be an ISO date (YYYY-MM-DD)")
     return f"{WEEKLY_BACKSTOP_ROOT}{week}/{WEEKLY_BACKSTOP_EXHAUSTED_NAME}"
 
 
 def parse_weekly_backstop_exhausted_key(key: str) -> str | None:
-    """The inverse of :func:`weekly_backstop_exhausted_key`: the week, or
-    ``None`` for any other key (an `attempt-<n>.json`, a malformed date)."""
+    """The inverse of :func:`weekly_backstop_exhausted_key`: the week."""
     if not key.startswith(WEEKLY_BACKSTOP_ROOT):
         return None
     parts = key[len(WEEKLY_BACKSTOP_ROOT) :].split("/")
@@ -516,60 +377,29 @@ def arm_id_from_segment(segment: str) -> str:
     return segment.replace(ARM_SEGMENT_SEPARATOR, ":")
 
 
-#: The trader's champion serving feed — the contract named in
-#: `crucible.slots.__init__` and in this repo's `AGENTS.md`: *"the trader reads
-#: one contract — `champions/{slot}/current.json` plus
-#: `predictions/{trading_day}.json`"*. ONE object per trading day, at the root
-#: of its own prefix.
+#: The champion's serving feed: one object per trading day. The trader reads this and
+#: `champions/{slot}/current.json`, and nothing else of the harness's daily output.
 PREDICTIONS_PREFIX = "predictions/"
 
-#: What one ARM predicted, which is a different artifact answering a different
-#: question, and therefore lives under a different prefix
-#: (`alpha-engine-config-I9822`). It shared `predictions/` until 2026-09-11 and
-#: was distinguishable from the serving feed only by counting path segments —
-#: so any consumer doing `store.list_keys("predictions/")` saw both shapes and
-#: had to discriminate by depth. Nothing did.
-#:
-#: **Moved while the prefix was EMPTY.** Measured 2026-09-11: zero objects
-#: existed under `predictions/` in the production store, so this rename
-#: orphaned nothing. The same change made after either shape had been written
-#: would have stranded those objects at an address no code resolves — which is
-#: `alpha-engine-config-I10498`, filed the same day for a feature layer that
-#: was stranded exactly that way by a content-hash move. The cheapest moment to
-#: separate two artifact shapes is before either exists.
+#: What one arm predicted. Never under `predictions/`: a consumer listing that prefix must
+#: see only the serving feed (`alpha-engine-config-I9822`).
 ARM_PREDICTIONS_PREFIX = "arm_predictions/"
 
 
 def predictions_key(trading_day: str) -> str:
-    """The champion's serving feed for ONE trading day — what the trader reads.
+    """The champion's serving feed for one trading day: what the trader reads.
 
-    Written by :func:`crucible.serving.publish_predictions_feed`, which
-    republishes the `arm_predictions.v1` document the M champion pointer
-    resolves to — never an independently computed cross-section. Read by
-    :func:`crucible.serving.read_predictions_feed`, the reference consumer
-    the trader imports.
-
-    Was a key builder with no producer from `crucible-PR207` until
-    `alpha-engine-config-I10129` closed it: the contract named in
-    `AGENTS.md` is `champions/{slot}/current.json` PLUS this key, and half
-    of it had no writer. Declared here rather than at the writer because a
-    contract with no single source for its key is how the prose and the code
-    drift apart, and because :func:`arm_predictions_key` cannot be tested
-    against a collision with a key that does not exist.
+    Written by :func:`crucible.serving.publish_predictions_feed`, which republishes the
+    `arm_predictions.v1` document the M champion points to. It is never computed separately.
     """
     return f"{PREDICTIONS_PREFIX}{trading_day}.json"
 
 
 def arm_predictions_key(arm_id: str, trading_day: str) -> str:
-    """What ONE arm predicted on ONE trading day.
+    """What one arm predicted on one trading day.
 
-    Per-arm, not per-slot: :func:`predictions_key` is the *champion's* serving
-    feed, and a stacked arm reading that would depend on whichever arm holds
-    the pointer — a base model that silently changes identity between two
-    cycles, and a self-reference the moment the stacked arm won the slot.
-
-    Under `arm_predictions/`, never `predictions/`: see
-    :data:`ARM_PREDICTIONS_PREFIX`.
+    A stacked arm must read this and never :func:`predictions_key`: that feed changes
+    identity with the champion, and would be a self-reference once the stacked arm won.
     """
     return f"{ARM_PREDICTIONS_PREFIX}{arm_key_segment(arm_id)}/{trading_day}.json"
 
@@ -591,7 +421,7 @@ def coverage_key(trading_day: str) -> str:
 
 
 def features_key(version: str, trading_day: str) -> str:
-    """§10.4: one materialized, hashed layer between data and slots."""
+    """One compiled feature layer: the only layer between data and slots (§10.4)."""
     return f"features/{version}/{trading_day}.parquet"
 
 
@@ -601,15 +431,7 @@ def feature_registry_key(version: str) -> str:
 
 
 def features_prefix(version: str) -> str:
-    """The prefix under which every trading day's compiled feature layer for
-    ``version`` lives.
-
-    `features_key(version, trading_day)` for any ``trading_day`` starts with
-    this prefix — a reader that needs to know which days a version has been
-    compiled for (`crucible.slots.model.FeatureLayer._sessions`, listing the
-    store rather than deriving a date range) lists this prefix instead of
-    restating its shape.
-    """
+    """Every trading day's compiled feature layer for ``version``."""
     if not version:
         raise ValueError(
             "version must be non-empty — a blank version would list every version's "
@@ -633,14 +455,7 @@ def arm_register_key(slot: str) -> str:
 
 
 def strategy_arms_prefix(slot: str) -> str:
-    """The prefix under which every arm recipe for ``slot`` lives, synced
-    into the store.
-
-    `strategy_arm_key(slot, name)` for any ``name`` starts with this prefix —
-    `crucible.slots.arms.load_arm_specs` lists it (rather than restating the
-    shape) when reading from the spot-box synced tree instead of a local
-    `CRUCIBLE_STRATEGY_DIR` checkout.
-    """
+    """Every arm recipe for ``slot`` in the synced strategy tree."""
     if not slot:
         raise ValueError(
             "slot must be non-empty — a blank slot would list every slot's arms under "
@@ -651,15 +466,9 @@ def strategy_arms_prefix(slot: str) -> str:
 
 
 def strategy_slot_key(slot: str) -> str:
-    """A slot's published portfolio-construction parameter set (plan §4.4).
+    """A slot's portfolio-construction parameters (plan §4.4): one file per slot.
 
-    `alpha-engine-config-I10511`. Sibling of :func:`strategy_arm_key`, but
-    ONE file per slot rather than a directory of named recipes: a slot's
-    portfolio parameters (`crucible.portfolio.PortfolioParams`) are a single
-    document, unlike an arm, of which a slot may register several. Today only
-    `strategy/slots/s.yaml` exists in the repo tree — the S slot's parameter
-    set — but the key is general over ``slot`` so a second slot gaining its
-    own portfolio-construction parameters needs no new key shape.
+    The document is `crucible.portfolio.PortfolioParams` (`alpha-engine-config-I10511`).
     """
     if not slot:
         raise ValueError(
@@ -671,66 +480,26 @@ def strategy_slot_key(slot: str) -> str:
 
 
 def strategy_slots_prefix() -> str:
-    """The prefix under which every slot's published parameter file lives.
-
-    `strategy_slot_key(slot)` for any ``slot`` starts with this prefix — the
-    publisher (`alpha-engine-config/scripts/publish_crucible_v2_strategy_tree.py`)
-    lists it to find a slot file retired from the repo tree that the store
-    still carries, the same verify-and-repair shape `strategy_arms_prefix`
-    already gives the arm tree.
-
-    Takes no argument, unlike `strategy_arms_prefix(slot)`: an arm tree is
-    already namespaced by slot on disk (`strategy/arms/{slot}/*.yaml`, many
-    files), while every slot's single parameter file lives flat under one
-    directory (`strategy/slots/{slot}.yaml`) — there is one prefix for the
-    whole namespace, not one per slot.
+    """Every slot's parameter file. The publisher in alpha-engine-config lists it to find
+    files that are retired from the repository but still in the store.
     """
     return "strategy/current/slots/"
 
 
-#: A discriminator is a path segment, not free text: it must round-trip
-#: through every path-shaped tool a key passes through (a `LocalStore` path,
-#: `aws s3 cp`, a URL) the same way :func:`arm_key_segment` protects arm ids.
-#: Slot letters (`u`/`r`/`m`/`s`) and ISO calendar dates both already satisfy
-#: this, so no translation table is needed — only a refusal of anything that
-#: would not.
+#: A discriminator is one path segment that every path-shaped tool must accept.
 _DISCRIMINATOR_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 def manifest_key(job: str, trading_day: str, *, discriminator: str | None = None) -> str:
-    """The store key a manifest is written under.
+    """The store key of a run manifest.
 
-    The trading day is the key (§4.12). This function is the single place
-    that shape is expressed, so the trading-day contract test has one thing
-    to walk.
+    The date is always the TRADING day the run is about, also for an on-demand run given
+    `--trading-day`; see "Which day a manifest key encodes" below.
 
-    ``discriminator`` distinguishes multiple manifests a single job
-    legitimately writes for one trading day — the slot letter for
-    `experiment.run`/`experiment.grade` (four slots, one job name, one
-    trading day, four writers), or a firing's own `calendar_date` for a job
-    like `alerts.sweep` that runs more than once between two trading-day
-    rollovers. Omitted (the default) for every job that writes at most one
-    manifest per trading day, which keeps the key shape unchanged for every
-    existing caller (alpha-engine-config-I9781).
-
-    The alternative weighed in I9781 — folding the slot into the job name
-    itself (`experiment.run:r`) — was rejected: `job` is a closed enum the
-    schema validates and `components.yaml` keys its one-row-per-job registry
-    off it, so multiplying it by slot would multiply the registry too. A
-    discriminator is an orthogonal path segment instead, so `job` keeps
-    meaning "which of the thirteen CLI jobs wrote this" and nothing else.
-
-    ``discriminator`` is never an arm id, so it does not go through
-    :func:`arm_key_segment` — it is validated directly against a plain
-    path-segment charset instead.
-
-    **The date segment is the trading day, for every job, including an
-    on-demand run given `--trading-day`.** Which day a key encodes, why the
-    segment does not become the calendar date, and how an on-demand run's own
-    calendar day becomes answerable from `runs/` anyway, are decided and
-    written down immediately below :func:`is_manifest_key` — see
-    :func:`calendar_day_discriminator` and :func:`manifest_ran_on`
-    (alpha-engine-config-I10999).
+    ``discriminator`` separates the manifests of a job that writes several per trading day:
+    the slot letter for `experiment.run`, the calendar date for `alerts.sweep`. It is not
+    folded into ``job``, because `job` is a closed enum that keys `components.yaml`
+    (alpha-engine-config-I9781).
     """
     if not job:
         raise ValueError("job must be non-empty")
@@ -748,39 +517,14 @@ def manifest_key(job: str, trading_day: str, *, discriminator: str | None = None
     return f"runs/{job}/{trading_day}/{discriminator}/{MANIFEST_BASENAME}"
 
 
-#: The jobs whose ONE manifest is bound to the END of a range rather than to
-#: a `--date` (`alpha-engine-config-I11048`). Both handlers pass
-#: `trading_day=end` to `crucible.runner.run_job`:
-#: `crucible.track_a.handle_data_heal` and
-#: `crucible.track_a.handle_experiment_backfill`.
-#:
-#: **Why a declared set and not a flag-precedence rule over argv.** Every
-#: dispatch the fleet makes carries `--date` — `nous-ergon-ops`'s
-#: `scripts/dispatch_crucible_v2_job.sh` injects it unconditionally and the
-#: job's own `--from/--to` arrive after it as pass-through — so "prefer
-#: whichever flag appears" answers the question with the wrong flag for
-#: exactly the jobs whose manifest is not under it. The binding is a property
-#: of the JOB, so it is declared as one.
-#:
-#: **And not a hand-typed list.** `tests/test_range_bound_jobs_contract.py`
-#: parses `crucible/track_a.py` and derives the set of jobs whose `run_job`
-#: call passes `trading_day=end`; a third range job added there, or one of
-#: these two rebound to `--date`, fails that test rather than silently
-#: re-opening this defect. A membership fact that only a human keeps true is
-#: the shape every detector in this fleet has had to be repaired from.
+#: Jobs whose one manifest is filed under the END of their range, not under `--date`
+#: (`alpha-engine-config-I11048`). Every dispatch carries `--date`, so the flags cannot tell.
+#: `tests/test_range_bound_jobs_contract.py` derives this set from `crucible/track_a.py`.
 RANGE_BOUND_JOBS: frozenset[str] = frozenset({"data.heal", "experiment.backfill"})
 
 
 def manifest_prefix(job: str, trading_day: str) -> str:
-    """The prefix under which every manifest for ``job`` on ``trading_day``
-    lives, discriminated or not.
-
-    `manifest_key(job, trading_day)` (bare) and
-    `manifest_key(job, trading_day, discriminator=d)` (any ``d``) both start
-    with this prefix, so a reader that does not know in advance whether a
-    job writes one manifest or several per trading day — `crucible.alerts`,
-    chiefly — lists this prefix rather than guessing a discriminator.
-    """
+    """Every manifest of ``job`` on ``trading_day``, with or without a discriminator."""
     if not job:
         raise ValueError("job must be non-empty")
     if not trading_day:
@@ -791,22 +535,9 @@ def manifest_prefix(job: str, trading_day: str) -> str:
 def parse_manifest_key(key: str) -> tuple[str, str, str | None] | None:
     """The inverse of :func:`manifest_key`: ``(job, trading_day, discriminator)``.
 
-    A reader that lists :data:`RUNS_ROOT` (or any manifest prefix) and needs
-    to know what each returned key names — `crucible.console.render`'s
-    weekly cost roll-up and `crucible.alerts._week_summary`, chiefly — parses
-    through this function rather than restating the shape as a positional
-    ``parts[i]`` or an arity check. Both `manifest_key(job, trading_day)`
-    (four segments) and `manifest_key(job, trading_day, discriminator=d)`
-    (five segments) are valid; a reader that checks ``len(parts) != 4`` alone
-    silently drops every discriminated manifest — which is every manifest
-    `experiment.run`/`experiment.grade` or `alerts.sweep` ever write
+    A manifest key has four segments, or five with a discriminator. Parse with this and never
+    with an arity check: ``len(parts) != 4`` silently drops every discriminated manifest
     (alpha-engine-config-I9879).
-
-    Returns ``None`` for any key that is not a manifest under this module's
-    shape (wrong root, wrong suffix, or an arity other than four or five) —
-    the caller decides whether a non-manifest key under `runs/` is an error
-    or simply not of interest, this function only decides what it does not
-    understand.
     """
     if not key.startswith(RUNS_ROOT) or not key.endswith(f"/{MANIFEST_BASENAME}"):
         return None
@@ -822,85 +553,33 @@ def parse_manifest_key(key: str) -> tuple[str, str, str | None] | None:
 
 # ── Which day a manifest key encodes (alpha-engine-config-I10999) ───────────
 #
-# THE DECISION, at the construction site, with its rationale.
+# A manifest has two days: `trading_day` (what the run is about) and `calendar_date` (when
+# it ran). The date SEGMENT is the trading day for every job. `crucible.alerts` grades
+# absence by looking under `runs/{job}/{trading_day}/`; a scheduled job filed anywhere else
+# would blind it silently.
 #
-# A manifest carries two days: `trading_day` (what the run is ABOUT) and
-# `calendar_date` (when the process actually ran). Only the first has ever
-# been in the key, and for a job graded on the trading-day axis that is
-# right. For an ON-DEMAND run given `--trading-day` it is not enough, and the
-# measured cost is this: the seven arm registrations of 2026-09-17 ran
-# `experiment.new --trading-day 2026-09-11`, so every manifest landed under
-# `runs/experiment.new/2026-09-11/`, `runs/experiment.new/2026-09-17/` does
-# not exist, and "what mutated the store on 2026-09-17" had no answer in
-# `runs/` at all — recovering the real day took S3 object-version
-# `LastModified` archaeology.
-#
-# **The decision: the date SEGMENT stays the trading day for every job, and
-# an on-demand job additionally leads its discriminator with the calendar day
-# it ran on.** The manifest is therefore discoverable under the day it is
-# about (the prefix, unchanged) and under the day it ran (the discriminator,
-# via `manifest_ran_on`), from `runs/` keys alone.
-#
-# **Why the segment does not become the calendar day.** `crucible.alerts`
-# grades ABSENCE off a predictable manifest key per trading day: it asks
-# whether `runs/{job}/{trading_day}/` has anything under it for each session
-# in its catch-up window. Move the segment for a scheduled job and the
-# absence checker reads nothing where the job in fact ran — it is blinded in
-# exactly the direction that never pages. That is `alpha-engine-config-I10981`
-# one step over, and it is why this is an ASYMMETRY rather than a uniform
-# change:
-#
-# * a job with a `schedule`/`deadline` in `components.yaml` keeps its key
-#   shape untouched, because something grades its absence at that key;
-# * an on-demand job (`experiment.new`: `schedule: null`, `deadline: null`)
-#   has no absence grading keyed off it, so its discriminator is free.
-#
-# The asymmetry is written HERE, where the key is built, rather than left
-# implicit at the one call site that uses it. A second on-demand job wanting
-# the same property calls `calendar_day_discriminator` and inherits the
-# reasoning; a scheduled job that calls it is making a visible mistake with
-# the reason it is a mistake three lines above.
-#
-# **Why the calendar day leads the discriminator.** `manifest_calendar_day`
-# reads it back off the key by position, which also — for free — reads the
-# BARE calendar-date discriminators three jobs already write for the same
-# "when did this actually fire" purpose (`alerts.sweep` and `report.morning`
-# via `ctx.calendar_date`, `data.daily`'s holiday no-op via the wall-clock
-# date). One predicate answers for all four rather than one per writer.
+# An on-demand job given `--trading-day` would then hide the day it ran. Nothing grades
+# its absence, so it also puts the calendar day first in its discriminator
+# (:func:`calendar_day_discriminator`), where :func:`manifest_ran_on` finds it. A scheduled
+# job must not do that.
 
 
 def calendar_day_discriminator(calendar_date: dt.date, *, suffix: str | None = None) -> str:
-    """The manifest discriminator for an ON-DEMAND run: the calendar day it
-    ran on, optionally followed by whatever else distinguishes the writer.
+    """The discriminator of an ON-DEMAND run: the calendar day it ran, then ``suffix``.
 
-    See the block above for why this exists and why it is only for a job
-    with no `schedule` and no `deadline`.
-
-    ``suffix`` is the discriminator the caller would otherwise have passed
-    (`experiment.new`'s `{slot}-{run_id}`, which keeps seven registrations on
-    one day from overwriting each other, `alpha-engine-config-I10967`). It is
-    appended, never replaced: this adds an axis rather than taking one away.
-
-    The result is validated by :func:`manifest_key` like any other
-    discriminator, so an unusable ``suffix`` is refused there, in the one
-    place that refusal lives.
+    Only for a job with no `schedule` and no `deadline`; the block above says why.
+    ``suffix`` is whatever else keeps two runs of one day apart, such as `experiment.new`'s
+    `{slot}-{run_id}`.
     """
     day = calendar_date.isoformat()
     return f"{day}-{suffix}" if suffix else day
 
 
 def manifest_calendar_day(key: str) -> dt.date | None:
-    """The calendar day ``key`` says its run happened on, or ``None``.
+    """The calendar day the key says its run happened on, or ``None``.
 
-    ``None`` means the KEY does not state one — a bare manifest key, or one
-    whose discriminator is a slot letter or a release sha. It is not a claim
-    that the run has no calendar date (every manifest body carries one); it
-    is the honest answer that this key does not encode it, and
-    :func:`manifest_ran_on` is where that is turned into a reading.
-
-    Returns ``None`` for a key that is not a manifest key at all, for the
-    same reason :func:`parse_manifest_key` does: what a caller does about a
-    foreign key is the caller's decision.
+    ``None`` means the key does not state one, not that the run has none: every manifest
+    body carries it. :func:`manifest_ran_on` turns that into an answer.
     """
     parsed = parse_manifest_key(key)
     if parsed is None:
@@ -926,27 +605,11 @@ def manifest_calendar_day(key: str) -> dt.date | None:
 
 
 def manifest_ran_on(key: str, calendar_date: dt.date) -> bool:
-    """Whether ``key`` names a run that happened on ``calendar_date``.
+    """Whether ``key`` names a run that happened on ``calendar_date``, from the key alone.
 
-    This is the answer to "what mutated the store on day X", computed from
-    `runs/` KEYS alone — no manifest bodies read, and no S3 object-version
-    metadata (`alpha-engine-config-I10999`).
-
-    Two readings, and the second is the one that keeps every pre-existing key
-    answerable:
-
-    * the key STATES a calendar day (:func:`manifest_calendar_day`) — it is
-      compared directly;
-    * the key states none — the run is taken to have happened on its own
-      trading day, which is true by construction for every writer that does
-      not carry a calendar discriminator: a job that ran on some OTHER day is
-      exactly a job that was given `--trading-day`, and an on-demand job given
-      `--trading-day` now carries the day it ran in its discriminator.
-
-    The second reading is an inference and is deliberately not silent about
-    it: a scheduled job backfilled with `--trading-day` (the one shape it
-    still gets wrong) keeps its key unchanged BECAUSE moving it would blind
-    `crucible.alerts`' absence grading — see the block above this function.
+    A key that states no calendar day is taken to have run on its own trading day. That is
+    wrong for one case: a scheduled job backfilled with `--trading-day`. Its key stays as it
+    is, because `crucible.alerts` looks for it there.
     """
     stated = manifest_calendar_day(key)
     if stated is not None:
@@ -962,34 +625,15 @@ def manifest_ran_on(key: str, calendar_date: dt.date) -> bool:
 
 
 def is_manifest_key(key: str) -> bool:
-    """Whether ``key`` names a run manifest this module could have written.
+    """Whether ``key`` is a run manifest: root, basename and arity.
 
-    The predicate every consumer that LISTS a manifest prefix — or
-    :data:`RUNS_ROOT`, or :func:`runs_prefix` — narrows the listing with
-    before it reads anything. A manifest prefix is a namespace and not a
-    manifest list (see :data:`MANIFEST_BASENAME`), so "every key under this
-    prefix is a manifest" is a false assumption that reads as true for as long
-    as no job files evidence beside its own manifest — and one now does.
-
-    Expressed as :func:`parse_manifest_key` rather than as a suffix test, so a
-    consumer gets the root and the arity checked too: `runs/x/run.json` ends
-    with the right basename and is not a manifest key, and a suffix test at
-    the call site is the shape that let `len(parts) != 4` drop every
-    discriminated manifest (`alpha-engine-config-I9879`).
+    Every consumer that lists a manifest prefix narrows the listing with this before it reads.
     """
     return parse_manifest_key(key) is not None
 
 
 def runs_prefix(job: str) -> str:
-    """The prefix under which EVERY trading day's manifest for ``job`` lives —
-    coarser than :func:`manifest_prefix`, which additionally fixes the day.
-
-    `manifest_prefix(job, trading_day)` for any ``trading_day`` starts with
-    this prefix. A reader asking an existential question across every day a
-    job has ever run (`crucible.console.render._has_history`: "has this
-    component EVER produced a manifest?") lists this prefix instead of
-    restating `runs/{job}/` inline.
-    """
+    """Every trading day's manifests of ``job``."""
     if not job:
         raise ValueError("job must be non-empty")
     return f"runs/{job}/"
@@ -998,10 +642,8 @@ def runs_prefix(job: str) -> str:
 def shadow_key(arm_id: str, trading_day: str) -> str:
     """What an arm SELECTED on a trading day, before any outcome is known.
 
-    Written by `experiment.run` at the decision date. Separate from the
-    verdict because the verdict cannot exist until the horizon settles, and
-    conflating them is how a look-ahead gets written into a production
-    artifact.
+    Separate from the verdict, which cannot exist until the horizon settles. One document for
+    both is how a look-ahead gets into a production artifact.
     """
     return f"experiments/{arm_key_segment(arm_id)}/{trading_day}/shadow.json"
 
@@ -1012,61 +654,37 @@ def verdict_key(arm_id: str, trading_day: str) -> str:
 
 
 def cross_section_key(arm_id: str, trading_day: str) -> str:
-    """The full scored cross-section an arm produced on ``trading_day``.
-
-    Lives beside `shadow.json` under the same `experiments/{arm}/{day}/` prefix.
-    """
+    """The full scored cross-section an arm produced on ``trading_day``."""
     return f"experiments/{arm_key_segment(arm_id)}/{trading_day}/cross_section.json"
 
 
 def cross_section_settled_key(arm_id: str, trading_day: str) -> str:
-    """The same cross-section, joined against the realized forward return
-    once ``trading_day``'s horizon has settled. Never written before then."""
+    """The same cross-section joined with the realized forward return. Never written before
+    ``trading_day``'s horizon has settled.
+    """
     return f"experiments/{arm_key_segment(arm_id)}/{trading_day}/cross_section_settled.json"
 
 
 def session_inputs_key(arm_id: str, trading_day: str) -> str:
     """The POINT-IN-TIME construction inputs one S arm saw on ``trading_day``.
 
-    The S slot's analogue of `shadow_key`, and it exists for the same reason.
-    An S arm's score is its realized book's return against the benchmark, net
-    of cost — a number produced at GRADE time by walking the sessions again
-    through `crucible.portfolio`. If the alpha vector, the eligibility mask
-    and the caps that walk read were resolved at grade time too, the grade
-    would be taken over whatever those upstream artifacts say TODAY, and a
-    revision anywhere upstream would silently re-price the arm's whole
-    history. So `experiment.run --slot s` writes what the session actually
-    carried, once, on the session, and the grade reads it back.
-
-    Lives beside `shadow.json` under the same `experiments/{arm}/{day}/`
-    prefix, so `experiments_prefix` still walks every dated artifact an arm
-    has.
+    An S arm's grade replays its sessions through `crucible.portfolio`. It must read the
+    alpha vector, eligibility mask and caps the session had, written on that session. Reading
+    them at grade time would let any later revision re-price the arm's whole history.
     """
     return f"experiments/{arm_key_segment(arm_id)}/{trading_day}/session_inputs.json"
 
 
 def experiments_prefix(arm_id: str) -> str:
-    """The prefix under which every dated artifact for ``arm_id`` lives —
-    `shadow_key`, `verdict_key`, `cross_section_key`,
-    `cross_section_settled_key` and `session_inputs_key` all start with it.
-
-    A reader that walks every trading day an arm has an artifact for
-    (`crucible.report`'s slot-alpha and rank-IC rows, `crucible.slots.cycle`'s
-    grader and `_shadow_dates`) lists this prefix rather than restating the
-    shape those four key functions already own.
-    """
+    """Every dated artifact of ``arm_id``: shadow, verdict, cross-sections, session inputs."""
     return f"experiments/{arm_key_segment(arm_id)}/"
 
 
 def v1_carryover_key() -> str:
-    """The v1 carry-over ledger, inside the synced strategy tree.
+    """The v1 carry-over ledger: one row per v1 arm and slot (`carried`/`excluded`/`pending`).
 
-    `alpha-engine-config-I10716`. A sibling of :func:`strategy_holdout_key`:
-    one row per v1 arm per v1 slot (`carried`/`excluded`/`pending`), AUTHORED in
-    the private strategy tree (`alpha-engine-config/strategy/v1_carryover.yaml`)
-    and published under `strategy/current/`, read by
-    `crucible.carryover.parse_ledger` for the phase-3 clause
-    `v1_arms_carried_or_excluded`.
+    Authored in the private strategy tree and read by `crucible.carryover.parse_ledger`
+    (`alpha-engine-config-I10716`).
     """
     return "strategy/current/v1_carryover.yaml"
 
@@ -1074,9 +692,8 @@ def v1_carryover_key() -> str:
 def strategy_ledger_key(name: str) -> str:
     """A trader ledger declaration, inside the synced strategy tree.
 
-    Each names broker events by ticker, amount and ruling, so it is private and
-    is authored with the rest of the tree. `crucible.ledger_declarations` reads
-    it, for the trader's reconcile and for `crucible.strategy_check`.
+    It names broker events by ticker and amount, so it is private.
+    `crucible.ledger_declarations` reads it.
     """
     return f"strategy/current/ledger/{name}.json"
 
@@ -1084,53 +701,24 @@ def strategy_ledger_key(name: str) -> str:
 def strategy_holdout_key() -> str:
     """The sealed holdout document, inside the synced strategy tree (plan §9.4).
 
-    `alpha-engine-config-I10502`. A sibling of :func:`strategy_arm_key` and
-    :func:`strategy_slot_key` and, like them, a document AUTHORED in the
-    private strategy tree (`alpha-engine-config/strategy/holdout.json`) and
-    published into the store under `strategy/current/` — which held-out
-    sessions are reserved is strategy edge, not framework
-    (`repository-tiering-policy` test 2).
-
-    Dateless, like :func:`retirement_log_key` and every other pointer-shaped
-    document: a holdout is not a per-session artifact, it is the standing
-    reservation every session's grading is measured outside of. The §4.12
-    walk skips keys with no date component; the seal's own
-    ``sealed_trading_day`` carries the day it was sealed on, inside the
-    document, where it belongs.
-
-    Takes no argument: there is ONE holdout for the harness, not one per
-    slot. A per-slot holdout would let a slot grade itself against a
-    reservation of its own choosing, which is the property `-I10502` exists
-    to remove.
+    Which sessions are held out is strategy, so it is authored in the private tree. Dateless:
+    it is a standing reservation, and ``sealed_trading_day`` inside it says when it was sealed.
+    There is one for the harness, not one per slot, so no slot can choose the reservation
+    it is graded against (`alpha-engine-config-I10502`).
     """
     return "strategy/current/holdout.json"
 
 
 def holdout_unseal_prefix() -> str:
-    """The prefix under which every holdout unseal audit record lives.
-
-    `holdout_unseal_key(trading_day, ruling)` for any argument starts with
-    this prefix — `crucible.holdout.unseal_records` (and the phase-3
-    `sealed_holdout` clause, through it) lists this rather than restating the
-    shape. An unseal nobody can enumerate is an unseal nobody audits.
-    """
+    """Every holdout unseal record. The `sealed_holdout` gate clause lists it."""
     return "holdout/unseal/"
 
 
 def holdout_unseal_key(trading_day: str, ruling: str) -> str:
-    """One unseal audit record: WHO ruled, on WHICH session, unsealing WHAT.
+    """One unseal record: who ruled, on which session, unsealing what.
 
-    `alpha-engine-config-I10502`. Keyed by trading day like everything else
-    (§4.12), then by the ruling reference — so a second unseal under the same
-    ruling on the same session is idempotent by construction (the same key,
-    the same content-addressed bytes) while two different rulings on one day
-    are two records rather than one silently overwriting the other.
-
-    ``ruling`` is validated by `crucible.holdout.assert_ruling_reference`
-    BEFORE it reaches here; this function refuses an empty one only, the same
-    way every other key function in this module refuses an empty segment —
-    the grammar of a ruling reference is the holdout module's to own, and
-    restating it here would be the second declaration that drifts.
+    A second unseal under the same ruling and session lands on the same key; two rulings on
+    one day are two records. `crucible.holdout.assert_ruling_reference` validates ``ruling``.
     """
     assert_trading_day(trading_day, context=f"holdout_unseal_key({ruling!r})")
     if not ruling:
@@ -1144,46 +732,22 @@ def holdout_unseal_key(trading_day: str, ruling: str) -> str:
 
 
 def retirement_log_key(slot: str) -> str:
-    """The append-only retirement event log for ``slot``.
-
-    Dateless by design: it is the log, not a per-cycle artifact, and the §4.12
-    key walk skips keys with no date component rather than requiring a
-    trading day of something that spans all of them.
-    """
+    """The append-only retirement event log for ``slot``. Dateless: it spans every cycle."""
     return f"retirements/{slot}/events.jsonl"
 
 
-#: A reviewer identity is a Claude session id — the ONE identity in this fleet
-#: that separates one agent from another. Every agent dispatches as the same
-#: single GitHub collaborator, so a login can never tell a reviewer from an
-#: author; a session id can, and it is already written into every commit this
-#: fleet produces (the `Claude-Session:` trailer). That is what lets the
-#: AUTHOR side of the independence comparison be DERIVED from the commit under
-#: review rather than asserted by the party asking to be graded
-#: (alpha-engine-config-I9873).
-#: Case-INSENSITIVE, matching `.github/scripts/adversarial_review.py`'s
-#: `REVIEWER_PATTERN` exactly — flags included, asserted equal by
-#: `tests/test_adversarial_review.py`. The first version of these two had
-#: different flags while a comment claimed they matched, so `SESSION_01AB...`
-#: passed the workflow and would have raised here the moment the store writer
-#: landed: a contract restated in two places had already drifted inside the
-#: change that introduced it.
+#: A reviewer is a Claude session id. Every agent shares one GitHub login, so only the
+#: session tells a reviewer from an author, and each commit's `Claude-Session:` trailer
+#: carries the author's (alpha-engine-config-I9873). `tests/test_adversarial_review.py` holds
+#: this pattern and its flags equal to `.github/scripts/adversarial_review.py`'s.
 REVIEWER_PATTERN = r"^session_[A-Za-z0-9]{8,}$"
 _REVIEWER_RE = re.compile(REVIEWER_PATTERN, re.IGNORECASE)
 
 
 def _reviewer_segment(reviewer: str) -> str:
-    """``reviewer`` as one key segment, lower-cased, or raise.
+    """``reviewer`` as one lower-cased key segment, or raise.
 
-    Lower-cased because every comparison downstream is, and the GitHub status
-    context is too: two spellings of one session would otherwise be two
-    reviewers to the store and one reviewer to the gate.
-
-    Rule 5, fail loud: a reviewer id carrying a `/` would file one review
-    document under a key nothing lists back, and a review that cannot be read
-    back is indistinguishable from a review that never happened. Free text is
-    refused for the same reason the clause exists at all — an identity field
-    the dispatcher may fill with any string measures nothing.
+    Lower-cased because every comparison downstream is; two spellings would be two reviewers.
     """
     if not _REVIEWER_RE.match(reviewer):
         raise ValueError(
@@ -1195,12 +759,7 @@ def _reviewer_segment(reviewer: str) -> str:
 
 
 def review_prefix(phase: str) -> str:
-    """Every independent adversarial review filed against ``phase``.
-
-    A phase exit is reviewed once per ROUND, not once per trading day, and the
-    gate cannot know in advance which session reviewed or on which session —
-    so the clause LISTS this prefix rather than reading one known key.
-    """
+    """Every independent review filed against ``phase``, across sessions and reviewers."""
     return f"reviews/{phase}/"
 
 
@@ -1238,32 +797,21 @@ def review_key(phase: str, trading_day: str, reviewer: str, verdict: str) -> str
 
 
 def experiments_key(trading_day: str) -> str:
-    """The generated `EXPERIMENTS` feed for one trading day.
-
-    Plan §9.1: "`EXPERIMENTS.md` entry is generated from the register event,
-    never hand-written." A negative result that only ever existed in a
-    private doc someone remembered to update is not a record.
-    """
+    """The generated `EXPERIMENTS` feed for one trading day (plan §9.1), never hand-written."""
     return f"experiments/{trading_day}/events.jsonl"
 
 
 def arm_series_key(slot: str, arm_id: str) -> str:
     """One arm's per-date score series, as produced by `experiment.grade`.
 
-    The scores are already expressed against the SLOT's benchmark: the arena
-    never applies a benchmark, because the correct one is a per-slot fact
-    (policy §4). A series written against the wrong benchmark is therefore
-    caught at the grader, not here.
+    The scores are already relative to the SLOT's benchmark; the arena applies none.
     """
     return f"scores/{slot}/{arm_key_segment(arm_id)}/series.json"
 
 
 def arena_cycle_key(slot: str, trading_day: str) -> str:
-    """The §4.4 / policy §11 durable cycle artifact, one per slot per cycle.
-
-    The trading day is the key (§4.12); the slot is above it so that a
-    slot's whole history lists under one prefix, which is what the console's
-    "cycles since the pointer last moved" panel walks.
+    """The durable cycle artifact (§4.4), one per slot and cycle. The slot comes first so that
+    a slot's whole history lists under one prefix.
     """
     if not slot:
         raise ValueError("slot must be non-empty")
@@ -1272,10 +820,7 @@ def arena_cycle_key(slot: str, trading_day: str) -> str:
 
 
 def champion_key(slot: str) -> str:
-    """The store key for ``slot``'s pointer. The trader's whole read surface.
-
-    Dateless by design — it is a pointer, not a record.
-    """
+    """``slot``'s champion pointer, which the trader reads. Dateless: it is not a record."""
     if slot not in ("u", "r", "m", "s"):
         raise KeyError(f"unknown slot {slot!r}; the four slots are ['m', 'r', 's', 'u']")
     return f"champions/{slot}/current.json"
@@ -1284,17 +829,9 @@ def champion_key(slot: str) -> str:
 def slot_bench_key(slot: str) -> str:
     """The ruled bench record for ``slot`` (`slot_bench.v1`, `crucible.bench`).
 
-    `alpha-engine-config-I12024`: Brian's ruling of 2026-10-18 benched the M
-    slot at zero weight and recorded "no lift". One document per slot,
-    dateless like :func:`champion_key` beside it, because it is a standing
-    ruling rather than a per-session record — its own
-    `effective_trading_day` says which sessions it covers.
-
-    Under its own top-level prefix, not `champions/`: the box runtime writes
-    `champions/*` (promote moves the pointer), and the identity that is
-    benched must not be the one that can write or clear its own bench. The
-    record is filed by the operator CLI identity, the way `faults/` and
-    `holdout/` are.
+    Dateless: a standing ruling, whose `effective_trading_day` says which sessions it covers.
+    Not under `champions/`, which the box runtime writes: an identity that can be benched must
+    not be able to clear its own bench (`alpha-engine-config-I12024`).
     """
     if slot not in ("u", "r", "m", "s"):
         raise KeyError(f"unknown slot {slot!r}; the four slots are ['m', 'r', 's', 'u']")
@@ -1305,41 +842,30 @@ def slot_bench_key(slot: str) -> str:
 
 
 def attribution_key(trading_day: str) -> str:
-    """The week's report card. Keyed by trading day like everything else."""
+    """The week's report card."""
     return f"report/{trading_day}/attribution.json"
 
 
 def weekly_summary_key(trading_day: str) -> str:
-    """One document per weekly arc (`crucible.weekly_summary`): the console's
-    weekly-run page reads this, not the ~3,400 artifacts it summarises.
+    """One document per weekly arc, successful or failed, for the console's weekly page.
 
-    `weekly/{trading_day}/summary.json`, for a successful and a failed arc
-    alike. The box's write grant must cover the `weekly/` prefix
-    (nous-ergon-ops `test_crucible_store_prefix_grants.py`)."""
+    The box's write grant must cover the `weekly/` prefix.
+    """
     assert_trading_day(trading_day, context="weekly summary key")
     return f"weekly/{trading_day}/summary.json"
 
 
 def gate_key(gate: str, trading_day: str) -> str:
-    """Where a gate reading is filed. Keyed by trading day like everything else."""
+    """Where a gate reading is filed."""
     return f"gates/{gate}/{trading_day}/gate.json"
 
 
 def closing_record_key(phase: str) -> str:
-    """The ONE durable record that a phase's gate was read MET at its exit.
+    """The ONE record that a phase's gate was read MET at its exit.
 
-    `alpha-engine-config-I9967` deliverable 2. Deliberately NOT keyed by
-    trading day, and deliberately a sibling of the dated readings under
-    :func:`gate_prefix` rather than one of them: a phase exits once, the
-    record of that exit is written once and never overwritten
-    (`RunContext.record_output_cas` against an absent key), and a second file
-    per day would make "when did this phase exit" a question with as many
-    answers as there are days the gate has been read since.
-
-    Its basename is not `gate.json` and its depth is three segments rather
-    than four, so `crucible.gate.last_read` — which lists this same prefix to
-    find the most recent trading day a gate was read for — does not mistake
-    it for a dated reading.
+    Written once, against an absent key, and never overwritten. Not keyed by trading day: a
+    phase exits once. Its name and depth differ from a dated reading's so that
+    `crucible.gate.last_read` skips it (`alpha-engine-config-I9967`).
     """
     if not phase:
         raise ValueError(
@@ -1351,19 +877,11 @@ def closing_record_key(phase: str) -> str:
 
 
 def reopen_record_key(phase: str) -> str:
-    """The explicit ruling that a LATCHED phase is reopened.
+    """The ruling that reopens a LATCHED phase.
 
-    A phase whose :func:`closing_record_key` record is present and valid is
-    latched by `crucible.gate.build_ladder`: it reads `MET` on the ladder for
-    good, and a clause that later fails is rendered as a REGRESSION rather than
-    as the phase quietly un-exiting. The only way back to live grading is a
-    record filed HERE — a human's ruling with a reason and a name on it
-    (`phase`, `reason`, `ruled_by`, `filed_utc`), newer than the closing
-    record it overrides. Never a side effect of a rolling window.
-
-    A sibling of the closing record, three segments deep and not named
-    `gate.json`, so `crucible.gate.last_read` does not mistake it for a dated
-    reading either.
+    A phase with a valid :func:`closing_record_key` reads `MET` for good, and a clause that
+    later fails shows as a regression. Only this record, newer than the closing record and
+    with a reason and a name on it, brings back live grading.
     """
     if not phase:
         raise ValueError(
@@ -1374,13 +892,7 @@ def reopen_record_key(phase: str) -> str:
 
 
 def gate_prefix(gate: str) -> str:
-    """The prefix under which every trading day's reading of ``gate`` lives.
-
-    `gate_key(gate, trading_day)` for any ``trading_day`` starts with this
-    prefix — `crucible.gate.last_read`, which lists the store to find the
-    most recent trading day a gate was read for, lists this prefix instead
-    of restating its shape.
-    """
+    """Every trading day's reading of ``gate``."""
     if not gate:
         raise ValueError(
             "gate must be non-empty — a blank gate would list every gate's readings "
@@ -1400,14 +912,10 @@ def universe_members_key(trading_day: str) -> str:
 
 
 def declared_universe_key(trading_day: str) -> str:
-    """`universe/declared/{trading_day}/members.json` — the store copy of the
-    universe a data job graded ``trading_day``'s coverage against
-    (`crucible.data.universe`).
+    """The universe a data job graded ``trading_day``'s coverage against.
 
-    Beside, not inside, the U slot's :func:`universe_members_key` feed: that
-    one is what the U arms SELECT, this one is what the data layer must
-    COVER, and a reader that conflated them would grade selection quality
-    against the denominator it was selected from.
+    This is what the data layer must COVER. :func:`universe_members_key` is what the U arms
+    SELECT from it. Using one for the other would grade selection against itself.
     """
     if not trading_day:
         raise ValueError("trading_day must be non-empty")
@@ -1415,11 +923,8 @@ def declared_universe_key(trading_day: str) -> str:
 
 
 def declared_universe_prefix() -> str:
-    """The prefix under which every :func:`declared_universe_key` lives.
-
-    `crucible.data.daily` lists it to find every universe declared over a
-    panel's window: a name that LEFT the universe keeps its history in the
-    panel only because some earlier session's declaration named it
+    """Every :func:`declared_universe_key`. `crucible.data.daily` lists it, because a name that
+    left the universe keeps its panel history only through an earlier session's declaration
     (`alpha-engine-config-I12287`).
     """
     return "universe/declared/"
@@ -1437,98 +942,37 @@ DRIFT_INPUTS = ("features", "predictions", "ic")
 
 
 def drift_input_key(name: str, trading_day: str) -> str:
-    """One of the three artifacts `crucible.track_c.drift_handler` reads
-    before it will compute a drift metric at all — track A/B's features,
-    predictions and realized IC for the cycle.
-
-    ``name`` is one of :data:`DRIFT_INPUTS`; anything else raises rather
-    than silently producing a fourth input key nothing writes.
-    """
+    """One of the three artifacts `crucible.track_c.drift_handler` needs before it computes."""
     if name not in DRIFT_INPUTS:
         raise ValueError(f"unknown drift input {name!r}; the three inputs are {DRIFT_INPUTS}")
     return f"drift/{trading_day}/input_{name}.json"
 
 
 def drift_metrics_key(trading_day: str) -> str:
-    """Where `crucible.track_c.drift_handler` files the cycle's three
-    drift `MetricRecord`s, alongside the run manifest's own copy."""
+    """The cycle's three drift `MetricRecord`s, also in the run manifest."""
     return f"drift/{trading_day}/metrics.json"
 
 
 def iac_conformance_key(trading_day: str) -> str:
-    """Where `crucible.iac_conformance` files both comparison readings for
-    the cycle (account-vs-template and template-vs-declared-inventory),
-    alongside the run manifest's own copy of each as a `MetricRecord`
-    (`alpha-engine-config-I10418`)."""
+    """Both `crucible.iac_conformance` readings, account against template and template against
+    the declared inventory; also in the run manifest.
+    """
     return f"iac/{trading_day}/conformance.json"
 
 
 # -- one-shot / repair jobs --------------------------------------------------
 
-#: The root every :func:`migration_key` record lives under. Shared by
-#: `migrate.history` (a real `JOBS` member, which files one of these
-#: *beside* its own `run_manifest.v2` document) and the two
-#: `crucible.cli.NON_JOB_HANDLERS` (`migrate.code_sha`, `migrate.arm_filed_on`),
-#: for whom this is the ONLY durable record — they claim no `job` enum slot
-#: and write no manifest. A caller that does not know in advance which shape
-#: a name has — `crucible.alerts.evaluate_dispatch_absence`, chiefly — lists
-#: this root rather than guessing a trading day the box resolved from its
-#: own clock at run time (`alpha-engine-config-I11022`).
-MIGRATIONS_ROOT = "migrations/"
-
-
-def migration_key(trading_day: str, run_id: str) -> str:
-    """Where `crucible migrate.history` files its own result, per attempt.
-
-    Keyed by `run_id`, not by trading day alone: the migration is a one-shot
-    the runbook says is safe to rerun (`--allow-missing` recovery), and a
-    bare `{trading_day}/migration.json` would let a second attempt on the
-    same day overwrite the first attempt's record of what it actually
-    imported.
-    """
-    if not run_id:
-        raise ValueError("run_id must be non-empty — see manifest_key's discriminator for why.")
-    return f"{MIGRATIONS_ROOT}{trading_day}/{run_id}.json"
-
-
-def parse_migration_key(key: str) -> tuple[str, str] | None:
-    """The inverse of :func:`migration_key`: ``(trading_day, run_id)``.
-
-    Returns ``None`` for anything not under :data:`MIGRATIONS_ROOT` in this
-    exact two-segment-under-the-root shape, so a caller listing the whole
-    root decides what an unrecognised key means rather than this function
-    guessing — same convention as :func:`parse_dispatch_key`.
-    """
-    if not key.startswith(MIGRATIONS_ROOT) or not key.endswith(".json"):
-        return None
-    parts = key.split("/")
-    if len(parts) != 3:
-        return None
-    _, trading_day, filename = parts
-    return trading_day, filename[: -len(".json")]
-
 
 def heal_key(trading_day: str, run_id: str) -> str:
-    """Where `crucible data.heal` files its own result, per attempt.
-
-    Keyed by `run_id` for the same reason as :func:`migration_key`: a heal is
-    rerun idempotently, and each attempt's own record — which sessions were
-    repaired versus already present — is worth keeping distinct from the
-    attempt before it.
-    """
+    """One result per attempt of `crucible data.heal`: sessions repaired or already present."""
     if not run_id:
         raise ValueError("run_id must be non-empty — see manifest_key's discriminator for why.")
     return f"heals/{trading_day}/{run_id}.json"
 
 
 def backfill_key(trading_day: str, run_id: str) -> str:
-    """Where `crucible experiment.backfill` files its own result, per attempt.
-
-    Keyed by `run_id` for the same reason as :func:`heal_key`: a backfill is
-    rerun idempotently (a chunk interrupted by a spot reclamation is resumed
-    by running it again), and each attempt's own record — which sessions were
-    produced, which were already present, which refused — is worth keeping
-    distinct from the attempt before it.
+    """One result per attempt of `crucible experiment.backfill`: sessions produced, already
+    present, or refused.
     """
     if not run_id:
         raise ValueError("run_id must be non-empty — see manifest_key's discriminator for why.")
@@ -1537,47 +981,28 @@ def backfill_key(trading_day: str, run_id: str) -> str:
 
 # -- the money-path chain's index claims (alpha-engine-config-I12020) --------
 
-#: Where a money-path manifest writer claims its chain index before writing.
-#: Under `runs/`, beside :data:`DISPATCH_ROOT`, because `runs/*` is what every
-#: identity that writes a money-path manifest is already granted — a new
-#: top-level prefix would be an IAM change in nous-ergon-ops
-#: (`tests/crossrepo/test_crucible_store_prefix_grants.py`). A claim is not a
-#: manifest, and `money_path_manifests` admits only keys
-#: :func:`is_manifest_key` accepts, so the chain listing skips it.
+#: Where a money-path writer claims its chain index before it writes. Under `runs/` because
+#: every identity that writes a money-path manifest already has that grant. A claim is not a
+#: manifest, so the chain listing skips it.
 MONEY_PATH_CLAIMS_PREFIX = "runs/_money_path/claims/"
 
 
-#: The ONE lease every `data.daily` and `serve.daily` run holds while it
-#: decides and writes (`crucible.daily_chain`, alpha-engine-config-I12020).
-#: Those runs have several starters — the collection's completion event, the
-#: 21:15 ET `data-daily` backstop and the three `serve-daily-*` backstops — and
-#: `serve.daily --slot m` writes the money-path feed, so two of them deciding
-#: "not done yet" at the same moment would be two writers of one session.
-#: Fleet-wide and dateless on purpose: the money-path chain they extend is one
-#: sequence, not one per trading day. Under `runs/` for the reason
-#: :data:`MONEY_PATH_CLAIMS_PREFIX` is: every identity that writes these
-#: manifests is already granted it, and a lease is not a manifest.
+#: The one lease every `data.daily` and `serve.daily` run holds while it decides and writes.
+#: They have several starters, and two that decide "not done yet" together would be two
+#: writers of one session. Dateless: the chain they extend is one sequence, not one per day.
 DAILY_CHAIN_LOCK_KEY = "runs/_locks/daily_chain.json"
 
-#: The lease a `weekly` arc run holds for its whole length
-#: (`alpha-engine-config-I13712`). The arc now has several starters — the
-#: Saturday firing, the Sunday-to-Friday morning retries of the same
-#: schedule, and a re-dispatch after a fix lands — and two arcs over one week
-#: would race every stage's manifest. Its own key, not
-#: :data:`DAILY_CHAIN_LOCK_KEY`: an arc runs for hours and must never hold up
-#: a session's serve chain. Dateless for the same reason that one is: there
-#: is one arc in flight at a time, whichever week it is resuming.
+#: The lease a `weekly` arc holds for its whole length; it has several starters too
+#: (`alpha-engine-config-I13712`). Not :data:`DAILY_CHAIN_LOCK_KEY`: an arc runs for hours
+#: and must never hold up a session's serving.
 WEEKLY_ARC_LOCK_KEY = "runs/_locks/weekly_arc.json"
 
 
 def money_path_claim_key(index: object) -> str:
     """The claim object for money-path chain index ``index``.
 
-    Dateless: a chain index is a position in one fleet-wide sequence, not a
-    property of any trading day. Zero-padded so a listing sorts in chain
-    order. Created with `Store.compare_and_swap(..., ETAG_ABSENT, ...)` by
-    `crucible.manifest.write_manifest` and never rewritten — the first
-    writer to create it owns that index.
+    Created once by `crucible.manifest.write_manifest` against an absent key; whoever
+    creates it owns the index. Zero-padded, so a listing sorts in chain order.
     """
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
         raise ValueError(f"a money-path chain index is a non-negative int, not {index!r}")
@@ -1588,33 +1013,24 @@ def money_path_claim_key(index: object) -> str:
 
 
 def ledger_key() -> str:
-    """§9.1: the fleet trial ledger DSR's `n_trials` deflation reads.
-
-    Dateless: it is one append-only log across every slot and every cycle,
-    and a per-date ledger would make "everything ever tried" a join.
-    """
+    """The fleet's trial ledger (§9.1): one append-only log across every slot and cycle."""
     return "ledger/trials.jsonl"
 
 
-#: Where every experiment ATTEMPT's lifecycle events live
-#: (`alpha-engine-config-I12563`, audit CR-02). A sibling of the trial
-#: ledger, not a row shape inside it: the ledger counts graded arm-cycles,
-#: this counts every configuration that was dispatched, whether it graded,
-#: failed, stopped early or never reported back.
+#: Every experiment ATTEMPT's lifecycle events (`alpha-engine-config-I12563`). The trial
+#: ledger counts graded arm-cycles; this counts every configuration that was dispatched,
+#: also when it failed, stopped early or never reported back.
 ATTEMPTS_PREFIX = "ledger/attempts/"
 
-#: The two lifecycle phases an attempt can record. One object each, written
-#: create-only, so neither phase can be overwritten once it has landed.
+#: One create-only object per phase, so neither can be overwritten.
 ATTEMPT_PHASES = ("dispatched", "terminal")
 
 
 def attempt_event_key(attempt_id: str, phase: str) -> str:
     """One create-only object per (attempt, phase).
 
-    Per-event keys rather than one appended log: a create-only PUT is atomic
-    on both backends, so two workers recording two attempts never share a
-    read-modify-write and neither can lose the other's event — the defect
-    `alpha-engine-config-I12562` found in the trial ledger's rewrite.
+    Not one appended log: a create-only PUT is atomic, so two workers can never lose each
+    other's event (`alpha-engine-config-I12562`).
     """
     if phase not in ATTEMPT_PHASES:
         raise ValueError(f"attempt phase is one of {ATTEMPT_PHASES}, not {phase!r}")
@@ -1626,150 +1042,75 @@ def attempt_event_key(attempt_id: str, phase: str) -> str:
 # -- the declared board (alpha-engine-config-I9837) --------------------------
 
 
-#: The pointer the fleet-console adapter reads, and the served page. Here
-#: rather than in `crucible/board.py` because this module's rule admits no
-#: exception: every store key shape, in one place. `tests/test_key_construction_placement.py`
-#: caught these two the moment it landed, and its message is the right one —
-#: there is no "not moved yet" registry, because that is a suppression list.
+#: The pointer the fleet console reads, and the served page.
 BOARD_CURRENT_KEY = "board/current.json"
 
-#: `console-policy` requires every view to serve the JSON an agent reads
-#: alongside its HTML: a page whose numbers can only be scraped out of markup
-#: is a page the next automated reader re-derives incorrectly.
 BOARD_HTML_KEY = "board/index.html"
 
-#: The fleet console's served page and its agent-readable JSON twin
-#: (`console-policy`), previously two literals in `crucible/console/render.py`
-#: that `tests/test_no_inline_store_keys.py` could not see until it learned
-#: to resolve a module-level Name (alpha-engine-config-I9899, round 2).
+#: The console's page and the same content as JSON, for agents (`console-policy`).
 CONSOLE_KEY = "console/index.html"
 CONSOLE_JSON_KEY = "console/index.json"
 
-#: The PUBLIC surface and its agent-readable twin (`alpha-engine-config-I10223`).
-#: A SEPARATE prefix from `console/`, not a second file beside it, because the
-#: prefix is what the serving boundary is drawn on: `public/*` is the only
-#: prefix intended to leave the bucket, and a CloudFront origin-access policy
-#: scoped to it cannot reach `console/`, `runs/`, `champions/` or `report/` by
-#: any request an outside reader can make. A boundary that is a filename
-#: convention inside one prefix is a boundary one typo wide.
-#: `crucible.console.public` is the one producer.
+#: The PUBLIC page and its JSON. A prefix of its own because the serving boundary is drawn on
+#: the prefix: CloudFront may read `public/*` and nothing else in the bucket.
+#: `crucible.console.public` is the one producer (`alpha-engine-config-I10223`).
 PUBLIC_KEY = "public/index.html"
 PUBLIC_JSON_KEY = "public/index.json"
 
-#: Every published release lives under here — `releases/{sha}/...` (owned by
-#: `crucible.release.release_prefix`, an architectural exception registered
-#: in `tests/test_key_construction_placement.py`) and the `releases/current`
-#: pointer. The listing root for the release-lock sweep, which used to
-#: derive it from the pointer key with `rsplit` because this constant did not
-#: exist (same round).
+#: Every published release (`releases/{sha}/...`, `crucible.release.release_prefix`) and the
+#: `releases/current` pointer.
 RELEASES_ROOT = "releases/"
 
-#: The single mutable object in the whole release layout — the pointer every
-#: job follows. Everything else under `releases/` is immutable and
-#: content-addressed by the sha in its own prefix. Lived in
-#: `crucible/release.py` until alpha-engine-config-I9899 round 2, when the
-#: call-site guard learned to resolve a module-level Name and found it.
+#: The pointer every job follows, and the only mutable object under `releases/`.
 POINTER_KEY = f"{RELEASES_ROOT}current"
 
-#: The trader's separate pin. Two pointers, never one: a trader that followed
-#: `current` would be promoted by every merge, and release promotion to the
-#: trader is an explicit off-market-hours action (plan §4.11).
+#: The trader's own pin. Never the pointer above: that would promote the trader on every
+#: merge, and promoting it is an explicit step outside market hours (plan §4.11).
 TRADER_PIN_KEY = "trader/release_pin"
 
-#: The QUEUED trader pin (`alpha-engine-config-I11545`, Brian's ruling: anyone
-#: may queue a sha at any time; the next clean post-close smokes and pins it;
-#: promotion stays explicit). ONE rolling document, `trader_pin_request.v1`
-#: (`crucible.models.TraderPinRequestDocument`), overwritten by each new request
-#: and never deleted: it is CONVERGENT, not a queue. It is done when the pin
-#: already names its sha, stale when the pin moved away from the `from_sha` it
-#: recorded, and cancelled by requesting the current pin.
-#:
-#: Written by `crucible release.pin_request` (`trader-pin.yml`'s dispatch);
-#: read by `crucible release.pin_apply` (the same workflow's schedule) and by
-#: the trader's box-side smoke (`crucible-trader`'s
-#: `scripts/trader_pin_request_smoke.sh`, which names this string as a literal
-#: until its crucible pin is bumped). A module-level CONSTANT beside
-#: :data:`TRADER_PIN_KEY` for the reason that one is.
+#: The queued trader pin (`trader_pin_request.v1`, `alpha-engine-config-I11545`): one
+#: rolling document. The next clean post-close smokes the sha and pins it. It is done when
+#: the pin names its sha, stale when the pin moved away from its `from_sha`, and cancelled by
+#: requesting the current pin. Written by `crucible release.pin_request`; read by
+#: `crucible release.pin_apply` and by crucible-trader's `scripts/trader_pin_request_smoke.sh`.
 TRADER_PIN_REQUEST_KEY = "trader/pin_request.json"
 
-#: The trader's consumer-evidence document (`alpha-engine-config-I10648`).
-#: ONE rolling key, not a dated one: `crucible.gate` reads a single document
-#: and takes `trading_days` from it, because the question the phase-4 clause
-#: asks — "has the trader run a week on the v2 champion" — is cumulative, and a
-#: dated artifact would make the gate reconstruct the count by listing, which
-#: is a second implementation of a number the trader already knows.
+#: The trader's consumer-evidence document (`alpha-engine-config-I10648`): one rolling
+#: document, because the gate's question, whether the trader ran a week on the v2 champion,
+#: is cumulative. The trader writes it under its own identity; the harness only reads it.
 #:
-#: **The harness may not reach into the trader** (plan §3: two separate systems
-#: coupled by two contract documents). So this key is not the harness inspecting
-#: the trader — it is the artifact the trader AGREED to write, declared here so
-#: both sides name the same string. `crucible-trader` writes it under its own
-#: identity, which may write this key and `runs/trader.read/*` and nothing else
-#: in the store.
-#:
-#: Under `trader/` beside :data:`TRADER_PIN_KEY`, and a module-level CONSTANT
-#: rather than a `def trader_evidence_key()` for the same reason that one is:
-#: the key is fixed, and a helper returning `f"trader/..."` would enter the
-#: population `nous-ergon-ops`'s store-prefix lockstep guard derives
-#: the spot-box runtime role's PutObject grants from — granting the box a
-#: write on the one prefix it must not have.
+#: A constant and not a key function on purpose: nous-ergon-ops derives the box role's write
+#: grants from the key functions here, and the box must not write this key.
 TRADER_EVIDENCE_KEY = "trader/evidence.json"
 
-#: The trader's per-session execution-shortfall artifact (`execution_shortfall.v1`,
-#: `alpha-engine-config-I10652`) and its per-session shadow books
-#: (`shadow_books.v1`, `alpha-engine-config-I10653`). Under `trader/` beside
-#: :data:`TRADER_EVIDENCE_KEY` for the same reason: artifacts the trader AGREED
-#: to write, written under its own identity, read by the harness
-#: (`crucible.execution`). The shadow BOOK is deliberately not under
-#: `experiments/` — :func:`shadow_key` there is an arm's grading SELECTION, a
-#: different object, and two shapes sharing one word under one prefix is how
-#: `predictions/` once held two artifacts distinguishable only by path depth.
+#: Written by the trader per session, read by `crucible.execution`:
+#: `execution_shortfall.v1` and `shadow_books.v1`. A shadow BOOK is not
+#: :func:`shadow_key`, which is an arm's selection.
 TRADER_EXECUTION_SHORTFALL_PREFIX = "trader/execution_shortfall/"
 TRADER_SHADOW_BOOKS_PREFIX = "trader/shadow_books/"
 
-#: The trader's daily broker reconciliation (`broker_reconciliation.v1`,
-#: `alpha-engine-config-I10651`) and the broker statement it reconciled
-#: (`broker_statement.v1`), both written as OUTPUTS of the `trader.reconcile`
-#: run manifest (`crucible.models.TRADER_JOB_VALUES`). Under `trader/` for the
-#: reason :data:`TRADER_EVIDENCE_KEY` is: artifacts the trader agreed to write,
-#: under its own identity. The statement is also tomorrow's reconciliation
-#: ANCHOR — the trader reads the newest one strictly before the session — so it
-#: is a dated key the trader lists, not a rolling document it overwrites.
-#:
-#: Declared here, single-source, because `crucible-trader-PR5` shipped both
-#: shapes as its own literals pending this module; the trader's pin bump
-#: replaces them with these helpers.
+#: The trader's daily `broker_reconciliation.v1` and the `broker_statement.v1` it reconciled.
+#: The statement is also the next session's anchor: the trader reads the newest one strictly
+#: before the session, so it is a dated key and never overwritten.
 TRADER_RECONCILIATION_PREFIX = "trader/reconciliation/"
 TRADER_BROKER_STATEMENTS_PREFIX = "trader/broker_statements/"
 
-#: The trader's IB-paper smoke, kill switch and fire drill artifacts
-#: (crucible-trader-PR7; `alpha-engine-config-I10649` deliverable 2 and
-#: `-I10650` deliverables 1, 2 and 5). Declared here, single-source, because
-#: PR7 shipped each shape as its own literal "only until `crucible.keys` owns
-#: it"; the trader's pin bump replaces those literals with these names.
+#: The trader's safety artifacts (`alpha-engine-config-I10649`, `-I10650`):
 #:
-#: * :data:`TRADER_PAPER_SMOKE_PREFIX` — `trader_paper_smoke.v1`, one per
-#:   (session, release sha), an output of `trader.smoke`.
-#: * :data:`TRADER_KILL_SWITCH_KEY` — `kill_switch.v1`, the ONE rolling halt
-#:   document every trader session reads before it sends an order. Rolling on
-#:   purpose: the halt is state, not history; the history is the events below.
-#: * :data:`TRADER_KILL_SWITCH_EVENTS_PREFIX` — `kill_switch_outcome.v1`, one
-#:   per fire, keyed by the run that fired it.
-#: * :data:`TRADER_FIRE_DRILLS_PREFIX` — `fire_drill.v1`, one per drill, keyed by
-#:   the `trader.fire_drill` run; read by
-#:   `crucible.gate._clause_kill_switch_fire_drill_passed`.
+#: * paper smoke: `trader_paper_smoke.v1`, one per session and release sha;
+#: * kill switch: `kill_switch.v1`, the one rolling halt document every trader session reads
+#:   before it sends an order;
+#: * kill switch events: `kill_switch_outcome.v1`, one per fire;
+#: * fire drills: `fire_drill.v1`, one per drill, read by the phase gate.
 TRADER_PAPER_SMOKE_PREFIX = "trader/paper_smoke/"
 TRADER_KILL_SWITCH_KEY = "trader/kill_switch.json"
 TRADER_KILL_SWITCH_EVENTS_PREFIX = "trader/kill_switch/events/"
 TRADER_FIRE_DRILLS_PREFIX = "trader/fire_drills/"
 
-#: `fire_drill_schedule.v1` — one SEALED drill schedule per document
-#: (`alpha-engine-config-I10761`), written BEFORE the drill it seals by the
-#: operator identity, never by the trader. Nested under
-#: :data:`TRADER_FIRE_DRILLS_PREFIX` on purpose so the drill and its seal share
-#: one read grant, and denied to the trader's WRITE by an explicit IAM Deny in
-#: the operated stack: a trader that could write its own seal could seal a
-#: drill a minute before firing it. Every reader of the drill prefix skips this
-#: sub-prefix (a schedule is not a drill).
+#: `fire_drill_schedule.v1`: one SEALED drill schedule per document, written before the drill
+#: by the operator. IAM denies the trader this write, or it could seal a drill a minute
+#: before firing it. Under the drills' prefix so that both share one read grant; readers
+#: of the drills skip it (`alpha-engine-config-I10761`).
 TRADER_FIRE_DRILL_SCHEDULE_PREFIX = f"{TRADER_FIRE_DRILLS_PREFIX}schedule/"
 
 _RELEASE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -1818,9 +1159,7 @@ def trader_fire_drill_key(trading_day: str, run_id: str) -> str:
 def trader_fire_drill_schedule_key(window_start: str, window_end: str, schedule_id: str) -> str:
     """One `fire_drill_schedule.v1` document: a drill sealed for ``[window_start, window_end]``.
 
-    Both window bounds are in the key (so a listing of one window finds every
-    seal for it, and the §4.12 walk sees two dates it can hold to the calendar);
-    ``schedule_id`` is one key segment.
+    Both bounds are in the key, so a listing of one window finds every seal for it.
     """
     _require_iso_day(window_start)
     _require_iso_day(window_end)
@@ -1856,7 +1195,7 @@ def trader_broker_statement_key(trading_day: str) -> str:
 
 
 def board_key(trading_day: str) -> str:
-    """Where one day's board is filed. Keyed by trading day like everything else."""
+    """Where one day's board is filed."""
     return f"board/{trading_day}/board.json"
 
 
@@ -1864,32 +1203,13 @@ def board_key(trading_day: str) -> str:
 
 
 def legacy_weekly_executions_key(week_anchor: str) -> str:
-    """Where the v1 weekly state machine's start count for one week is filed.
+    """The v1 weekly state machine's executions for one week.
 
-    ``week_anchor`` is a :func:`weekly_anchor` session, never a raw render day.
-
-    **The gate reads this; it never counts.** A clause that called
-    `states:ListExecutions` would reach live AWS, which makes the reading
-    unreplayable, untestable without credentials, and impossible to grade at a
-    past date — and phase 0's whole claim is about a cadence sustained over a
-    completed week, which is a claim about the past.
-
-    An absent document reads UNMET and names the key, so the operator's next
-    action is in the output (`alpha-engine-config-I9860`).
-
-    **The document at this key is versioned, and the key is not.** `v1` filed
-    one integer, `executions_started`. Since Brian's 2026-09-04 ruling
-    (`alpha-engine-config-I9756`, implemented under
-    `alpha-engine-config-I9962`) the clause grades executions that PASSED
-    `WeeklyRunDayGate`, which needs a per-execution record — so
-    `nous-ergon-ops/scripts/legacy_weekly_executions_producer.py` files
-    `schema_version: legacy-weekly-executions.v2` carrying name, start, stop,
-    duration and status per execution. The key stays the same because the week
-    it identifies is the same; a `v1` document still sitting at it reads
-    UNMEASURABLE, never a pass. Producer and consumer are held together by
-    `crucible/tests/test_legacy_weekly_executions_contract.py` and
-    `nous-ergon-ops/tests/test_legacy_weekly_executions_producer.py`, which
-    grade the same fixture from the two sides.
+    ``week_anchor`` is a :func:`weekly_anchor` session, never a raw render day. A producer in
+    nous-ergon-ops counts and files `legacy-weekly-executions.v2`: name, start, stop, duration
+    and status per execution. The gate only reads it, so a reading can be replayed and needs no
+    AWS access. An absent document reads UNMET; a `v1` document reads UNMEASURABLE.
+    `tests/test_legacy_weekly_executions_contract.py` holds both sides to one fixture.
     """
     return f"legacy/weekly/{week_anchor}/executions.json"
 
@@ -1897,22 +1217,10 @@ def legacy_weekly_executions_key(week_anchor: str) -> str:
 def legacy_weekly_ruling_key(week_anchor: str) -> str:
     """A human's recorded ruling that one v1 weekly cycle SUCCEEDED.
 
-    Sibling of :func:`legacy_weekly_executions_key`, keyed by the same
-    :func:`weekly_anchor` session. Read by phase 0's
-    `crucible.gate._clause_old_weekly_within_cadence` only when that week's
-    filed executions do not meet the success floor on their own, neither by a
-    SUCCEEDED status nor by the 2026-10-06 partial-runs combination.
-
-    It is a **ruled record, never a cleared one** (`crucible.bench`'s pattern):
-    the failed reading is still printed beside it, and the record must name who
-    ruled (`ruled_by`), when (`ruled_at`), where the words are (`ruling_ref`),
-    what they were ruled on (`evidence`) and the exact executions it covers
-    (`executions`), so a later execution filed under the same week is never
-    covered by a ruling made before it existed. The field contract is
-    `crucible.gate.legacy_weekly_ruling_refusals`.
-
-    Written by an operator, never by the producer that files the executions:
-    an identity that could write the ruling could clear its own failure.
+    Read only when that week's executions do not meet the success floor themselves, and shown
+    beside the failed reading. It names who ruled, when, on what evidence and which exact
+    executions it covers (`crucible.gate.legacy_weekly_ruling_refusals`). Written by an
+    operator, never by the producer of the executions, which could else clear its own failure.
     """
     if not week_anchor:
         raise ValueError("week_anchor must be non-empty")
@@ -1920,28 +1228,11 @@ def legacy_weekly_ruling_key(week_anchor: str) -> str:
 
 
 def legacy_dead_lambdas_key(week_anchor: str) -> str:
-    """Where the probe of the six deleted v1 Lambda functions is filed.
+    """The probe that six v1 Lambda functions are deleted (`legacy-dead-lambdas.v1`).
 
-    ``week_anchor`` is a :func:`weekly_anchor` session, the same anchor
-    :func:`legacy_weekly_executions_key` uses, so phase 0's clauses read one
-    week's worth of v1 facts at one set of keys.
-
-    **The gate reads this; it never probes.** `alpha-engine-config-I9756`'s
-    second deliverable is that six zero-invocation v1 functions are gone, and
-    the only surface that answers it is a live AWS read, which a gate may not
-    make — the same separation `legacy_weekly_executions_key` states for
-    itself. `nous-ergon-ops/scripts/legacy_dead_lambdas_producer.py` holds the
-    identity and files the answer here
-    (`schema_version: legacy-dead-lambdas.v1`).
-
-    **The probe is per EXACT name, never a prefix.** Four live functions --
-    `alpha-engine-research-eval-judge-process`, `-poll`, `-submit` and
-    `-spot-dispatcher` -- share a prefix with the deleted
-    `alpha-engine-research-eval-judge`, and every one of them would match a
-    `startswith` or a substring search. A prefix-matching probe would report
-    this deliverable UNMET forever against a system that satisfies it, so the
-    document carries one entry per exact name and the consumer refuses a
-    document that does not cover the full name set.
+    A producer in nous-ergon-ops probes; the gate only reads. The probe is per EXACT name,
+    never a prefix: four live functions share a prefix with a deleted one. The consumer refuses
+    a document that does not cover every name.
     """
     return f"legacy/lambdas/{week_anchor}/probe.json"
 
@@ -1950,94 +1241,46 @@ def legacy_dead_lambdas_key(week_anchor: str) -> str:
 
 
 def morning_report_key(trading_day: str, calendar_date: str) -> str:
-    """The exact message `report.morning` delivered, filed beside its manifest.
+    """The exact message `report.morning` delivered, beside its manifest.
 
-    Filed at all because the delivery is the deliverable and Telegram is not a
-    durable artifact: principle 1 asks whether someone can reconstruct what an
-    unattended run did from durable artifacts alone, and "check Brian's phone"
-    is not one. Under the job's OWN manifest prefix, so the identity that
-    writes the manifest needs no second grant to write this — a report whose
-    evidence needed a wider IAM scope than its manifest would be a reason to
-    widen the scope.
-
-    ``calendar_date`` is the FIRING, and it is the same discriminator the job's
-    manifest carries. `crucible.morning.DELIVERY_CRON_UTC` fires every calendar day while
-    `resolve_trading_day` collapses Saturday, Sunday and Monday onto Friday's
-    close (§4.12), so three genuinely different deliveries would otherwise
-    overwrite one another at one key and the store's answer to "what was Brian
-    told on Sunday" would be decided by write ordering. Same shape
-    `crucible.alerts.sweep` already carries for the same reason.
+    Under the job's own manifest prefix, so no second write grant is needed.
+    ``calendar_date`` is the firing: it runs every calendar day, and Saturday, Sunday and
+    Monday share Friday's trading day, so without it they would overwrite each other.
     """
     return f"{manifest_prefix('report.morning', trading_day)}{calendar_date}/message.txt"
 
 
 def morning_update_key(trading_day: str, calendar_date: str) -> str:
-    """Where `report.morning` files the FULL daily update it also posts to
-    the tracker (`alpha-engine-config-I10123`).
+    """The FULL daily update `report.morning` also posts to the tracker, as filed here.
 
-    Since Brian's 2026-09-06 ruling the delivered Telegram message is a
-    headline that LINKS to the full update, and the full update is a GitHub
-    comment — this is the durable filed copy of exactly that markdown,
-    beside `message.txt` under the job's OWN manifest prefix, so the writer
-    needs no second grant to file it. `principle 1` (transparency): the
-    comment lives in a different repository's tracker and could in
-    principle be edited or deleted there; this key is the store's own
-    record of what was posted, independent of the tracker.
+    The posted comment can be edited or deleted; this copy cannot (`alpha-engine-config-I10123`).
     """
     return f"{manifest_prefix('report.morning', trading_day)}{calendar_date}/update.md"
 
 
 def morning_history_row_key(trading_day: str, calendar_date: str) -> str:
-    """One delivery's compact facts, beside its manifest
-    (`alpha-engine-config-I10123` deliverable 7).
+    """One delivery's facts as JSON, from which the tracker's history index is rebuilt.
 
-    The rolling tracker issue's BODY is a regenerated history index — a
-    newest-first table of every trading day's phase states and acceptance
-    figure — and rebuilding it from `update.md`'s Markdown on every delivery
-    would make the index a re-parse of prose this module already owns
-    structured data for. This key is that structured data instead: a small
-    JSON object (`trading_day`, `delivered_pt`, `phases`, `acceptance_met`,
-    `acceptance_total`, `comment_url`) the index reader lists and reads
-    through the guarded parser, the same way it reads every other artifact
-    under this job's manifest prefix — never a second, disagreeing
-    computation of what the board said.
+    Fields: `trading_day`, `delivered_pt`, `phases`, `acceptance_met`, `acceptance_total`,
+    `comment_url`.
     """
     return f"{manifest_prefix('report.morning', trading_day)}{calendar_date}/history_row.json"
 
 
-#: What a trigger name may be, before it becomes a key segment. Not a
-#: convenience: `GITHUB_EVENT_NAME` is an environment string, and an
-#: unvalidated one concatenated into an S3 key is a path the caller chooses.
+#: A trigger name comes from an environment variable and becomes a key segment.
 TRIGGER_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-#: The value recorded when the invocation said nothing about what started it
-#: — a laptop run, or any dispatcher that sets neither variable. DECLARED,
-#: like a `null` signal class in `components.yaml`, rather than omitted: an
-#: absent trigger object is indistinguishable from a forgotten one, and this
-#: value satisfies no predicate that asks for a scheduled firing.
+#: Recorded when the invocation did not say what started it. It is written, not left out, and
+#: never counts as a scheduled firing.
 TRIGGER_UNKNOWN = "unknown"
 
 
 def morning_trigger_key(trading_day: str, calendar_date: str, trigger: str) -> str:
-    """Evidence of WHAT started this delivery, filed beside its manifest.
+    """Evidence of WHAT started this delivery, beside its manifest.
 
-    The trigger is in the KEY, not in a body: `alpha-engine-config-I9896` /
-    `-I9914` / `-I9921` each close on "at least one delivery that no human
-    dispatched", and the sweep that closes a tracker issue on evidence
-    (`alpha-engine-config/scripts/cross_repo_close_reconciliation.py`)
-    evaluates an S3 `Verified-when:` predicate whose ops are existence,
-    object count, age and one JSON field. A key that is itself the answer is
-    readable by the `exists` op with a wildcard and needs no body parse:
-
-        Verified-when: s3://<store>/crucible/runs/report.morning/*/*/trigger.schedule exists
-
-    Nothing about the manifest could have carried this. `run_manifest.v2`
-    declares `additionalProperties: false`, and `run_mode` is live-vs-replay
-    — a scheduled run and a dispatched one are both live, which is why the
-    three issues could not close on any artifact that existed.
-
-    ``trigger`` comes from the INVOCATION and is validated (`TRIGGER_RE`)
-    rather than trusted: it is an environment string on its way into a key.
+    The trigger is in the key so that a check for "a delivery no human dispatched" needs only
+    an existence test: `runs/report.morning/*/*/trigger.schedule`. The manifest cannot say it:
+    a scheduled run and a dispatched one are both `live`.
     """
     if not TRIGGER_RE.match(trigger):
         raise ValueError(
@@ -2052,18 +1295,9 @@ def morning_trigger_key(trading_day: str, calendar_date: str, trigger: str) -> s
 
 
 def acceptance_reading_key(trading_day: str) -> str:
-    """Where `main`'s plan §2 acceptance reading is filed.
+    """Where `main`'s plan §2 acceptance reading is filed: the only progress figure (§12 rule 3).
 
-    §12 rule 3 makes the acceptance count the ONLY progress figure, and today
-    it exists solely in `tests/acceptance/ratchet.json` — a property of the
-    repository, readable from a git checkout and from nowhere else. Every
-    consumer outside a checkout therefore has no way to read the one number
-    the plan names as progress. `alpha-engine-config-I9902` builds the
-    producer; this is the key it writes to, declared here first so the
-    consumer (`crucible.morning`) and the producer cannot disagree about the
-    shape, and so the reader has something to name while it reads absent.
-
-    **The producer contract**, and the document `crucible.morning` parses::
+    The document :func:`parse_acceptance_reading` reads::
 
         {"met": int, "unmet": int, "unmeasurable": int,
          "commit": str, "measured_at": str,
@@ -2071,65 +1305,25 @@ def acceptance_reading_key(trading_day: str) -> str:
          "unmet_clauses": [str], "unmeasurable_clauses": [str],
          "store_versioning": str}
 
-    The three clause-id lists are OPTIONAL, and so is `store_versioning`
-    (`alpha-engine-config-I9921`, extended by `alpha-engine-config-I9964`):
-    the report and the board page name the failing clauses when the producer
-    files them, and say "the artifact names no unmet clause ids" when it does
-    not. Optional rather than required so a producer shipping the counts first
-    is a partial producer rather than a broken one — but never inferred: an
-    absent list means "not filed", never "there are none", and the consumers
-    render those differently.
-
-    **`met_clauses` is why the counts were not enough** (`I9964`). Phase 0's
-    `v2_resources_tagged_and_versioned` deliverable is declared, in this
-    gate's own deliverable table, to be graded by ONE §2 clause —
-    `TestCost::test_every_v2_resource_is_tagged_for_cost_attribution`. A
-    document carrying only `{"met": 22, "unmet": 2}` cannot answer whether
-    THAT clause is one of the 22, and "not named in `unmet_clauses`" is not an
-    answer either: an absent list means not filed. So the producer files the
-    met ids as well, and the gate clause reads UNMEASURABLE — never MET —
-    when they are absent.
-
-    **`store_versioning` is the second half of that same deliverable**, and it
-    rides on this document rather than on one of its own for a stated reason.
-    The deliverable names two properties of the v2 resources: the cost tag,
-    which the §2 clause above grades, and S3 versioning on the store. The
-    acceptance job is the one v2 CI identity that may read either — it holds
-    `cloudformation:ListStackResources`, `tag:GetResources`, `iam:ListRoleTags`
-    and `s3:GetBucketVersioning`, and can write exactly this prefix. Two
-    documents from the same job at the same instant would be two artifacts
-    that can disagree about one deliverable, and the gate would then have to
-    decide which one wins. The value is the bucket's `Status` verbatim
-    (`Enabled`, `Suspended`) and the field is ABSENT rather than guessed when
-    the read failed — a failed read is UNMEASURABLE, never `Suspended`.
-
-    `unmeasurable` is its own integer and is never folded into `unmet`: "the
-    clause says no" and "we could not ask" are different facts and the second
-    one is about us (`alpha-engine-config-I9828` is exactly that distinction
-    for the cost clause). `commit` is the sha the reading was taken at — plan
-    §6 rule 2, a reading is always quoted with its store and commit — and a
-    count with no commit beside it is a number nobody can reproduce.
+    The three clause lists and `store_versioning` are optional. An absent list means "not
+    filed", never "there are none", so a gate clause that asks about one id reads UNMEASURABLE
+    without it (`alpha-engine-config-I9964`). `store_versioning` is the bucket's `Status`
+    verbatim, absent when the read failed. `unmeasurable` ("we could not ask") is never folded
+    into `unmet`, and `commit` is the sha the reading was taken at.
     """
     if not trading_day:
         raise ValueError("trading_day must be non-empty")
     return f"report/acceptance/{trading_day}.json"
 
 
-#: The fields a reading must carry before either surface will quote a figure
-#: from it. Declared once, here, beside the key whose contract they are —
-#: :func:`parse_acceptance_reading` is the only reader, and both consumers go
-#: through it.
+#: The fields a reading must carry before anything quotes a figure from it.
 ACCEPTANCE_REQUIRED_FIELDS: tuple[str, ...] = ("met", "unmet", "unmeasurable", "commit")
 
 
 @dataclass(frozen=True)
 class AcceptanceReading:
-    """One parsed §2 acceptance reading. Complete by construction.
-
-    There is no partial instance of this type: :func:`parse_acceptance_reading`
-    returns `None` rather than an object with a missing field, so no consumer
-    can render three quarters of the only number the plan calls progress and
-    have it look exactly like a measurement.
+    """One parsed §2 acceptance reading. Complete by construction: a document with a required
+    field missing parses to `None`, never to a partial instance.
     """
 
     met: int
@@ -2137,17 +1331,11 @@ class AcceptanceReading:
     unmeasurable: int
     commit: str
     measured_at: str | None
-    #: `None` means the producer filed no list — never "there are none". The
-    #: two render differently on both surfaces.
+    #: `None` in any list below means the producer filed none, never "there are none".
     unmet_clauses: tuple[str, ...] | None
     unmeasurable_clauses: tuple[str, ...] | None
-    #: The ids the suite reported MET, or `None` when the producer filed no
-    #: list. `None` is never "no clause was met" and never "every clause not
-    #: named unmet was met" — a gate clause asking about ONE id reads
-    #: UNMEASURABLE against `None` (`alpha-engine-config-I9964`).
     met_clauses: tuple[str, ...] | None = None
-    #: The store bucket's S3 versioning `Status` verbatim, or `None` when the
-    #: producer did not file one. `None` is never `Suspended`.
+    #: The bucket's versioning `Status` verbatim. `None` is never `Suspended`.
     store_versioning: str | None = None
 
     @property
@@ -2164,27 +1352,12 @@ def _clause_ids(document: dict[str, object], field_name: str) -> tuple[str, ...]
 
 
 def parse_acceptance_reading(document: object) -> AcceptanceReading | None:
-    """The ONE reader of an acceptance artifact. `None` when it is not one.
+    """The one reader of an acceptance artifact. `None` when it is not one.
 
-    **One parse, two consumers** (`alpha-engine-config-I9921` adversarial
-    review F2). `crucible.morning` renders this reading into the Telegram
-    message and `crucible.board` renders it onto the page the message links
-    to. Before this function existed each had its own completeness rule — the
-    message required all four of :data:`ACCEPTANCE_REQUIRED_FIELDS` and the
-    page required only the three integers, rendering a missing `commit` as
-    the literal `UNKNOWN`. Measured on ONE document: the message said
-    `acceptance count: not on any artifact` while the page it pointed at
-    printed `21 met / 2 unmet / 1 unmeasurable ... at commit UNKNOWN`. A
-    surface that says a number does not exist, linking to a surface printing
-    it, is worse than either alone.
-
-    The rule, stated once: all four required fields present, the three counts
-    real `int`s (a `bool` is not a count, however much Python agrees it is an
-    `int`), `commit` a non-empty string. Anything else is not a reading —
-    `None`, and each surface says so in its own words. Absence and denial are
-    NOT this function's business: the caller already told them apart when it
-    read the key, and folding them in here would put plan §6 rule 1's
-    forbidden conflation inside the shared parser.
+    `crucible.morning` and `crucible.board` both use it, so the message and the page it links
+    to cannot disagree about what counts as a reading. All four required fields must be
+    present: three real integers (a `bool` is not one) and a non-empty `commit`. The caller
+    handles an absent or unreadable key.
     """
     if not isinstance(document, dict):
         return None
@@ -2214,19 +1387,12 @@ def parse_acceptance_reading(document: object) -> AcceptanceReading | None:
     )
 
 
-# -- v1 point-in-time snapshots in the DATA bucket (alpha-engine-config-I10721) --
-#
-# Read-only key shapes of the v1 producer's dated snapshots, read by
-# `crucible.data.point_in_time`. Relative to the data bucket root, not the store.
+# -- v1 point-in-time snapshots in the DATA bucket -------------------------
 
 
-#: Key helpers that name objects in the DATA bucket (`CRUCIBLE_ARCTIC_BUCKET`),
-#: not the crucible store. v1's dated point-in-time snapshots are READ as
-#: feature inputs (alpha-engine-config-I10721); nothing in crucible writes
-#: them, so they are no store prefix for the runtime role to be granted. The
-#: ops store-prefix grant guard (`tests/crossrepo/test_crucible_store_prefix_grants.py`)
-#: reads this literal and skips these helpers; a name here that is not a
-#: module-level function fails that guard.
+#: Helpers that name objects in the DATA bucket (`CRUCIBLE_ARCTIC_BUCKET`), not in this store.
+#: Crucible only reads them, as point-in-time feature inputs. The store-prefix grant guard
+#: in nous-ergon-ops skips the names listed here and fails on one that is not a function.
 DATA_BUCKET_KEY_HELPERS: tuple[str, ...] = (
     "fundamental_snapshot_key",
     "constituents_key",
@@ -2248,15 +1414,10 @@ def inst_ownership_key(year: int, quarter: int) -> str:
 
 
 def edgar_fundamentals_session_key(label: dt.date) -> str:
-    """One SEC EDGAR XBRL companyfacts-derived fundamentals session, keyed by
-    the NYSE session label it is admissible for the day after
-    (`alpha-engine-config-I10733`).
+    """One session of fundamentals from SEC EDGAR companyfacts, admissible the day after ``label``.
 
-    A sibling of :func:`fundamental_snapshot_key` in a different producer's
-    namespace, never a replacement of it in place: the v1 `features/{date}/`
-    tree stays read-only for manifests already written against it (the same
-    reason `crucible/schemas/run_manifest.v1.json` is frozen rather than
-    edited), while `crucible.data.point_in_time.FilingDatePointInTimeSource`
-    reads this new tree instead.
+    Read by `crucible.data.point_in_time.FilingDatePointInTimeSource`. The older
+    `features/{date}/` tree stays for the manifests written against it
+    (`alpha-engine-config-I10733`).
     """
     return f"fundamentals_pit/edgar/v1/sessions/{label.isoformat()}.parquet"

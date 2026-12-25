@@ -1,17 +1,7 @@
-"""The M slot: recipe-defined training, CPCV grading, and the two §5.3 gates.
+"""The M slot: training from a recipe, out-of-sample grading, and the two serving preconditions.
 
-Normative sources: `champion-challenger-policy.md` §3 (TrainingIntegrityError
-fails the task), §3.1 (the recipe is the immutable unit; a refit is not a
-change), §5.3 (the behavioural veto stays SCALE-DEPENDENT; input
-completeness); plan §4.4.
-
-The veto tests below are the load-bearing ones. Measured 2026-08-29: a
-standardized — scale-invariant — version of this guard passes the collapsed
-2026-08-28 model at 0.943 and the 2026-08-21 model that produced five live
-sessions with zero high-confidence names at 0.973, because dividing by the
-spread divides the collapse away. The tests therefore assert the guard's
-scale-dependent behaviour directly, so "improving" it by normalising it
-turns them red.
+The behavioural veto must stay scale-dependent. A version normalised by the spread divides a
+collapsed model's collapse away and passes it.
 """
 
 from __future__ import annotations
@@ -41,13 +31,14 @@ from crucible.slots.model import (
     evaluate_input_completeness,
     grade_arm,
     load_model_recipes,
+    read_model_recipes,
     settled_training_days,
     train_arm,
 )
 from crucible.store import LocalStore
 
 # --------------------------------------------------------------------------
-# §5.3 precondition 1 — the behavioural veto, in its scale-DEPENDENT form.
+# Serving precondition 1: the scale-dependent behavioural veto.
 # --------------------------------------------------------------------------
 
 
@@ -169,7 +160,7 @@ class TestBehaviouralVeto:
 
 
 # --------------------------------------------------------------------------
-# §5.3 precondition 2 — input completeness.
+# Serving precondition 2: input completeness.
 # --------------------------------------------------------------------------
 
 
@@ -207,7 +198,7 @@ class TestInputCompleteness:
 
 
 # --------------------------------------------------------------------------
-# §3 — improper training fails the WHOLE slot.
+# Improper training fails the whole slot.
 # --------------------------------------------------------------------------
 
 
@@ -246,7 +237,7 @@ class TestTrainingIntegrity:
 
 
 # --------------------------------------------------------------------------
-# §3.1 — the recipe is the immutable unit.
+# The recipe is the immutable unit.
 # --------------------------------------------------------------------------
 
 
@@ -268,13 +259,8 @@ class TestRecipeIdentity:
 
 
 class TestNoDesignColumnsGuard:
-    """alpha-engine-config-I9821: `ModelRecipe.__post_init__` used to test
-    `self.features` alone, predating `spec.inputs` (I9777). A PURE
-    meta-learner — every design column a `predictions[...]` input, no
-    feature-layer columns — is a real, intended arm shape (the canonical
-    stacking ensemble) and must be constructible; an arm with an empty
-    design matrix altogether (no features AND no inputs) must still be
-    refused, by name.
+    """An arm built only on other arms' predictions is valid. An arm with no features and no inputs
+    is refused by name.
     """
 
     def test_a_pure_meta_learner_constructs_with_empty_features(self) -> None:
@@ -288,7 +274,7 @@ class TestNoDesignColumnsGuard:
 
 
 # --------------------------------------------------------------------------
-# CPCV — purged and embargoed, per López de Prado.
+# CPCV, purged and embargoed (López de Prado).
 # --------------------------------------------------------------------------
 
 
@@ -360,14 +346,10 @@ class TestCPCV:
             assert fold.purged_dates, "a purge that removes nothing is not a purge"
 
     def test_no_training_label_overlaps_a_test_label_on_either_side(self, panel) -> None:
-        """A training day's label window may not intersect any test day's.
+        """A training day's label window must not overlap any test day's.
 
-        The 21-session label of a day just AFTER a test block starts inside
-        that block's label windows, so purging only BEFORE the block (and a
-        2-session embargo after it) left 14 of 15 folds training on labels
-        that overlap the ones they are scored on. Measured 2026-10-17 on the
-        live recipes' horizon 21 / embargo 2. López de Prado's purge is
-        two-sided; the embargo is applied on top of it.
+        The label of a day just after a test block starts inside that block's label windows, so
+        the purge has to be two-sided, with the embargo on top.
         """
         horizon = 21
         result = cpcv_oos_ic(
@@ -433,30 +415,16 @@ class TestCPCV:
 
 
 class TestGrade:
-    """The series the pointer is decided on.
+    """The series that decides the pointer.
 
-    The two tests that used to live here could not fail. Demonstrated by an
-    adversarial review on 2026-09-01: replacing :func:`grade_arm` with a
-    function returning an all-zero series left both of them GREEN.
-    `test_grade_produces_a_per_date_series_the_arena_can_pair` asserted only
-    that the series was non-empty and float-valued, which is true of any
-    implementation including one that measures nothing;
-    `test_the_benchmark_is_the_scored_cross_section_never_spy` asserted a
-    constant it imported and touched no grading code at all while living in a
-    class named for grading (plan §11 risk 1: "v2 passes its gates because its
-    tests were written to pass").
-
-    What replaces them is the §10.1 control-arm idea applied to the fixtures:
-    a planted edge must be MEASURED, a panel with no signal must not produce
-    one, and a cross-section that cannot be ranked must come back
-    unmeasurable rather than perfect. Each of these turns red when the grader
-    stops measuring.
+    Each test fails for a grader that measures nothing: a planted edge must be measured, noise
+    must not score, and a cross-section that cannot be ranked must be unmeasurable, not perfect.
     """
 
     def test_a_planted_edge_is_measured_by_the_out_of_sample_series(self, panel) -> None:
-        """`tests/support/panels.py` plants momentum at ~0.6 of the label's
-        standard deviation. A grader that measures anything at all recovers
-        it; the all-zero stub the reviewer substituted does not."""
+        """`tests/support/panels.py` plants momentum at about 0.6 of the label's standard
+        deviation.
+        """
         grade = grade_arm(_recipe(), panel, as_of="2026-08-28")
         assert grade.status == "ok", grade.reason
         assert grade.series.arm_id == _recipe().arm_id
@@ -468,9 +436,7 @@ class TestGrade:
         )
 
     def test_an_arm_that_only_sees_the_unplanted_feature_scores_near_zero(self, panel) -> None:
-        """`vol_21d_ratio` explains none of the label. The same grader on the
-        same panel must separate it from `mom_21d_ratio` — the §10.1 negative
-        control beside the positive one."""
+        """The negative control: `vol_21d_ratio` explains none of the label."""
         planted = grade_arm(_recipe(features=("mom_21d_ratio",)), panel, as_of="2026-08-28")
         null = grade_arm(_recipe(features=("vol_21d_ratio",)), panel, as_of="2026-08-28")
         planted_ic = statistics.fmean(planted.series.scores.values())
@@ -479,14 +445,8 @@ class TestGrade:
         assert planted_ic > null_ic + 0.30
 
     def test_more_features_do_not_buy_a_better_grade_on_pure_noise(self) -> None:
-        """The F1 reproduction, as a regression test.
-
-        Measured against the in-sample grader this replaces: on 40 pure-noise
-        features over a pure-noise label the series read +0.0728 mean IC while
-        the CPCV out-of-sample figure on the same arm read -0.0214, and the
-        40-feature arm beat a 3-feature arm 0.0728 vs 0.0118 on data
-        containing no signal. The slot was ranking capacity to overfit. A
-        walk-forward series cannot: the fit that scores a day never saw it.
+        """An in-sample grade would rank arms by their capacity to overfit. In a walk-forward
+        series, the fit that scores a day never saw it.
         """
         noise = _noise_panel(n_days=160, n_names=25, n_features=40, seed=11)
         wide = grade_arm(_recipe(features=_noise_features(40)), noise, as_of="2026-08-28")
@@ -503,9 +463,9 @@ class TestGrade:
         )
 
     def test_a_cross_section_that_cannot_be_ranked_is_a_miss_never_a_score(self, panel) -> None:
-        """A flat label block has no ordering to correlate against. Under the
-        argsort ranks this scored +1.0 — a perfect grade for the collapsed
-        condition the behavioural veto exists to refuse."""
+        """A flat label block has no order to correlate with. Argsort ranks would score it a perfect
+        +1.0.
+        """
         flat_day = panel.dates[120]
         labels = panel.forward_returns.copy()
         labels[120, :] = 0.004
@@ -516,11 +476,7 @@ class TestGrade:
         assert flat_day in grade.unrankable_dates
 
     def test_the_benchmark_is_the_scored_cross_section_never_spy(self, panel) -> None:
-        """The slot's declared benchmark AND the grade that carries it.
-
-        The old version of this test asserted the constant alone and never
-        called the grader, so it passed against a grader that had been deleted.
-        """
+        """Checks the declared benchmark and the grade that carries it."""
         from crucible.slots import get_slot
 
         assert get_slot("m").benchmark == "population"
@@ -540,15 +496,7 @@ class TestOutOfSampleClock:
         assert grade.oos_start >= "2026-07-01"
 
     def test_a_newly_registered_arm_gets_no_backfilled_series(self, panel) -> None:
-        """The F5 half this file owns.
-
-        `promote.py`'s `promote_min_weeks = 4` measured the paired window, and
-        the grader handed a three-day-old arm a 120-date series to pair over,
-        so the age bar could be cleared by an arm that had existed for days.
-        The grader no longer produces the history — an arm registered two
-        sessions before `as_of` has at most two scores, and one registered
-        after `as_of` has none.
-        """
+        """A backfilled history would let an arm that is days old clear `promote_min_weeks`."""
         recent = grade_arm(_recipe(registered_at="2026-08-27"), panel, as_of="2026-08-28")
         assert recent.oos_n <= 2, f"a two-session-old arm was handed {recent.oos_n} dates"
 
@@ -621,15 +569,8 @@ class TestRankIC:
         assert list(_ranks(values)) == [3.0, 1.0, 1.0, 1.0, 4.0]
 
     def test_a_mostly_tied_prediction_does_not_invent_an_ordering(self) -> None:
-        """45 of 50 names tied.
-
-        Measured on a real cross-section, the argsort form read -0.4558 where
-        the mid-rank Spearman is -0.1043. The mechanism is asserted here
-        rather than the two numbers: the index-order form's answer DEPENDS ON
-        THE ORDER THE TICKERS ARRIVED IN, and the mid-rank form's does not.
-        Permuting the tied block alone moves the argsort IC from -0.0372 to
-        +0.2060 on identical data; the mid-rank IC is +0.5206 either way, and
-        matches Spearman's definition.
+        """45 of 50 names are tied, so index-order ranks would make the IC depend on ticker order.
+        Mid-ranks do not, and they match Spearman's definition.
         """
         predicted = np.concatenate([np.arange(5.0), np.full(45, 9.9)])
         actual = np.arange(50.0)
@@ -674,10 +615,9 @@ class TestLabelHorizonPurge:
         assert fit.n_rows == (len(panel.dates) - 21) * len(panel.names)
 
     def test_a_label_realized_after_as_of_cannot_move_the_fit(self, panel) -> None:
-        """The defect, stated as an experiment: corrupt only the labels that
-        settle after `as_of` and the fit must be byte-identical. Before the
-        purge it moved, so every replayed Saturday in the §6.1 gate used
-        post-date information."""
+        """Corrupting only the labels that settle after `as_of` must leave the fit
+        byte-identical.
+        """
         recipe = _recipe()
         before = train_arm(recipe, panel, as_of="2026-08-28")
         tampered = panel.forward_returns.copy()
@@ -689,9 +629,9 @@ class TestLabelHorizonPurge:
         assert before.intercept == after.intercept
 
     def test_a_window_reached_only_by_unsettled_dates_is_not_satisfied(self, panel) -> None:
-        """`min_trading_days` counts SETTLED days. 160 panel dates minus a
-        21-session horizon is 139, so a recipe declaring 150 must raise rather
-        than fit on rows whose labels do not exist yet."""
+        """`min_trading_days` counts settled days: 160 dates minus a 21-session horizon is 139,
+        below the 150 that the recipe declares.
+        """
         with pytest.raises(TrainingIntegrityError, match="SETTLED"):
             train_arm(
                 _recipe(training_window=TrainingWindowSpec("expanding", 150)),
@@ -791,22 +731,8 @@ class TestRecipeLoading:
         assert recipes.registered[0].arm_id.startswith("m:residual_momentum:")
 
     def test_feature_version_is_not_a_recipe_field(self, tmp_path) -> None:
-        """`alpha-engine-config-I9801`: a hand-written `feature_version` inside
-
-        `spec` was hashed into the arm id and read by nothing — the same bug
-        class as `avg_volume_20d` (AGENTS.md), a hand-maintained value
-        standing where a derived one belongs. It is now gone from the recipe
-        entirely: `REQUIRED_RECIPE_FIELDS` does not name it, and it is absent
-        from the hashed `spec` — which feature-layer artifact a run actually
-        reads is resolved by `FeatureLayerSource` and recorded as lineage
-        (`FeaturePanel.feature_version`), never declared by the recipe.
-
-        A recipe that still declares it is now REFUSED, not silently
-        accepted mid-migration — see
-        `test_feature_version_under_spec_is_refused_by_name`
-        (`alpha-engine-config-I9944`, which closed the "transitional
-        accept-and-ignore" loophole this test used to document once both
-        live M recipes had already been cleaned up).
+        """The feature layer resolves its own version, so a hand-written one must not enter the arm
+        id.
         """
         assert "feature_version" not in REQUIRED_RECIPE_FIELDS
         recipe = _recipe()
@@ -814,12 +740,8 @@ class TestRecipeLoading:
         assert not hasattr(recipe, "feature_version")
 
     def test_feature_version_under_spec_is_refused_by_name(self, tmp_path) -> None:
-        """`alpha-engine-config-I9944`: `load_model_recipes` accepted-and-
-        ignored any `spec:` key it did not read, so `feature_version` (dead
-        per `alpha-engine-config-I9801`) could sit in a recipe unnoticed.
-        The loader now refuses ANY unknown `spec` key by name, naming
-        `feature_version` specifically since it has a documented reason it
-        is not an M field.
+        """An unknown `spec` key is refused, not ignored. `feature_version` also gets its own
+        reason.
         """
         (tmp_path / "legacy.yaml").write_text(
             "\n".join(
@@ -839,18 +761,14 @@ class TestRecipeLoading:
             ),
             encoding="utf-8",
         )
-        # The I9801 citation lives in a comment beside `_NAMED_REASONS`, never
-        # in the raised text itself (`tests/test_no_stale_tracker_literals.py`
-        # refuses a hardcoded tracker literal reachable from a raise).
+        # The raised text must hold no issue number (`tests/test_no_stale_tracker_literals.py`).
         with pytest.raises(ValueError, match="feature_version") as exc:
             load_model_recipes(tmp_path, feature_columns=("mom_21d_ratio",))
         assert "hashed spec that nothing read" in str(exc.value)
 
     def test_llm_callsite_under_spec_is_refused_by_name(self, tmp_path) -> None:
-        """`alpha-engine-config-I9944`: `params.llm_callsite` binds on a U/R
-        recipe's `params`; an M recipe author writing `llm_callsite:` under
-        `spec:` — the natural place for it — would otherwise register an arm
-        the phase-5 LLM-arm gate silently never counts.
+        """`llm_callsite` binds only under `params` on U and R recipes. Under an M `spec` it would
+        register an arm that the LLM-arm gate never counts.
         """
         (tmp_path / "sneaky.yaml").write_text(
             "\n".join(
@@ -921,24 +839,38 @@ class TestRecipeLoading:
         assert loaded.refused == ()
         assert len(loaded.registered) == 1
 
+    def test_supersedes_v1_is_provenance_and_never_moves_the_arm_id(self, tmp_path) -> None:
+        path = tmp_path / "residual_momentum.yaml"
+        arm_ids = set()
+        for version in ("spec-one", "spec-other"):
+            path.write_text(
+                "\n".join(
+                    [
+                        "slot: m",
+                        "name: residual_momentum",
+                        "spec:",
+                        "  features: [mom_21d_ratio]",
+                        "  estimator: {kind: ridge, alpha: 1.0}",
+                        "  label_horizon_trading_days: 21",
+                        "  refit_cadence_trading_days: 5",
+                        "  training_window: {kind: expanding, min_trading_days: 504}",
+                        "  cpcv: {n_groups: 6, k_test: 2, embargo_trading_days: 2}",
+                        "registered_at: '2026-06-01'",
+                        f"supersedes_v1: {version}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (recipe,) = read_model_recipes(tmp_path)
+            assert recipe.supersedes_v1 == version, "the loader must carry it, not drop it"
+            arm_ids.add(recipe.arm_id)
+        assert len(arm_ids) == 1
+
     def test_arm_id_is_independent_of_which_feature_layer_version_is_resolved(
         self, tmp_path
     ) -> None:
-        """Deliverable 4 (`alpha-engine-config-I9801`), the actual claim.
-
-        The arm id no longer depends on a declared `feature_version`, so a
-        catalogue change — the thing the removed field would otherwise have
-        needed re-declaring for — cannot silently re-id or silently NOT re-id
-        an arm depending on whether someone remembered to bump it. Proved
-        against a real feature-layer symbol: two `FeatureLayerSource`
-        instances resolve two DIFFERENT versions, and the recipe's `arm_id`
-        — computed from `ModelRecipe.spec` alone, which `FeatureLayerSource`
-        never enters — is identical regardless, and identical across two
-        loads of the same file. (A prior version of this test loaded the
-        file twice with nothing about the feature layer varied at all, which
-        passed for the uninteresting reason that `load_model_recipes` is a
-        pure hash of file bytes — it named no feature-layer symbol despite
-        its name.)
+        """Two `FeatureLayerSource` instances resolve different versions, and the arm id stays the
+        same.
         """
         (tmp_path / "residual_momentum.yaml").write_text(
             "\n".join(
@@ -981,13 +913,9 @@ class TestRecipeLoading:
 
 
 def _spearman_by_definition(predicted: np.ndarray, actual: np.ndarray) -> float:
-    """Spearman computed from first principles, independently of the module.
+    """Spearman from first principles, independent of :func:`crucible.slots.model._rank_ic`.
 
-    A test that recomputes the statistic with the same helper it is testing
-    proves only that the helper is self-consistent. This one builds mid-ranks
-    from `sorted()` in plain Python and takes the Pearson correlation of them,
-    so it disagrees with :func:`crucible.slots.model._rank_ic` whenever the
-    module's tie handling is wrong.
+    It takes mid-ranks from `sorted()`, so it disagrees when the module handles ties wrongly.
     """
 
     def midranks(values: np.ndarray) -> list[float]:
@@ -1013,12 +941,7 @@ def _spearman_by_definition(predicted: np.ndarray, actual: np.ndarray) -> float:
 
 
 def _argsort_rank_ic(predicted: np.ndarray, actual: np.ndarray) -> float:
-    """The rank IC as the module computed it BEFORE the mid-rank fix.
-
-    Kept so the tie tests can state which of the two answers is correct rather
-    than only that the module changed. Index-order ranks: a tied block is
-    ordered by whatever position its members occupy in the array.
-    """
+    """The rank IC with index-order ranks, the wrong answer that the tie tests compare with."""
 
     def ranks(values: np.ndarray) -> np.ndarray:
         order = values.argsort()
@@ -1036,11 +959,8 @@ def _noise_features(n: int) -> tuple[str, ...]:
 
 
 def _noise_panel(*, n_days: int, n_names: int, n_features: int, seed: int) -> FeaturePanel:
-    """A panel with NO relationship between any feature and the label.
-
-    The §10.1 negative control as a fixture. `tests/support/panels.py` plants
-    an edge on purpose; this one plants nothing, so any grade it produces
-    above sampling noise is the grader measuring itself.
+    """A panel with no relationship between any feature and the label, so any grade above sampling
+    noise is the grader measuring itself.
     """
     from tests.support.panels import trading_days
 
@@ -1068,9 +988,8 @@ def _recipe(**over) -> ModelRecipe:
         refit_cadence_trading_days=5,
         training_window=TrainingWindowSpec(kind="expanding", min_trading_days=40),
         cpcv=CPCVSpec(n_groups=6, k_test=2, embargo_trading_days=2),
-        # Earlier than the fixture panel's first session, so a test that does
-        # not care about the out-of-sample clock is not silently gated by it.
-        # The clock's own tests set this explicitly.
+        # Before the panel's first session, so the out-of-sample clock does not limit unrelated
+        # tests.
         registered_at="2020-01-02",
     )
     kwargs.update(over)
@@ -1085,10 +1004,9 @@ def panel():
 
 
 class TestTheDeadSlotIsObserved:
-    """`alpha-engine-config-I9759`: a veto that can NEVER compute is a slot
-    that can never promote, and until this metric existed the only trace was
-    a per-arm precondition reason inside the cycle artifact — so a slot that
-    can never serve rendered identically to one that held its pointer."""
+    """A slot whose veto can never be computed can never promote. It must not look like a slot that
+    held its pointer.
+    """
 
     def _ctx(self):
         from types import SimpleNamespace
@@ -1097,12 +1015,10 @@ class TestTheDeadSlotIsObserved:
         return SimpleNamespace(record_metric=rows.append), rows
 
     def test_every_arm_insufficient_emits_the_finding_with_its_producers(self, monkeypatch) -> None:
-        """The finding fires for as long as a veto input has no producer.
+        """The finding fires while a veto input has no producer.
 
-        `UNPRODUCED_VETO_METRICS` is empty since `alpha-engine-config-I10680`
-        landed the three producers, so the declaration is re-populated here
-        rather than deleted with the test: what has to keep working is that a
-        metric added to a rule family with NO producer re-arms this row.
+        `UNPRODUCED_VETO_METRICS` is empty now, so the test fills it to show that a metric added
+        without a producer brings the row back.
         """
         from crucible.slots import model as model_module
         from crucible.slots.model import DEAD_SLOT_METRIC, _record_dead_slot_finding
@@ -1117,17 +1033,13 @@ class TestTheDeadSlotIsObserved:
         row = rows[0]
         assert row["name"] == DEAD_SLOT_METRIC
         assert row["status"] == "FAIL"
-        # Every unproduced metric is NAMED with what it waits on: a finding
-        # that says "insufficient" and not which producer is missing sends
-        # the next reader back to re-derive it.
+        # Each metric is named with what it waits on.
         for name, why in waiting.items():
             assert name in row["status_reason"]
             assert why in row["status_reason"]
 
     def test_with_every_producer_present_an_insufficient_cycle_is_not_a_dead_slot(self) -> None:
-        """`alpha-engine-config-I10680`. An all-`insufficient` cycle now has a
-        temporary cause — a short settled window — and naming three producers
-        that exist would send the next reader to build them again."""
+        """The cause is then temporary, a short settled window, and not a missing producer."""
         from crucible.slots.model import UNPRODUCED_VETO_METRICS, _record_dead_slot_finding
 
         assert UNPRODUCED_VETO_METRICS == {}
@@ -1168,14 +1080,11 @@ class TestTheDeadSlotIsObserved:
         assert set(UNPRODUCED_VETO_METRICS) <= read
 
     def test_the_declaration_matches_what_the_producer_actually_emits(self, panel) -> None:
-        """The other direction: every veto input the PRODUCER does not emit
-        must be declared here. A metric quietly added to a rule family with
-        no producer would otherwise kill the slot with no finding.
+        """Every veto input that the producer does not emit must be declared.
 
-        Measured against `serving_metrics` over a real graded arm with a
-        window long enough to support every statistic — which is the only
-        state in which "the producer does not emit it" means "nobody can
-        produce it" rather than "not yet"."""
+        The window is long enough for every statistic, so a missing one means "never", not "not
+        yet".
+        """
         from crucible.slots.model import (
             DISPERSION_METRICS,
             FLOOR_VETO_METRICS,
@@ -1198,21 +1107,13 @@ class TestTheDeadSlotIsObserved:
 
 
 # --------------------------------------------------------------------------
-# §5.3 precondition 1 — the PRODUCERS behind it (alpha-engine-config-I10680).
+# Serving precondition 1: the producers of the veto's inputs.
 # --------------------------------------------------------------------------
 
 
 class TestTheVetoProducers:
-    """Three of the veto's four inputs had no producer, so the veto read
-    `insufficient` on every cycle, the serving precondition failed on every
-    cycle, and the M slot could never serve a champion — permanently, and for
-    a reason no amount of waiting fixed.
-
-    These tests assert the produced statistics have the SHAPE the veto
-    expects, and — the load-bearing one — that the up-probability calibration
-    keeps `stdev_p_up` scale-DEPENDENT. A calibration fitted on today's
-    cross-section, or a predictor standardised at serving time, would divide
-    a collapse away exactly as the standardized ratio did on 2026-08-28.
+    """The produced statistics have the shape that the veto expects, and `stdev_p_up` stays
+    scale-dependent. A calibration fitted on today's cross-section would divide a collapse away.
     """
 
     def _graded(self, panel, *, recipe=None, as_of=None):
@@ -1272,9 +1173,7 @@ class TestTheVetoProducers:
         assert 0.0 <= metrics["model_hit_rate_30d"] <= 1.0
 
     def test_a_planted_edge_puts_the_hit_rate_above_the_floor(self, panel) -> None:
-        """The fixture panel plants momentum in the label, so an arm that
-        reads momentum must beat a coin flip. If it did not, the floor would
-        be gating the producer rather than the model."""
+        """An arm that reads the planted momentum must beat a coin flip."""
         from crucible.slots.model import FLOOR_VETO_METRICS, serving_metrics
 
         graded, predicted = self._graded(panel)
@@ -1282,11 +1181,9 @@ class TestTheVetoProducers:
         assert metrics["model_hit_rate_30d"] > FLOOR_VETO_METRICS["model_hit_rate_30d"]
 
     def test_a_collapsed_cross_section_collapses_p_up_with_it(self, panel) -> None:
-        """THE test this design exists to pass. The calibration is fitted on
-        HISTORY and applied to today, so halving today's spread halves the
-        up-probability spread — and the dispersion ratio catches it. A map
-        fitted on today's cross-section would restore the spread and the
-        collapse would read as healthy, which is the 2026-08-28 defect."""
+        """The calibration is fitted on history, so halving today's spread halves the up-probability
+        spread and the dispersion ratio catches it.
+        """
         from crucible.slots.model import (
             MIN_DISPERSION_RATIO,
             evaluate_behavioural_veto,
@@ -1304,9 +1201,9 @@ class TestTheVetoProducers:
         assert any("stdev_p_up" in reason for reason in veto.reasons)
 
     def test_the_calibration_is_not_refitted_per_cross_section(self, panel) -> None:
-        """The mechanism behind the test above, asserted directly: the map is
-        a fixed affine function of predicted alpha, so scaling the input
-        scales the logit."""
+        """The map is a fixed affine function of predicted alpha, so scaling the input scales the
+        logit.
+        """
         from crucible.slots.model import calibrate_up_probability
 
         graded, _ = self._graded(panel)
@@ -1350,9 +1247,7 @@ class TestTheVetoProducers:
         assert "n_high_confidence" not in metrics
         assert "could not be fitted" in reason
         veto = evaluate_behavioural_veto(metrics, metrics, has_incumbent=True)
-        # Never a pass. `veto` also settles the arm, and an existing reason
-        # outranks an absent metric because both exclude it — what may never
-        # happen is the absent metric being read as satisfied.
+        # An absent metric is never read as satisfied.
         assert veto.status != "pass"
         assert set(veto.uncomputable) == {"stdev_p_up", "n_high_confidence"}
 
@@ -1364,9 +1259,9 @@ class TestTheVetoProducers:
         assert 0 <= metrics["n_high_confidence"] <= M_SELECTION_TOP_N
 
     def test_a_constant_cross_section_names_nothing_and_is_vetoed_absolutely(self, panel) -> None:
-        """The 2026-08-21 condition, reached through the real producer: a
-        model whose predictions carry no ordering has nothing to serve, and
-        the zero-veto is absolute — no incumbent required."""
+        """Predictions without any order have nothing to serve, so no incumbent is needed to veto
+        them.
+        """
         from crucible.slots.model import evaluate_behavioural_veto, serving_metrics
 
         graded, predicted = self._graded(panel)
@@ -1379,10 +1274,9 @@ class TestTheVetoProducers:
         assert any("names nothing at high confidence" in r for r in veto.reasons)
 
     def test_a_planted_edge_passes_the_veto_on_a_cold_slot(self, panel) -> None:
-        """The `pass` side. The fixture panel plants momentum in the label, so
-        an arm that reads momentum clears the hit-rate floor and names
-        tradeable positions — and on a slot with no champion the dispersion
-        family has no comparand, so the verdict rests on the absolute rules."""
+        """Without a champion the dispersion rules have no comparand, so the absolute rules
+        decide.
+        """
         from crucible.slots.model import evaluate_behavioural_veto, serving_metrics
 
         graded, predicted = self._graded(panel)
@@ -1405,19 +1299,18 @@ class TestTheVetoProducers:
         assert set(graded.settled.dates) <= set(graded.series.scores) | set(graded.unrankable_dates)
 
     def test_both_sides_of_the_settled_block_are_cross_sectional_excess(self, panel) -> None:
-        """M's benchmark is the cross-section it scored, so a hit is a hit
-        against the population and the 0.50 floor is a genuine coin flip
-        rather than a bar market drift clears on its own."""
+        """A hit is measured against the scored population, so market drift alone cannot clear the
+        0.50 floor.
+        """
         graded, _ = self._graded(panel)
         assert np.allclose(graded.settled.predicted.mean(axis=1), 0.0)
         assert np.allclose(graded.settled.realized.mean(axis=1), 0.0)
 
 
 class TestTheColdSlotReading:
-    """A slot with no champion has nothing for a dispersion RATIO to compare
-    against, and §10.1's null control cannot stand in: `control_null_m` is a
-    selection-shaped harness control that ranks names on a noise draw and
-    publishes no predicted-alpha cross-section at all."""
+    """A slot without a champion has nothing to compare a dispersion ratio with. `control_null_m`
+    cannot stand in, because it publishes no predicted-alpha cross-section.
+    """
 
     def test_the_null_control_publishes_no_cross_section_to_compare_against(self) -> None:
         """The measured fact the cold-start reading rests on."""
@@ -1439,8 +1332,7 @@ class TestTheColdSlotReading:
         assert veto.status == "pass"
         assert veto.inapplicable == DISPERSION_METRICS
         assert veto.uncomputable == ()
-        # And the artifact says so: "passed every rule" and "passed every rule
-        # that had a comparand" are different claims about a first champion.
+        # The artifact says that some rules had no comparand.
         precondition = veto.as_precondition()
         assert precondition.passed
         assert "no incumbent to compare against" in precondition.reason
@@ -1484,9 +1376,7 @@ class TestTheColdSlotReading:
 
 
 class TestTheServingVetoWindowIsObserved:
-    """`alpha-engine-config-I10680`. `insufficient` used to have exactly one
-    cause and it was permanent. Now it has a temporary one, and a cycle must
-    say which — or the fix looks identical to the gap."""
+    """A cycle must say whether `insufficient` is temporary or permanent."""
 
     def _ctx(self):
         from types import SimpleNamespace
@@ -1548,7 +1438,7 @@ class TestTheServingVetoWindowIsObserved:
 
 
 # --------------------------------------------------------------------------
-# Per-row feature completeness (`alpha-engine-config-I10688`).
+# Per-row feature completeness.
 # --------------------------------------------------------------------------
 
 
@@ -1560,20 +1450,14 @@ def _hole(panel: FeaturePanel, column: str, *, rows: slice, names: slice) -> Fea
 
 
 class TestFeatureCompletenessSelectsRowsAndRefusesAnOutage:
-    """`alpha-engine-config-I10688`, the training half.
+    """Training uses only the ticker-rows whose features are all finite, and records what it
+    dropped.
 
-    The refusal on non-finite training inputs stays exactly as Brian ruled it
-    on 2026-08-29 — `_assert_trainable` is unchanged and still refuses any
-    non-finite cell. What changes is WHICH block it is asked about: the design
-    selects the ticker-rows whose whole feature vector is finite, records what
-    it dropped, and refuses outright when the dropped share exceeds the arm's
-    declared ceiling. Nothing is imputed and nothing is filled.
+    It refuses when the dropped share exceeds the arm's ceiling. Nothing is imputed.
     """
 
     def test_a_handful_of_short_history_names_are_excluded_not_fatal(self, panel) -> None:
-        """The measured production class B: four tickers out of 903 (62, 75,
-        220 and 225 sessions of history) lack a 252-session window. That is the
-        feature layer working as declared, and it must not fail the cycle."""
+        """A few names without a full window of history are normal and must not fail the cycle."""
         holed = _hole(panel, "mom_21d_ratio", rows=slice(None), names=slice(0, 1))
         fit = train_arm(_recipe(), holed, as_of="2026-08-28")
         assert fit.completeness is not None
@@ -1583,9 +1467,9 @@ class TestFeatureCompletenessSelectsRowsAndRefusesAnOutage:
         assert fit.n_rows == fit.completeness.rows_complete
 
     def test_a_whole_dead_column_refuses_rather_than_fitting_on_nothing(self, panel) -> None:
-        """The measured production class A: one column null for 903 of 903
-        tickers. Selecting complete rows without a ceiling would have discarded
-        every row and returned `ok`."""
+        """Without a ceiling, one column that is null for every ticker would discard every row and
+        still return `ok`.
+        """
         dead = _hole(panel, "mom_21d_ratio", rows=slice(None), names=slice(None))
         with pytest.raises(TrainingIntegrityError, match="incomplete feature vector"):
             train_arm(_recipe(), dead, as_of="2026-08-28")
@@ -1619,11 +1503,8 @@ class TestFeatureCompletenessSelectsRowsAndRefusesAnOutage:
         assert _recipe().resolved_max_incomplete_row_ratio == DEFAULT_MAX_INCOMPLETE_ROW_RATIO
 
     def test_nothing_is_imputed(self, panel) -> None:
-        """The rows that survive are the rows that were measured.
-
-        A fit on the holed panel must equal a fit on the same panel with those
-        ticker-rows removed — never a fit on a filled or zeroed version, which
-        is the `avg_volume_20d` treatment in the training layer.
+        """A fit on the holed panel equals a fit on the same panel with those ticker-rows
+        removed.
         """
         holed = _hole(panel, "mom_21d_ratio", rows=slice(None), names=slice(0, 1))
         zeroed = panel.with_zeroed(("mom_21d_ratio",))
@@ -1675,17 +1556,15 @@ class TestTheCompletenessRecordReachesTheManifest:
 
 
 class TestTheRecordIsBoundedOnTheManifest:
-    """Measured on the first real replay: the unbounded identifier lists put
-    ~900 tickers and ~400 dates into one metric row, ~200KB on a document
-    every console reader and every `explain` walk loads whole. The counts are
-    complete; the samples are bounded."""
+    """Every console reader loads the whole manifest. Its counts are complete, and its lists of
+    names and dates are capped samples.
+    """
 
     def test_the_name_and_session_lists_are_capped_and_the_counts_are_not(self, panel) -> None:
         from crucible.slots.model import _SAMPLE_SIZE
 
-        # Three whole sessions nulled: every name is excluded on at least one
-        # row, so the name count exceeds the sample cap while the ratio stays
-        # well under the default ceiling.
+        # Three whole sessions are null, so the name count exceeds the sample cap while the ratio
+        # stays under the default ceiling.
         holed = _hole(panel, "mom_21d_ratio", rows=slice(0, 3), names=slice(None))
         fit = train_arm(_recipe(), holed, as_of="2026-08-28")
         assert fit.completeness is not None
@@ -1698,32 +1577,15 @@ class TestTheRecordIsBoundedOnTheManifest:
 
 
 # --------------------------------------------------------------------------
-# The registration clock gated the VETO's window as well as the track record
-# (alpha-engine-config-I10709).
+# The registration clock limits the track record, not the veto's window.
 # --------------------------------------------------------------------------
 
 
 class TestTheVetoWindowIsNotGatedByTheRegistrationClock:
-    """Measured 2026-09-14 on the first live M grade over a backfilled history
-    (`arena/m/2026-09-11/arena_cycle.json`): `residual_momentum` — registered
-    2026-09-01, 68 backfilled sessions behind it, 47 paired dates in the arena
-    — read `behavioural veto could not be computed for stdev_p_up,
-    n_high_confidence, model_hit_rate_30d`, and the run manifest's
-    `serving_veto_window` row read `0 settled out-of-sample decision date(s)`.
+    """The veto's settled window may use dates before `registered_at`. The series that the arena
+    pairs may not.
 
-    `_grade_lookback` was sized by `alpha-engine-config-I10680` to read
-    `min_trading_days + 2 * label_horizon + SETTLED_WINDOW_DECISION_DATES`
-    sessions precisely so the settled window could fill — and then `grade_arm`
-    dropped every walked date before `registered_at` from the settled block as
-    well as from the scored series, so the window could not fill until the arm
-    was older than the whole extended lookback. A gate that reads
-    `insufficient` for its first ~51 sessions is dark exactly where a new arm
-    is riskiest.
-
-    Plan §9.1's clock governs the arm's TRACK RECORD — the series the arena
-    pairs, and so `promote_min_weeks`. It is not a bound on whether the arm's
-    BEHAVIOUR is measurable. Both halves are asserted here together, because
-    the fix is only correct if it leaves the first one untouched.
+    Otherwise the veto reads `insufficient` for a new arm's first weeks, when it is riskiest.
     """
 
     def _recent(self, panel, *, back: int = 8):
@@ -1771,9 +1633,7 @@ class TestTheVetoWindowIsNotGatedByTheRegistrationClock:
         assert "could not be computed" not in veto.as_precondition().reason
 
     def test_the_settled_block_is_out_of_sample_and_realized(self, panel) -> None:
-        """Every date in the block is walked forward and has a settled label,
-        registration or no registration: the veto's inputs are measurements,
-        never a fit scoring its own training rows."""
+        """Every date in the block is walked forward and has a settled label."""
         from crucible.slots.model import grade_arm, settled_training_days
 
         recipe, as_of = self._recent(panel)
@@ -1789,9 +1649,7 @@ class TestTheVetoWindowIsNotGatedByTheRegistrationClock:
             assert indexes[day] in realized, day
 
     def test_the_track_record_is_still_gated_at_registration(self, panel) -> None:
-        """Plan §9.1, untouched: the series the arena pairs — and so
-        `promote_min_weeks` — still opens at `registered_at`. Widening the
-        veto's window must not hand a nine-session-old arm a track record."""
+        """A wider veto window must not give a new arm a track record."""
         from crucible.slots.model import grade_arm
 
         recipe, as_of = self._recent(panel)
@@ -1801,12 +1659,8 @@ class TestTheVetoWindowIsNotGatedByTheRegistrationClock:
         assert graded.settled.n_dates > graded.oos_n
 
     def test_one_unpriced_name_does_not_void_the_whole_settled_date(self, panel) -> None:
-        """The second half of `alpha-engine-config-I10709`, and the defect the
-        first half was hiding: the block was demeaned with a plain `.mean()`,
-        so ONE non-finite name wrote NaN across that date's whole
-        cross-section. Measured 2026-09-14 on the real 908-name universe once
-        the window filled — 0 of 27,240 name-date pairs finite, the hit rate
-        absent and the calibration refusing a block it read as constant.
+        """A plain `.mean()` would let one non-finite name turn that date's whole cross-section into
+        NaN.
         """
         import dataclasses
 

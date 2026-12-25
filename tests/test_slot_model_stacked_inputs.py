@@ -1,16 +1,7 @@
-"""Stacked M arms: the predictions-input contract (`alpha-engine-config-I9777`).
+"""Stacked M arms: the predictions-input contract.
 
-The defect these tests lock down was measured on 2026-09-01:
-`sota_directional_combine` declared `gbm_directional_score_zscore` and
-`sentiment_directional_score_zscore` — two columns that are another model's
-OUTPUT and have no feature-layer producer — and the recipe **loaded**.
-`load_model_recipes` validated shape, not producibility, so the arm registered
-cleanly and then raised deep inside `FeatureLayerSource.panel()` at grading
-time. Registered fine, could never be graded.
-
-Every test below asserts a REFUSAL, because an acceptance-shaped test that
-only shows the loader taking a well-formed file has not shown it constrains
-anything (AGENTS.md, test discipline).
+A recipe that takes another model's output as a plain feature column has no producer. It must be
+refused when the recipe loads, not when the arm is graded.
 """
 
 from __future__ import annotations
@@ -58,11 +49,10 @@ def _write(
     label_horizon: int = 21,
     min_trading_days: int = 504,
 ) -> None:
-    """A recipe file, written the way the private strategy tree writes one.
+    """A recipe file in the shape the private strategy tree uses.
 
-    `inputs` entries go in BLOCK form. `predictions[base]` is a legal plain
-    scalar in a block sequence and an illegal one inside a flow sequence, so
-    the shape the tree actually uses is the shape tested here.
+    `inputs` uses block form: `predictions[base]` is a legal plain scalar there, but not in a
+    flow sequence.
     """
     lines = [
         "slot: m",
@@ -104,7 +94,7 @@ class TestRegistrationRefusesWhatCannotBeProduced:
     """Deliverable 3: the failure moves from grading to registration."""
 
     def test_a_model_output_column_declared_as_a_feature_does_not_register(self, tmp_path) -> None:
-        """The measured I9777 condition, verbatim: this used to LOAD."""
+        """The refusal comes at load, naming the arm and the column."""
         _write(
             tmp_path,
             "sota_directional_combine",
@@ -170,14 +160,8 @@ class TestRegistrationRefusesWhatCannotBeProduced:
 
 
 class TestAPureMetaLearnerCanRegister:
-    """alpha-engine-config-I9821: `ModelRecipe.__post_init__`'s no-features
-    guard predated `spec.inputs` (I9777) and still tested `self.features`
-    alone, refusing a PURE meta-learner — every design column a
-    `predictions[...]` input, no feature-layer columns at all — the
-    canonical stacking ensemble. Demonstrated before the fix:
-
-        === a PURE meta-learner (only prediction inputs) cannot be declared ===
-          REFUSED: ValueError arm 'pure' declares no features
+    """An arm whose every design column is a `predictions[...]` input is valid: it is a stacking
+    ensemble.
     """
 
     def test_a_pure_meta_learner_with_only_prediction_inputs_registers(self, tmp_path) -> None:
@@ -194,13 +178,9 @@ class TestAPureMetaLearnerCanRegister:
         assert recipes["pure"].design_columns == (prediction_column("base"),)
 
     def test_an_arm_with_no_features_and_no_inputs_is_still_refused_by_name(self, tmp_path) -> None:
-        """The refusal itself is correct and must survive the fix: an arm
-        with an empty design matrix — no feature-layer columns AND no
-        inputs — cannot be fit. Construction-time refusals (this one, like
-        the missing-required-field refusal above it in `load_model_recipes`)
-        raise and end the load, rather than becoming a per-arm
-        `InputRefusal` — a recipe this malformed never reaches the
-        producibility check `InputRefusal` exists to report on."""
+        """An empty design matrix cannot be fit. This raises at construction and ends the load,
+        rather than becoming a per-arm `InputRefusal`.
+        """
         _write(tmp_path, "empty", features="[]")
         with pytest.raises(ValueError, match=r"arm 'empty' declares no design columns"):
             load_model_recipes(tmp_path, feature_columns=_LAYER)
@@ -245,15 +225,10 @@ class TestTheCycleGuard:
 
 class TestTheArmIdDoesNotMoveForArmsWithNoInputs:
     def test_an_existing_recipes_id_is_unchanged_by_this_field_existing(self) -> None:
-        """A key that always appeared would orphan every registered series.
+        """An `inputs` key that always appeared in the hash would orphan every registered series.
 
-        The literal is the id derived before `inputs` existed (measured
-        2026-09-01), and re-pinned 2026-09-02 (`alpha-engine-config-I9801`)
-        when `feature_version` left the hashed spec — an intentional, one-time
-        move since it changes what the id is a hash OF, not the presence of
-        `inputs`, which is what this test actually pins. It is pinned rather
-        than recomputed: a test that recomputes the hash with the code under
-        test proves only that the code agrees with itself.
+        The id is a pinned literal: recomputing it here would only show the code agrees with
+        itself.
         """
         from tests.test_slot_model import _recipe
 
@@ -272,9 +247,9 @@ class TestThePredictionsArtifactContract:
     """Deliverable 5: a versioned schema with both halves tested at birth."""
 
     def test_the_key_is_per_arm_and_carries_the_arms_spec_hash(self) -> None:
-        """Under `arm_predictions/`, not `predictions/` — the latter is the
-        trader's champion serving feed and the two shared a prefix until
-        `alpha-engine-config-I9822`."""
+        """Under `arm_predictions/`, because `predictions/` is the trader's champion serving
+        feed.
+        """
         key = arm_predictions_key("m:base:abc123", "2026-08-28")
         assert key == "arm_predictions/m~base~abc123/2026-08-28.json"
 
@@ -306,13 +281,7 @@ class TestThePredictionsArtifactContract:
             )
 
     def test_a_document_from_another_trading_day_is_refused_not_trained_on(self, tmp_path) -> None:
-        """The point-in-time guarantee, as a property of the code.
-
-        The key names the session and the document repeats it. A payload for
-        a LATER session sitting under this key is look-ahead; the consumer
-        refuses rather than reading it, so a base arm's opinion about a
-        future day is unreachable rather than merely unused.
-        """
+        """A later session's payload under this key would be look-ahead."""
         store = LocalStore(tmp_path)
         store.put_bytes(
             arm_predictions_key("m:base:abc123", "2026-08-28"),
@@ -397,12 +366,7 @@ class TestStackingOntoAPanel:
     def test_a_base_arm_far_below_the_coverage_floor_is_a_refusal_not_a_hole(
         self, tmp_path
     ) -> None:
-        """One name of two is a 50% shortfall — a collapse, not a young listing.
-
-        The general case moved with `alpha-engine-config-I10947` (see
-        `TestTheStackScoresTheIntersection`); what stays a refusal is a base
-        whose opinion covers too little of the panel to be the same universe.
-        """
+        """Scoring one name of two is a collapse, not a young listing."""
         store = LocalStore(tmp_path)
         panel = _panel()
         for day in panel.dates:
@@ -476,13 +440,9 @@ def _panel() -> FeaturePanel:
 
 
 def _wide_panel(n_names: int = 20) -> FeaturePanel:
-    """A panel wide enough for a one-name shortfall to sit ABOVE the floor.
+    """A panel wide enough for a one-name shortfall to stay above the coverage floor.
 
-    `_panel` carries two names, so dropping one of them is a 50% shortfall
-    and every case it can express is a refusal. The ruling's ordinary case —
-    a young listing the base model has no window for — is a shortfall of a
-    few names in nine hundred, and a fixture that cannot express it would
-    test the floor and call it the intersection.
+    In the two-name `_panel`, any missing name is a 50% shortfall and always a refusal.
     """
     dates = ("2026-08-26", "2026-08-27", "2026-08-28")
     names = tuple(f"N{i:02d}" for i in range(n_names))
@@ -519,17 +479,10 @@ def _stack(store, panel, *, ctx=None):
 
 
 class TestTheStackScoresTheIntersection:
-    """Brian's ruling 2026-09-17, `alpha-engine-config-I10947` option (a).
+    """A stack scores the names its base scored, since a base rightly drops rows with null features.
 
-    The contract these tests replace demanded the base's opinion on 100% of
-    the panel. Measured over 2024-05-01..2026-06-04 the base scored the whole
-    panel on NO date — it correctly drops the rows whose features are null —
-    so every stacked arm was unproducible on every date, and the M slot could
-    never win a champion.
-
-    What is asserted here is the pair of properties that make the relaxation
-    safe: the missing name is EXCLUDED (never substituted), and the shortfall
-    is a published number checked against a floor the slot declares.
+    Missing names are excluded, never substituted, and the shortfall is published and checked
+    against the slot's floor.
     """
 
     def test_a_name_the_base_did_not_score_is_excluded_never_substituted(self, tmp_path) -> None:
@@ -663,12 +616,8 @@ class TestTheFloorIsDeclaredOnTheSlot:
             _stack(store, panel)
 
     def test_the_floor_read_is_the_one_the_slot_declares(self, tmp_path, monkeypatch) -> None:
-        """Move the slot's declared value and the behaviour moves with it.
-
-        The floor is a property of the slot, and a literal at this call site
-        would be a second declaration of it — the shape that lets two readers
-        of one rule drift apart. Nineteen of twenty names PRODUCES under the
-        declared 0.90 and REFUSES under 0.99, with nothing else changed.
+        """Nineteen of twenty names passes at the declared 0.90 and is refused at 0.99; a literal at
+        the call site would ignore the change.
         """
         store = LocalStore(tmp_path)
         panel = _wide_panel()
@@ -681,13 +630,8 @@ class TestTheFloorIsDeclaredOnTheSlot:
             _stack(store, panel)
 
     def test_the_refusal_measures_against_the_panel_of_the_day_being_read(self, tmp_path) -> None:
-        """The non-inferable gotcha of `alpha-engine-config-I10947`.
-
-        The refusal this replaced reported 887 scored names against a
-        908-name panel while the session it named carried 903 — a count that
-        described no day, so an operator could not tell which universe was
-        short. The message names the DAY and the count that day was measured
-        against.
+        """The message names the day and that day's count, so an operator can tell which universe is
+        short.
         """
         store = LocalStore(tmp_path)
         panel = _wide_panel()

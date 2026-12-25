@@ -1,30 +1,8 @@
-"""One unproducible arm refuses ITSELF, not the slot (`alpha-engine-config-I9955`).
+"""An arm that cannot be produced refuses itself, not the whole slot.
 
-The measured condition, 2026-09-04, against `alpha-engine-config` branch
-`feat/m-stacked-arm-recipe-i9777` with crucible `main` at `e41667f`::
-
-    UnproducibleInputError: arm 'sota_directional_combine' declares input
-    'predictions[gbm_directional]', but no recipe named 'gbm_directional'
-    exists in this slot; the slot declares
-    ['directional_combine_residual_stack', 'residual_momentum',
-     'sota_directional_combine'].
-
-Three arms in the directory. **One** unproducible. **None** of the three
-loaded — including `residual_momentum`, the subject of the only genuine
-promotion in the fleet's history, and
-`directional_combine_residual_stack`, the arm Brian's
-`alpha-engine-config-I9808` ruling (b) created on 2026-09-04 for the express
-purpose of letting the M slot accumulate evidence before phase 5. Option (b)
-was chosen over (c) — carry the slot as `unservable` until phase 5 — for
-exactly that reason, and a directory-wide refusal defeats it.
-
-**This is not a softening, and every test below is written to catch one.**
-A refused arm is still refused, still names the exact input nothing produces,
-is RECORDED as a metric on the manifest of the job that loaded the slot, and
-when NOTHING registers it raises and PAGES through the existing failure
-condition. What changed is the blast radius. Two conditions deliberately stay
-slot-wide, and are pinned here: a dependency cycle, and two recipes sharing a
-name — both are properties of the graph rather than of one member.
+The refused arm still names its missing input and is recorded as a metric on the manifest, and a
+slot where nothing registers raises and pages. A dependency cycle and two recipes sharing a name
+still refuse the whole slot, because they are faults of the graph, not of one arm.
 """
 
 from __future__ import annotations
@@ -55,9 +33,7 @@ from crucible.store import LocalStore
 
 _LAYER = ("mom_21d_ratio", "vol_21d_ratio")
 
-#: A fixed session (§4.12, test discipline: never `today` arithmetic). Friday
-#: 2026-08-28 is an ordinary NYSE session and is the day the rest of this
-#: suite pins its manifests to.
+#: A fixed ordinary NYSE session.
 FRIDAY = dt.date(2026, 8, 28)
 
 
@@ -85,12 +61,7 @@ def _write(directory: Path, name: str, *, features: str, inputs: tuple[str, ...]
 
 
 def _mixed_slot(tmp_path: Path) -> Path:
-    """The measured shape: one producible arm, one that cannot be built.
-
-    Named for what it stands in for — `residual_momentum` beside
-    `sota_directional_combine` — rather than for the mechanism, so the test
-    that FAILS against today's `main` reads as the real condition it is.
-    """
+    """One producible arm beside one that cannot be built."""
     arms = tmp_path / "arms"
     _write(arms, "residual_momentum_like", features="[mom_21d_ratio]")
     _write(
@@ -103,12 +74,7 @@ def _mixed_slot(tmp_path: Path) -> Path:
 
 
 class TestOneRefusedArmDoesNotTakeTheSlotDown:
-    """The defect, stated as the property that was missing.
-
-    This class is the §7.4 demonstration: every test in it FAILS against
-    `main` before the fix, with `UnproducibleInputError` raised out of
-    `load_model_recipes` for the whole directory.
-    """
+    """The producible arms load even when a neighbour is refused."""
 
     def test_the_producible_arm_registers_while_its_sibling_is_refused(self, tmp_path) -> None:
         loaded = load_model_recipes(_mixed_slot(tmp_path), feature_columns=_LAYER)
@@ -121,7 +87,7 @@ class TestOneRefusedArmDoesNotTakeTheSlotDown:
         assert not loaded.unservable, "one arm registered, so the slot serves"
 
     def test_the_refusal_names_the_arm_and_the_exact_unresolvable_input(self, tmp_path) -> None:
-        """The refusal is not softened — it is as precise as the exception was."""
+        """A recorded refusal is as precise as the exception."""
         loaded = load_model_recipes(_mixed_slot(tmp_path), feature_columns=_LAYER)
 
         assert len(loaded.refused) == 1
@@ -132,20 +98,12 @@ class TestOneRefusedArmDoesNotTakeTheSlotDown:
         assert "does not register" in refusal.reason
 
     def test_a_refused_arm_is_absent_from_the_registered_set(self, tmp_path) -> None:
-        """`registered` is what may be graded, and nothing else is in it.
-
-        A partition that reported the refusal AND still handed the arm back
-        would be the original defect with a report attached.
-        """
+        """Reporting the refusal is not enough: the arm must not be handed on for grading."""
         loaded = load_model_recipes(_mixed_slot(tmp_path), feature_columns=_LAYER)
         assert "sota_directional_combine_like" not in {r.name for r in loaded.registered}
 
     def test_a_missing_feature_column_refuses_only_its_own_arm(self, tmp_path) -> None:
-        """The other declaration channel, partitioned the same way.
-
-        `spec.features` naming a column the layer does not produce is the
-        original I9777 condition; it refused the whole directory too.
-        """
+        """The same rule for `spec.features` naming a column the layer does not produce."""
         arms = tmp_path / "arms"
         _write(arms, "good", features="[mom_21d_ratio]")
         _write(arms, "bad", features="[mom_21d_ratio, gbm_directional_score_zscore]")
@@ -183,12 +141,7 @@ class TestARefusedArmIsRecordedOnTheManifest:
         assert load_model_recipes(arms, feature_columns=_LAYER).refusal_metrics() == []
 
     def test_the_metric_survives_the_run_manifest_schema_on_a_real_run(self, tmp_path) -> None:
-        """The whole path, not the shape: recorded through `run_job`, read back.
-
-        A metric asserted only as a dict proves the producer agrees with
-        itself. This one is written by the runner, validated against
-        `run_manifest.v2.json` on the way out, and read off the store.
-        """
+        """Written by `run_job`, validated against the schema and read back from the store."""
         store = LocalStore(tmp_path)
         arms = _mixed_slot(tmp_path)
 
@@ -207,8 +160,7 @@ class TestARefusedArmIsRecordedOnTheManifest:
             run_mode="replay",
         )
 
-        # `read_manifest` validates against `run_manifest.v2.json` on the way
-        # in, so a metric row the schema would refuse fails here.
+        # `read_manifest` validates, so a metric row the schema would refuse fails here.
         manifest = read_manifest(store, "experiment.run", FRIDAY.isoformat())
         assert manifest["status"] == "ok", "one arm registered, so the slot served"
         rows = [m for m in manifest["metrics"] if m["name"] == ARM_REFUSED_METRIC]
@@ -218,12 +170,8 @@ class TestARefusedArmIsRecordedOnTheManifest:
 
 
 class TestASlotThatCanServeNothingIsUnservableAndPages:
-    """Deliverable 3, and the reason this change is not a softening.
-
-    `unservable` is a first-class status that PAGES (plan §5.3, §7). It pages
-    through the existing FAILURE condition — the raise reaches `run_job`'s
-    `try/finally`, which writes `status: failed` with the cause — so no third
-    page condition is invented (`crucible/AGENTS.md`, Alerting).
+    """An `unservable` slot pages through the ordinary failure condition: the raise writes a failed
+    manifest.
     """
 
     def test_every_arm_refused_raises_slot_wide(self, tmp_path) -> None:
@@ -242,25 +190,15 @@ class TestASlotThatCanServeNothingIsUnservableAndPages:
         )
 
     def test_a_single_arm_slot_whose_only_arm_is_refused_still_raises(self, tmp_path) -> None:
-        """The I9777 behaviour, unchanged where it was already correct.
-
-        A one-arm directory has no sibling to protect, so the per-arm
-        partition and the slot-wide refusal are the same thing — and a
-        subclass of `UnproducibleInputError` is what keeps every caller that
-        already handled that exception working.
-        """
+        """The error subclasses `UnproducibleInputError`, so existing handlers keep working."""
         arms = tmp_path / "arms"
         _write(arms, "solo", features="[mom_21d_ratio]", inputs=("predictions[gbm_directional]",))
         with pytest.raises(UnproducibleInputError, match="gbm_directional"):
             load_model_recipes(arms, feature_columns=_LAYER)
 
     def test_the_unservable_slot_writes_a_failed_manifest_and_pages(self, tmp_path) -> None:
-        """The guard, made to fire end to end.
-
-        A refused arm is NOT quieter than it was: an unservable slot still
-        produces a page, and this test walks the whole path — loader raises,
-        `run_job` writes `status: failed`, `evaluate_failure` returns a page
-        naming the run.
+        """The whole path: the loader raises, `run_job` writes `status: failed`, `evaluate_failure`
+        pages.
         """
         store = LocalStore(tmp_path)
         arms = tmp_path / "arms"
@@ -290,12 +228,7 @@ class TestASlotThatCanServeNothingIsUnservableAndPages:
         )
 
     def test_an_empty_directory_is_not_unservable(self, tmp_path) -> None:
-        """Nothing registered AND nothing refused is an absence, not a refusal.
-
-        Calling it `unservable` would page for a slot nobody has written an
-        arm for yet — a condition `crucible.alerts`'s absence half already
-        owns.
-        """
+        """Otherwise a slot nobody has written an arm for would page."""
         arms = tmp_path / "arms"
         arms.mkdir()
         loaded = load_model_recipes(arms, feature_columns=_LAYER)
@@ -308,12 +241,7 @@ class TestWhatStaysSlotWide:
     """A cycle and an ambiguous name belong to the GRAPH, not to a member."""
 
     def test_a_genuine_cycle_still_refuses_the_whole_slot(self, tmp_path) -> None:
-        """Even beside an arm that would otherwise register.
-
-        Partitioning a cycle into "each of these arms is individually
-        refused" loses the one fact an operator needs, which is that they
-        point at each other.
-        """
+        """Refusing each arm separately would hide that they point at each other."""
         arms = tmp_path / "arms"
         _write(arms, "innocent", features="[mom_21d_ratio]")
         _write(arms, "alpha", features="[mom_21d_ratio]", inputs=("predictions[beta]",))
@@ -324,11 +252,8 @@ class TestWhatStaysSlotWide:
         assert "alpha -> beta -> alpha" in str(excinfo.value)
 
     def test_a_cycle_is_reported_even_when_another_arm_is_unproducible(self, tmp_path) -> None:
-        """The cycle check runs BEFORE the partition, deliberately.
-
-        Dropping refused arms first could make a real cycle disappear from
-        the graph, and a slot that quietly loads two arms pointing at each
-        other is worse than one that refuses to load at all.
+        """The cycle check runs first: dropping refused arms could remove a real cycle from the
+        graph.
         """
         arms = tmp_path / "arms"
         _write(arms, "alpha", features="[mom_21d_ratio]", inputs=("predictions[beta]",))
@@ -339,12 +264,7 @@ class TestWhatStaysSlotWide:
             load_model_recipes(arms, feature_columns=_LAYER)
 
     def test_two_recipes_sharing_a_name_still_refuse_the_whole_slot(self, tmp_path) -> None:
-        """An ambiguous graph cannot be partitioned honestly.
-
-        Two files declaring one name: a `predictions[...]` reference resolves
-        to whichever loaded last, so no arm in the directory can be trusted
-        to have read the graph the operator wrote.
-        """
+        """A `predictions[...]` reference would resolve to whichever file loaded last."""
         arms = tmp_path / "arms"
         _write(arms, "first", features="[mom_21d_ratio]")
         (arms / "second.yaml").write_text(
@@ -358,12 +278,8 @@ class TestRefusalIsTransitive:
     """An arm stacking on a refused arm cannot be graded either."""
 
     def test_an_arm_stacking_on_a_refused_arm_is_refused_too(self, tmp_path) -> None:
-        """Otherwise `registers fine, dies at grading` moves up one level.
-
-        `middle` names a base that does not exist, so it is refused. `top`
-        names `middle`, which DOES exist as a recipe — its own declaration
-        parses cleanly — and it still has no producer, because the arm it
-        consumes has none.
+        """`top` parses cleanly, but its base `middle` is refused, so it would register and fail at
+        grading.
         """
         arms = tmp_path / "arms"
         _write(arms, "fine", features="[mom_21d_ratio]")
@@ -405,18 +321,9 @@ class TestTheRefusalValueRefusesToBeEmpty:
 
 
 class TestAnArmWithNoDesignMatrixIsRefusedByType:
-    """`alpha-engine-config-I11021`: the refusal that took the slot with it.
+    """An arm with no design column is refused with a typed error the slot loops catch per arm.
 
-    An arm resolving no design column used to arrive as
-    `FeatureLayerSource.panel()`'s bare `ValueError`. Untyped, so neither
-    slot loop could tell it from a broken feature layer, so it could only be
-    allowed to end the run — and on 2026-09-17 it ended one that had already
-    scored three of its arms.
-
-    Registration refuses this arm too (`alpha-engine-config-I9821` guards
-    `design_columns`), and that is deliberately not the only guard: the two
-    are asserted independently here so removing one cannot quietly remove
-    both.
+    Registration and the panel seam each refuse it, and each guard is tested on its own.
     """
 
     def test_registration_refuses_an_arm_that_declares_no_design_column(
@@ -427,15 +334,10 @@ class TestAnArmWithNoDesignMatrixIsRefusedByType:
             load_model_recipes(tmp_path, feature_columns=_LAYER)
 
     def test_the_panel_seam_refuses_it_again_and_by_TYPE(self, tmp_path: Path) -> None:
-        """The same property at the seam that builds the panel, so the
-        condition reaches a slot loop as a member of the set it absorbs
-        per-arm rather than as an exception it can only die on."""
+        """A bare `ValueError` here would end the run for every arm in the slot."""
         _write(tmp_path, "ok_arm", features=f"[{_LAYER[0]}]")
         recipe = load_model_recipes(tmp_path, feature_columns=_LAYER).registered[0]
-        # `ModelRecipe.__post_init__` makes this state unconstructible, which
-        # is the point: the seam's own guard is reached only if that one is
-        # ever weakened, and a guard nobody has seen fire is a guard nobody
-        # knows works.
+        # `__post_init__` forbids this state, so bypass it to show the seam's own guard fires.
         object.__setattr__(recipe, "features", ())
         with pytest.raises(EmptyDesignMatrixError) as exc:
             design_panel(recipe, source=object(), trading_day="2026-08-28")
@@ -443,7 +345,5 @@ class TestAnArmWithNoDesignMatrixIsRefusedByType:
         assert exc.value.unresolvable == ("spec.features", "spec.inputs")
 
     def test_the_type_is_in_the_set_both_slot_loops_absorb(self) -> None:
-        """Membership of `PER_ARM_REFUSALS` is what makes the refusal per-arm.
-        A typed exception nobody catches fails the slot exactly as the
-        `ValueError` did."""
+        """A typed error outside `PER_ARM_REFUSALS` would still fail the slot."""
         assert EmptyDesignMatrixError in PER_ARM_REFUSALS

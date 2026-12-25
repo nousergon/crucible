@@ -183,16 +183,9 @@ def test_a_rehearsal_is_graded_without_an_earlier_runs_manifest(store: LocalStor
     assert _run(store, end, manifest="failed", extra="--dry-run") == 0
 
 
-@pytest.mark.parametrize(
-    ("job", "args"),
-    [
-        ("migrate.code_sha", ["--run-mode", "live"]),
-        ("gate", ["--every-gate", "--date", DAY, "--run-mode", "live"]),
-    ],
-)
-def test_a_command_that_files_no_manifest_can_pass(
-    store: LocalStore, job: str, args: list[str]
-) -> None:
+def test_a_command_that_files_no_manifest_can_pass(store: LocalStore) -> None:
+    job, args = "gate", ["--every-gate", "--date", DAY, "--run-mode", "live"]
+
     def launch(_: dict[str, str]) -> dict[str, object]:
         store.put_bytes(dispatch_key(job, "abc"), b"{}")
         _exit(store, "abc", "ok", 0, job=job, expected_manifest_key=None, manifest_written=False)

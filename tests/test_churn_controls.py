@@ -1,21 +1,11 @@
-"""The three churn controls Brian approved on 2026-11-10 (alpha-engine-config-I12024).
+"""The three churn controls, which stop the book being rebuilt every day.
 
-v2 bought CVLT on 11-09 and sold it on 11-10 because its alpha rank slipped
-from 3 to 5, and sent four touch-up orders of under 0.2% of the book each:
-"it shouldn't be just redoing the order book every day." The rules:
+1. ``min_hold_days``: a name entered stays held that many sessions.
+2. ``exit_rank_buffer``: after that, it leaves only when it falls out of the top N by alpha rank.
+3. ``rebalance_band_pct``: a weight change smaller than the band is skipped.
 
-1. ``min_hold_days`` -- a name entered stays held that many sessions;
-2. ``exit_rank_buffer`` -- after that, a held name is exited only when it
-   falls out of the top N by alpha rank, not out of the optimizer's target;
-3. ``rebalance_band_pct`` -- a weight change smaller than the band is skipped.
-
-Precedence: hard risk (negative alpha, the per-name cap) > eligibility >
-optimizer > timing. All three are OFF when the parameter file does not
-declare them, so merging the engine changes no book.
-
-**The parameter values below are FIXTURE values** (they are Brian's ruled
-values because the tests are about his cases); the operating values live in
-the private strategy tree.
+Hard risk outranks eligibility, then the optimizer, then timing. All three are off unless
+declared. The values below are fixtures, not the operating values.
 """
 
 from __future__ import annotations

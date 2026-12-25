@@ -1,21 +1,7 @@
-"""The phase-4 gate reads money-path chain verification
-(`alpha-engine-config-I10627`, the last `closes-when` bullet of `-I10414`).
+"""The phase-4 gate reads the verdict on the money-path hash chain.
 
-`-I10414` built the hash chain over every money-path manifest and the verifier
-that grades it. Nothing read the verdict, so the tamper-evidence plan §9.5
-makes a hard precondition for phase 6 (real capital) was a control no gate
-graded — and phase 6's entry condition (5) is "the money-path artifacts
-hash-chained", a condition with no clause behind it.
-
-**`crucible-PR240` has landed** (`crucible-PR251` corrected the module for it
-after `PR248`'s self-expiring absent-verifier test fired as designed):
-`crucible.explain.verify_money_path_chain` exists, and the clause reads it
-with no edit to `crucible/gate.py` — the lazy import in the clause's own
-`try` block is what makes that true.
-`TestTheClauseMergesBeforeItsVerifier.test_the_live_verifier_reads_an_empty_store_as_unmet`
-asserts that against the real, empty tree; the readings below still drive a
-stand-in matching `ChainVerification`'s declared shape via `monkeypatch`,
-which remains valid now that the real attribute exists to patch.
+One test calls the real `crucible.explain.verify_money_path_chain` on an empty store. The rest
+use a stand-in with `ChainVerification`'s shape.
 """
 
 from __future__ import annotations
@@ -34,7 +20,7 @@ FRIDAY = dt.date(2026, 8, 28)
 
 @dataclass(frozen=True)
 class _Record:
-    """`crucible.explain.ChainRecord`'s shape, as `crucible-PR240` declares it."""
+    """The shape of `crucible.explain.ChainRecord`."""
 
     index: int
     run_id: str
@@ -95,13 +81,9 @@ def store(tmp_path: object) -> LocalStore:
 
 class TestTheClauseMergesBeforeItsVerifier:
     def test_the_live_verifier_reads_an_empty_store_as_unmet(self, store: LocalStore) -> None:
-        """`crucible-PR240` landed: the clause now calls the REAL
-        `crucible.explain.verify_money_path_chain`. Against a store with no
-        money-path record the verifier grades `ok` over zero records and the
-        clause reads UNMET, never MET — an empty chain is not evidence the
-        money path is tamper-evident, it is evidence nothing has been written
-        — and never UNMEASURABLE, which is reserved for the verifier being
-        absent, a state that can no longer occur."""
+        """The real verifier grades zero records `ok`, but that is no evidence the money path is
+        protected.
+        """
         assert hasattr(explain_module, "verify_money_path_chain")
         clause = _clause_money_path_chain_verified(store)
         assert not clause.unmeasurable, clause.detail
@@ -126,9 +108,7 @@ class TestTheThreeReadingsAreDistinct:
     def test_a_broken_chain_is_unmet_and_names_the_index_and_both_digests(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """An operator reading the gate must not have to re-run anything to
-        know what broke — "the chain is broken" is not an actionable finding,
-        "record 2 claims X and the store holds Y" is."""
+        """The operator can see what broke without running anything again."""
         records = _chain(links=4, break_at=2)
         _install(monkeypatch, _Verification("failed", "link 2 does not verify", records))
         clause = _clause_money_path_chain_verified(store)
@@ -157,10 +137,7 @@ class TestTheThreeReadingsAreDistinct:
     def test_an_empty_chain_is_unmet_rather_than_inheriting_ok(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """`verify_money_path_chain` grades an empty chain `ok`, with a reason
-        saying it is empty. True, and not evidence the control works — by phase
-        4 the money path IS written, so nothing in it is the finding. The
-        clause decides this explicitly instead of reading `.ok`."""
+        """By phase 4 the money path is written, so an empty chain is itself the finding."""
         _install(monkeypatch, _Verification("ok", "the chain is empty"))
         clause = _clause_money_path_chain_verified(store)
         assert not clause.met, clause.detail
@@ -170,9 +147,7 @@ class TestTheThreeReadingsAreDistinct:
     def test_a_store_that_cannot_be_walked_is_unmeasurable(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The containment wrapper's job, asserted at this clause rather than
-        assumed: a verifier that raises is a reading we could not take, and it
-        must not darken the other phase-4 clauses."""
+        """A verifier that raises must not take the other phase-4 clauses down."""
 
         def _raise(_: object) -> _Verification:
             raise PermissionError("AccessDenied")

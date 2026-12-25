@@ -1,58 +1,27 @@
-"""Price sources behind one adapter. ArcticDB is one implementation, not the shape.
+"""Price sources behind one adapter (plan §4.3, principle 8).
 
-Normative source: plan §4.3, principle 8 (substitutability).
+The data layer reads a **panel**: one row per (trading_day, ticker) with the canonical
+OHLCV columns. :class:`ArcticPriceSource`, the production source, is the only thing in the
+package that knows ArcticDB exists.
 
-The data layer reads a **panel**: one row per (trading_day, ticker), with the
-canonical OHLCV columns. Where those bytes come from is a
-:class:`PriceSource`, and the production implementation
-(:class:`ArcticPriceSource`) is the only thing in the package that knows
-ArcticDB exists. Swapping the store means writing one class here; nothing in
-`crucible/data/daily.py`, `crucible/features/` or `crucible/slots/` changes.
+**A missing source is a failure, never a zero-fill.** Every path that cannot produce the
+panel raises :class:`MissingSourceError`.
 
-**A missing source is a failure, never a zero-fill.** Every path that cannot
-produce the panel raises :class:`MissingSourceError`, which the runner turns
-into `status: failed` with the source named in `reason`. The
-`SYSTEM_OPTIMIZED.md` §3 lesson is that a zero-filled input is a well-formed
-artifact containing nothing, and every downstream gate passes on it.
+**The columns carry units suffixes.** Raw prices and share counts are `_raw`; nothing here
+is normalized.
 
-**The panel's columns carry units suffixes** (fleet rule; root cause:
-`avg_volume_20d` emitted as a ratio and consumed as raw shares). Raw prices
-and share counts are `_raw`; nothing here is normalized.
+**An absent symbol is two different facts, and only one is an outage**
+(`alpha-engine-config-I10127`). A symbol whose entire stored history lies outside the
+window is a fact about the market, returned in ``panel.attrs["unlisted_in_window"]``. One
+that is not in the store, cannot be read, or has history OVERLAPPING the window and still
+came back empty raises. The store's real bounds decide, never an empty frame alone.
 
-**An absent symbol is two different facts, and only one of them is an
-outage** (`alpha-engine-config-I10127`). Four `data.heal` backfills for the
-window ending 2024-08-07 all raised `MissingSourceError` on ``['FDXF',
-'HONA', 'Q', 'SARO', 'SNDK', 'SOLS']`` — six 2025-26 listings that simply
-did not exist yet in that 2024 window, surfaced only because today's
-903-name universe was applied to a historical session. Before this, any
-symbol a source's windowed read dropped was treated as a partial outage,
-which made `COVERAGE_FLOOR_RATIO` unreachable for any historical session —
-a threshold nothing could ever enforce, since the run failed before the
-floor got a chance to fire. Every :class:`PriceSource` that drops a symbol
-now asks the store what it actually knows about that symbol's stored
-history before raising: a symbol not in the store at all, or whose stored
-history OVERLAPS the requested window yet still came back empty, or whose
-history could not be read, stays exactly the outage it always was
-(`MissingSourceError`, unchanged). A symbol whose entire stored history
-lies outside the window is a fact about the market, not the source — it is
-returned alongside the panel, in ``panel.attrs["unlisted_in_window"]``,
-rather than failing the run. This is never guessed from an empty frame
-alone: both implementations resolve real bounds before choosing either
-branch.
-
-**A departed symbol keeps its history** (`alpha-engine-config-I12287`).
-The data layer prunes a delisted name from the live price library by
-MOVING its whole stored history into a separate retention library
-(``delisted_history``, written by the data repository's
-``prune_delisted_tickers``), so a reader of the live library alone sees a
-delisted name vanish from every session it ever traded, not just the ones
-after it stopped. :meth:`PriceSource.retained_symbols` names the retained
-symbols whose history reaches into a window, and
-:meth:`PriceSource.load_departed` reads departed names from whichever
-library holds them. A departed symbol held in neither is NAMED
-(``DepartedHistory.without_history``), never invented and never silently
-dropped. Point-in-time constituents from a provider stay phase-5 work —
-see the binding plan §10.4 and `alpha-engine-config-I9761`.
+**A departed symbol keeps its history** (`alpha-engine-config-I12287`). The data repository
+MOVES a delisted name's history to the ``delisted_history`` library, so a reader of the live
+library alone would lose every session it ever traded.
+:meth:`PriceSource.retained_symbols` names the retained symbols that reach into a window
+and :meth:`PriceSource.load_departed` reads them. One held in neither library is NAMED in
+``DepartedHistory.without_history``.
 """
 
 from __future__ import annotations
@@ -125,8 +94,7 @@ __all__ = [
     "normalize_panel",
 ]
 
-#: The canonical panel. Every source returns exactly these columns, in this
-#: order, so a swap cannot quietly change the shape the feature layer reads.
+#: The canonical panel. Every source returns exactly these columns, in this order.
 PANEL_COLUMNS: tuple[str, ...] = (
     "trading_day",
     "ticker",
@@ -137,10 +105,8 @@ PANEL_COLUMNS: tuple[str, ...] = (
     "volume_raw",
 )
 
-#: The ArcticDB library a delisted symbol's full stored history is MOVED to
-#: when the data layer prunes it from the live `universe` library — the data
-#: repository's ``store.arctic_store.get_delisted_history_lib`` contract
-#: (`alpha-engine-config-I1943`, leg 3). Read here, never written.
+#: The ArcticDB library the data repository MOVES a delisted symbol's history to
+#: (`alpha-engine-config-I1943`). Read here, never written.
 RETENTION_LIBRARY = "delisted_history"
 
 _OHLCV_RENAME = {
@@ -166,16 +132,10 @@ def _classify_absent_symbols(
 ) -> tuple[list[str], list[str]]:
     """Split ``absent`` into ``(missing, unlisted_in_window)``.
 
-    ``bounds[sym]`` is the symbol's FULL stored-history ``(first, last)``
-    date pair, or ``None`` when the symbol could not be resolved at all —
-    not in the store, or its description could not be read. A symbol whose
-    bounds fall entirely outside ``(window_start, window_end]`` is a fact
-    about the market: the window predates the listing, or postdates the
-    delisting. Everything else — unresolved, or bounds that DO overlap the
-    window yet the source still returned nothing for it — stays a
-    :class:`MissingSourceError`: an overlapping window with no data is a
-    partial outage, and the two must never be told apart by guessing from
-    an empty frame alone.
+    ``bounds[sym]`` is the symbol's FULL stored ``(first, last)`` date pair, or ``None`` when it
+    could not be resolved. Bounds entirely outside ``(window_start, window_end]`` mean the
+    symbol was not listed then. Everything else is missing: an overlapping window with no data
+    is a partial outage.
     """
     missing: list[str] = []
     unlisted: list[str] = []
@@ -195,10 +155,7 @@ def _classify_absent_symbols(
 def _frame_dates(frame: pd.DataFrame) -> np.ndarray:
     """Every date a source frame carries, as a numpy array of `dt.date`.
 
-    Mirrors `normalize_panel`'s own index handling exactly (``trading_day``
-    column if present, else the index; tz-stripped) so a value computed here
-    can never disagree with what `normalize_panel` would have read from the
-    same frame.
+    Handles the index exactly as `normalize_panel` does, so the two cannot disagree.
     """
     import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
 
@@ -239,16 +196,11 @@ def _empty_panel() -> pd.DataFrame:
 class DepartedHistory:
     """What a source holds for symbols that have LEFT the declared universe.
 
-    ``panel`` is the canonical long panel (:data:`PANEL_COLUMNS`) of every
-    departed symbol with a stored row inside the window — each up to its own
-    last stored session and no further, because nothing here fills forward.
-    It may be empty: a window no departure reached is not an outage.
+    ``panel`` is the canonical long panel of every departed symbol with a row in the window, up
+    to its own last session: nothing fills forward. It may be empty.
 
-    ``without_history`` names the departed symbols the source holds NO stored
-    history for in any library — the "never written" case. Named rather than
-    raised: a departed name is outside the coverage denominator, so its
-    absence cannot fail the day, and naming it is what lets a consumer tell
-    a name with genuinely no data from a panel that dropped one.
+    ``without_history`` names the departed symbols held in no library. Named and not raised: a
+    departed name is outside the coverage denominator, so it cannot fail the day.
     """
 
     panel: pd.DataFrame
@@ -256,11 +208,8 @@ class DepartedHistory:
 
 
 class MissingSourceError(RuntimeError):
-    """A required input could not be read. The run fails; it does not degrade.
-
-    Carries the source name and the concrete thing that was missing, because
-    "data unavailable" on a Saturday morning is the reason that made three
-    consecutive weekly failures indistinguishable from one another.
+    """A required input could not be read. The run fails and names the source and what was
+    missing.
     """
 
 
@@ -280,51 +229,39 @@ class PriceSource(ABC):
     ) -> pd.DataFrame:
         """Rows for every session in the window, for every symbol available.
 
-        Raises :class:`MissingSourceError` when the source cannot be reached
-        or returns nothing. Returning an empty frame is NOT an option: an
-        empty panel is the well-formed-artifact-containing-nothing shape.
+        Raises :class:`MissingSourceError` when the source cannot be reached or returns nothing;
+        an empty frame is never returned.
 
-        The returned frame carries ``attrs["unlisted_in_window"]``: a sorted
-        list of requested symbols whose entire stored history falls outside
-        ``(end - lookback_days, end]`` — never a source failure, and never a
-        reason to shrink the panel's expected-universe denominator. Always
-        present (``[]`` when empty), so its absence is never mistaken for
-        "not measured".
+        ``attrs["unlisted_in_window"]`` is always present: a sorted list of the requested symbols
+        whose entire stored history falls outside ``(end - lookback_days, end]``. It never
+        shrinks the panel's expected-universe denominator.
         """
 
     @abstractmethod
     def retained_symbols(self, *, end: dt.date, lookback_days: int) -> list[str]:
-        """Every symbol the source RETAINS after it left the live listing whose
-        stored history reaches into ``(end - lookback_days, end]``, sorted.
+        """Every retained symbol, sorted, whose stored history reaches into
+        ``(end - lookback_days, end]`` after it left the live listing.
 
-        Abstract rather than defaulted to ``[]``: a source that could not say
-        what it retains would silently produce a survivors-only panel, which
-        is the defect `alpha-engine-config-I12287` exists to close.
+        Abstract, because a default of ``[]`` would silently give a survivors-only panel
+        (`alpha-engine-config-I12287`).
         """
 
     @abstractmethod
     def load_departed(
         self, *, end: dt.date, lookback_days: int, symbols: list[str]
     ) -> DepartedHistory:
-        """The window's history for ``symbols`` — names that LEFT the declared
-        universe — read from the live listing first and the retention store
-        second.
+        """The window's history for ``symbols`` that LEFT the declared universe, from the live
+        listing first and the retention store second.
 
-        Never raises for a symbol held nowhere (that is
-        :attr:`DepartedHistory.without_history`), nor for one whose history
-        lies wholly outside the window (it simply contributes no rows). Still
-        raises :class:`MissingSourceError` for a symbol whose stored history
-        overlaps the window yet came back empty: that is a partial outage,
-        exactly as it is for a universe name.
+        A symbol held nowhere goes to :attr:`DepartedHistory.without_history`, and one whose
+        history lies outside the window adds no rows. One whose history overlaps the window and
+        came back empty raises :class:`MissingSourceError`.
         """
 
     @abstractmethod
     def snapshot_id(self) -> str:
-        """An identifier for the version of the source that was read.
-
-        §9.7: a restatement is versioned, not overwritten, and the run that
-        read the old value must be identifiable. This value lands in the
-        data artifact as `data_snapshot_id`.
+        """An identifier for the version of the source that was read, filed as `data_snapshot_id`
+        (§9.7: a restatement is versioned, not overwritten).
         """
 
 
@@ -333,22 +270,11 @@ def normalize_panel(
 ) -> pd.DataFrame:
     """A ``{ticker: OHLCV frame}`` mapping to the canonical long panel.
 
-    Shared by every source so the dedup, the tz-flattening, the column
-    renaming and the window trim happen once. A source that normalized its
-    own way would produce a panel differing from another source's in a way
-    no test would see.
+    Shared by every source, so dedup, time zones, renaming and the window trim happen once.
 
-    **A ticker present in ``frames`` with a `None` or empty value is a
-    per-ticker read failure, and it RAISES rather than being dropped.**
-    Before this, a `continue` here silently thinned the panel by exactly the
-    tickers a partial source outage failed on, while the ONLY loud failure
-    in this module was zero tickers surviving at all — a partial ArcticDB
-    outage produced a well-formed, thin panel and nothing downstream could
-    tell. `ArcticPriceSource` and every other :class:`PriceSource` must
-    either omit a failed ticker's key entirely (caught below, at
-    :func:`ArcticPriceSource.load_panel`, when the caller named it in
-    ``symbols``) or raise before handing this function a frame it knows is
-    empty — never carry the empty value in silently.
+    **A ticker with a `None` or empty frame RAISES and is never dropped**: dropping it would let
+    a partial outage give a well-formed, thin panel. A source leaves a failed ticker's key out,
+    and `load_panel` catches that.
     """
     import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
 
@@ -406,11 +332,8 @@ def normalize_panel(
 
 
 class FramePriceSource(PriceSource):
-    """An in-memory panel. The test backend, and the fixture-replay backend.
-
-    Not a mock: it runs `normalize_panel`, the same function the production
-    source runs, so a test against it tests the real contract rather than a
-    parallel one.
+    """An in-memory panel, for tests and fixture replays. It runs the same `normalize_panel` as
+    the production source.
     """
 
     name = "frames"
@@ -423,9 +346,7 @@ class FramePriceSource(PriceSource):
         snapshot: str = "frames:in-memory",
     ) -> None:
         self._frames = frames
-        # The retention store's stand-in: frames for names that LEFT the live
-        # listing. Kept apart from `frames` exactly as the production source
-        # keeps the two libraries apart, so `load_panel` never sees them.
+        # The retention store's stand-in, kept apart from `frames` so `load_panel` never sees it.
         self._retained = dict(retained or {})
         self._snapshot = snapshot
 
@@ -485,13 +406,8 @@ class FramePriceSource(PriceSource):
         if symbols is not None:
             wanted = set(symbols)
             window_start = end - dt.timedelta(days=lookback_days)
-            # Mirror `ArcticPriceSource`'s windowed `read_batch`, which drops a
-            # ticker's key entirely (rather than returning an empty frame) when
-            # its stored history has zero rows inside the requested date range —
-            # so this fixture source classifies the SAME two ways: `present` if
-            # the ticker's own stored history has any row in the window, else
-            # its full-history bounds decide `missing` vs `unlisted_in_window`
-            # via `_classify_absent_symbols`.
+            # `ArcticPriceSource`'s windowed read drops a ticker with no rows in the range, so this
+            # source classifies an absent one the same way.
             bounds: dict[str, tuple[dt.date, dt.date] | None] = {}
             present: set[str] = set()
             for ticker in wanted:
@@ -524,16 +440,10 @@ class FramePriceSource(PriceSource):
         return self._snapshot
 
     def symbols(self) -> list[str]:
-        """Every ticker this source can serve.
+        """Every ticker this source can serve: the coverage DENOMINATOR for a fixture run.
 
-        The coverage DENOMINATOR for a fixture or replay run. `run_daily` now
-        refuses a run with no declared universe — a run with no denominator
-        reports `OK` over a ratio it never computed, which is the
-        901-of-903 bug class — and a caller replaying a fixture has to say what
-        it expected. Reading it off the source is the honest answer for that
-        caller and it is NOT available on the production source by design:
-        asking ArcticDB "what do you have" and then measuring coverage against
-        the reply is a denominator that moves with the outage.
+        The production source deliberately has no such method. Asking ArcticDB what it has and
+        measuring coverage against the reply is a denominator that moves with the outage.
         """
         return sorted(self._frames)
 
@@ -541,28 +451,12 @@ class FramePriceSource(PriceSource):
 class ArcticPriceSource(PriceSource):
     """The production source: the ArcticDB universe library, read-only.
 
-    **Read-only from anywhere; written from in-region only.** Nothing in this
-    class writes, and `crucible/data/heal.py` carries the in-region guard for
-    the one job that does. A ~900-ticker write is dominated by S3 round-trip
-    latency, and a 20-40 minute in-region job took 3+ hours from a laptop
-    (measured 2026-07-15).
+    Only `crucible/data/heal.py` writes, behind an in-region guard. The `arcticdb` extra is
+    imported lazily; its absence is reported by name and never replaced by another source.
 
-    The `arcticdb` extra is imported lazily and its absence is reported by
-    name. It is never substituted with a different source: a run that
-    silently read a fallback measured something other than what it reports.
-
-    **`library` is a dedicated-library override** (`alpha-engine-config-
-    I10457`). Default (`None`) is production, byte-for-byte unchanged: the
-    read still goes through `nousergon_lib.arcticdb.load_universe_ohlcv`/
-    `open_universe_lib`, both hard-wired to the single production `universe`
-    library. Passing a name routes through the generic
-    `open_arctic(bucket).get_library(name, create_if_missing=True)` +
-    `_load_arctic_frames` path instead — the same low-level path
-    `tests/integration/conftest.py::arctic_library` already uses to avoid
-    ever touching `open_universe_lib`'s hard-wired name. The two paths never
-    cross: a dedicated-library read that fell through to the production
-    helpers on any failure would silently read `universe` from a call that
-    asked for something else.
+    ``library`` names a dedicated library for an isolated read
+    (`alpha-engine-config-I10457`). Such a read never falls through to the production helpers,
+    which are hard-wired to `universe`.
     """
 
     name = "arcticdb:universe"
@@ -570,14 +464,8 @@ class ArcticPriceSource(PriceSource):
     def __init__(
         self, bucket: str, *, region: str | None = None, library: str | None = None
     ) -> None:
-        # `crucible/config.py::DEFAULT_ARCTIC_BUCKET` carries no default bucket
-        # name (`alpha-engine-config-I9906` finding 3 — a bucket name in a
-        # public repo's package source is an infrastructure identifier
-        # `crucible/AGENTS.md` forbids). An empty bucket here means
-        # `CRUCIBLE_ARCTIC_BUCKET` was never set, and failing loud here — at
-        # construction, before any S3 call — beats the opaque `NoSuchBucket`
-        # or empty-name error the SDK would otherwise raise deep inside
-        # `load_panel`.
+        # No bucket name is a default in this public package, so an unset setting fails here and not
+        # deep inside the SDK (`alpha-engine-config-I9906`).
         if not bucket:
             raise ValueError(
                 "ArcticPriceSource needs a bucket name — set CRUCIBLE_ARCTIC_BUCKET "
@@ -595,10 +483,7 @@ class ArcticPriceSource(PriceSource):
     ) -> dict[str, pd.DataFrame]:
         """The generic read path a dedicated `library` override takes.
 
-        Never calls `load_universe_ohlcv`/`open_universe_lib` — both are
-        hard-wired to `UNIVERSE_LIB` and a fallback to either here would
-        silently read the production library from a call that named a
-        different one.
+        Never calls `load_universe_ohlcv`/`open_universe_lib`, which read the production library.
         """
         import nousergon_lib.arcticdb as arcticdb
 
@@ -668,24 +553,15 @@ class ArcticPriceSource(PriceSource):
             "read failures at WARNING and returns what it got, so an empty result is "
             "an outage or a wrong bucket/library, not an empty market."
         )
-        # An empty live read of NAMED symbols on the universe library goes
-        # through the absent-symbol resolution below first: every requested
-        # name may have moved to the retention library (Codex finding
-        # ca476f1e). The empty refusal still holds once that recovery is done.
+        # An empty live read of NAMED symbols goes on, because every one may have moved to the
+        # retention library. The empty refusal below still holds after that.
         if not frames and (symbols is None or self.library):
             raise empty
         unlisted: list[str] = []
         if symbols is not None:
-            # `load_universe_ohlcv` "drops per-ticker read failures at WARNING and
-            # returns what it got" (its own docstring) — a PARTIAL outage returns a
-            # non-empty `frames` dict that is simply missing the failed tickers'
-            # keys. It ALSO returns a dict missing a ticker's key when that
-            # ticker's windowed `read_batch` call legitimately found zero rows —
-            # e.g. its stored history starts after `end` (a 2025-26 listing read
-            # against a 2024 window, `alpha-engine-config-I10127`). Both shapes
-            # look identical here: an absent key. Resolved below by asking the
-            # library what it actually knows about each absent symbol's stored
-            # history, never by guessing from the empty read alone.
+            # An absent key is either a read failure or a ticker with no rows in the window
+            # (`alpha-engine-config-I10127`). The two look the same here, so the library is asked
+            # what history it holds.
             absent = sorted(set(symbols) - set(frames))
             if absent:
                 window_start = end - dt.timedelta(days=lookback_days)
@@ -721,14 +597,9 @@ class ArcticPriceSource(PriceSource):
     ) -> tuple[dict[str, pd.DataFrame], list[str]]:
         """Requested names the data layer MOVED to the retention library.
 
-        2026-11-05: KVUE delisted after 2026-10-30 and the pruner moved its
-        history to the retention library, while the declared universe (the
-        weekly roster) still named it. The live read came back without it and
-        the whole compile failed as an outage, so no session was served. A
-        requested name whose history lives in retention is read from there;
-        one whose retained history lies wholly outside the window is
-        unlisted. Anything else, including a retention library that cannot
-        be opened or read, is left to the caller's outage error.
+        The declared universe is weekly, so it can still name a symbol pruned since; treating
+        that as an outage failed the whole compile. A name whose retained history lies outside
+        the window is unlisted. Anything else is left to the caller's outage error.
         """
         import nousergon_lib.arcticdb as arcticdb
         import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
@@ -772,13 +643,8 @@ class ArcticPriceSource(PriceSource):
     def _retention_lib(self) -> _ArcticLibrary | None:
         """The retention library, opened read-only (never created).
 
-        ``None`` under a dedicated-``library`` override: that override names
-        ONE library for an isolated read (`alpha-engine-config-I10457`), and
-        reaching from it into the production retention store would mix two
-        stores in one panel — the cross-over the override's docstring
-        forbids. An absent retention library on the production path is an
-        outage, not an empty store: the data layer creates it on its first
-        prune, so a production bucket without it is the wrong bucket.
+        ``None`` under a dedicated ``library``, so that two stores never mix in one panel. In
+        production its absence is an outage: the data layer creates it on its first prune.
         """
         if self.library:
             return None
@@ -898,9 +764,7 @@ class ArcticPriceSource(PriceSource):
             ) from exc
 
         window_start = end - dt.timedelta(days=lookback_days)
-        # A held symbol whose windowed read came back empty is either history
-        # wholly outside the window (contributes nothing) or an outage — the
-        # same two facts `load_panel` separates, decided the same way.
+        # Either history wholly outside the window or an outage, decided as in `load_panel`.
         missing, _outside = _classify_absent_symbols(
             sorted(bounds), bounds, window_start=window_start, window_end=end
         )
@@ -918,15 +782,11 @@ class ArcticPriceSource(PriceSource):
         return DepartedHistory(panel=panel, without_history=tuple(without))
 
     def _symbol_bounds(self, symbols: list[str]) -> dict[str, tuple[dt.date, dt.date] | None]:
-        """Each symbol's FULL stored-history ``(first, last)`` date, or ``None``.
+        """Each symbol's FULL stored ``(first, last)`` date, or ``None``.
 
-        ``None`` covers every way a symbol's history cannot be resolved: not
-        present in the library (``has_symbol`` False), a description read that
-        raises, or a description whose own ``date_range`` is unset (``NaT`` —
-        an unsorted or non-timestamp-indexed symbol, per `SymbolDescription`'s
-        own contract). Every one of those stays classified as a genuine
-        `MissingSourceError` by `_classify_absent_symbols` — resolving to
-        ``None`` here never itself decides "unlisted", only "unresolved".
+        ``None`` means unresolved: not in the library, a description that cannot be read, or one
+        with no date range. `_classify_absent_symbols` treats every one as missing, never as
+        unlisted.
         """
         import pandas as pd  # pyright: ignore[reportMissingTypeStubs] - pandas stubs are incomplete here
 
@@ -944,11 +804,7 @@ class ArcticPriceSource(PriceSource):
                 open_live = cast(_OpenUniverseLibrary, arcticdb.open_universe_lib)
                 lib = open_live(self.bucket, region=self.region)
         except Exception:
-            # The library itself could not be opened: every symbol is equally
-            # unresolved (`None`), so `_classify_absent_symbols` classifies all
-            # of them `missing` and the caller's `MissingSourceError` fires,
-            # naming the bucket and window — this is not a second failure path,
-            # only the input to the one that already exists.
+            # The library could not be opened, so every symbol is unresolved and the caller raises.
             return dict.fromkeys(symbols, None)
 
         bounds: dict[str, tuple[dt.date, dt.date] | None] = {}
@@ -963,27 +819,15 @@ class ArcticPriceSource(PriceSource):
                     continue
                 bounds[sym] = (pd.Timestamp(start_ts).date(), pd.Timestamp(end_ts).date())  # pyright: ignore[reportArgumentType] - pandas stubs are incomplete here
             except Exception:
-                # A `has_symbol`/`get_description` failure for THIS symbol is not
-                # swallowed: it resolves to `None` (unresolved), and
-                # `_classify_absent_symbols` treats every unresolved symbol as
-                # `missing` — the caller's `MissingSourceError` still fires and
-                # still names it. This is the strict default, never a silent skip.
+                # Not swallowed: unresolved means missing, and the caller raises naming the symbol.
                 bounds[sym] = None
         return bounds
 
     def snapshot_id(self) -> str:
-        """`arcticdb:{bucket}[:{library}]` — the library is versioned, this
-        read is not.
+        """`arcticdb:{bucket}[:{library}]`: WHICH store was read, not which version of each symbol.
 
-        ArcticDB versions every write, so a restatement is recoverable; what
-        this identifier pins is WHICH store — bucket AND library — was read.
-        The `:{library}` suffix only appears with a dedicated-library
-        override (`alpha-engine-config-I10457`): the production default
-        (`library=None`) keeps the exact string every already-written
-        manifest carries, so this is additive, not a provenance format
-        change for existing runs. Pinning a per-symbol version tuple would be
-        an artifact of its own, and is the follow-up named in the PR body
-        rather than a value invented here.
+        The suffix appears only with a dedicated library, so production manifests keep their
+        string.
         """
         if self.library:
             return f"arcticdb:{self.bucket}:{self.library}"

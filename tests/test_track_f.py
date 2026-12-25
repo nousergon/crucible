@@ -1,14 +1,7 @@
-"""`crucible.track_f.gate_handler` — the gate job's own lineage recording.
+"""`crucible.track_f.gate_handler` survives evidence it cannot read.
 
-`alpha-engine-config-I9869` round 3, finding 1 (BLOCKING). Round 2 gave
-`crucible.gate` a fully guarded reading path: every phase-1 clause turns a
-store access failure into an UNMEASURABLE clause rather than raising.
-`gate_handler` then re-read those SAME evidence keys with a bare
-`store.exists`/`store.get_bytes` pair to record job lineage
-(`ctx.record_input`) — so on an access failure, `evaluate()` correctly
-returned an UNMEASURABLE clause, and the job body then tracebacked one call
-later reading the exact key the clause had already flagged. Round 2's own
-guard, undone by its own lineage recorder.
+The clause already reports unreadable evidence as UNMEASURABLE, so recording the same key as job
+input must not crash the job.
 """
 
 from __future__ import annotations
@@ -31,10 +24,8 @@ class TestGateHandlerLineageReadIsGuarded:
         evidence_path.chmod(0o000)
 
         def fake_clauses(*_args, **_kwargs) -> list[Clause]:
-            # The reading itself is already correct after round 2: an
-            # unreadable input is a red clause, not an exception. This test
-            # is about what `gate_handler` does NEXT, re-reading the same
-            # evidence key for job lineage.
+            # An unreadable input is a red clause here. The subject is what `gate_handler` does
+            # next, when it reads the same key to record job inputs.
             return [Clause("c", "requirement", False, "unmet", (evidence_key,))]
 
         try:
@@ -42,12 +33,8 @@ class TestGateHandlerLineageReadIsGuarded:
                 mock.patch.dict(GATES, {"phase1": (5, fake_clauses)}),
                 mock.patch.dict(GATE_DELIVERABLES, {"phase1": ()}),
             ):
-                # No `--dry-run`: this test asserts the ladder was WRITTEN
-                # for real (below) — `--dry-run` here was vestigial and, as
-                # of alpha-engine-config-I9922 N1, would now correctly refuse
-                # that write rather than silently being a no-op. `--publish`
-                # (`alpha-engine-config-I10492`): the write this test reads
-                # back no longer happens without it.
+                # `--publish`, because the ladder read back below is only written by a publishing
+                # run.
                 exit_code = main(
                     [
                         "gate",
@@ -61,28 +48,20 @@ class TestGateHandlerLineageReadIsGuarded:
                     ]
                 )
         finally:
-            # Restored even on failure: a permission-denied fixture left
-            # behind would break every later test that walks this tmp_path,
-            # and pytest does not always clean up a chmod-000 file itself.
+            # Restore the mode, or the unreadable file can break cleanup of tmp_path.
             evidence_path.chmod(original_mode)
 
         assert isinstance(exit_code, int)
-        # The ladder was rendered and published — the job did not die before
-        # reaching its own output write.
+        # The ladder was published, so the job did not die before its own output.
         ladder_bytes = store.get_bytes("gates/ladder.json")
         assert ladder_bytes
 
 
 class TestGateHandlerOutcomeMetricNamesTheUnmeasurableCause:
-    """`alpha-engine-config-I9869` round 4, finding 2 (BLOCKING). Round 3
-    widened `GateResult.met_ratio` to `None` for ANY unmeasurable clause, not
-    only for zero registered clauses, but left `gate_handler`'s branch text
-    unchanged: it always said "no clauses registered, nothing measured" —
-    false when clauses ARE registered and one merely could not be read. That
-    false statement lands on `gate_clauses_met_ratio`, the gate job's
-    declared outcome metric (`crucible/components.yaml:498`), and points an
-    operator at the wrong remedy ("register the clauses" instead of "fix our
-    credentials")."""
+    """The metric must say that a clause could not be read, not that no clauses are registered.
+
+    The two need different fixes.
+    """
 
     def test_status_reason_names_the_unmeasurable_clause_not_no_clauses_registered(
         self, tmp_path
@@ -90,10 +69,7 @@ class TestGateHandlerOutcomeMetricNamesTheUnmeasurableCause:
         store = LocalStore(tmp_path)
 
         def fake_clauses(*_args, **_kwargs) -> list[Clause]:
-            # Six clauses registered, five measured and met, one
-            # UNMEASURABLE — the exact shape round 4's reproduction used
-            # (a chmod-000 arc manifest): registered-but-unmeasurable, not
-            # "nothing registered".
+            # Five clauses met and one that could not be read.
             return [
                 Clause("arc_runs_ok", "req", False, "1 could not be read", (), unmeasurable=True),
                 Clause("arms_all_scored", "req", True, "ok", ()),
@@ -104,12 +80,7 @@ class TestGateHandlerOutcomeMetricNamesTheUnmeasurableCause:
             ]
 
         with mock.patch.dict(GATES, {"phase1": (6, fake_clauses)}):
-            # No `--dry-run`: this test reads the real run manifest below —
-            # see the sibling test's comment above for why the flag was
-            # dropped rather than kept as a (now-refusing) no-op.
-            # `--publish` (`alpha-engine-config-I10576`): the gate job's OWN
-            # manifest is now written only by a publishing run, so the read
-            # below has nothing to read without it.
+            # `--publish`, because only a publishing run writes the manifest read below.
             main(
                 [
                     "gate",
@@ -130,7 +101,5 @@ class TestGateHandlerOutcomeMetricNamesTheUnmeasurableCause:
         assert "arc_runs_ok" in metric["status_reason"]
         assert "no clauses registered" not in metric["status_reason"]
         assert "1 of 6" in metric["status_reason"]
-        # The honest status for "registered but could not be read" — not the
-        # zero-clause N/A-LOW-N branch, and not a status invented outside the
-        # existing `krepis.metrics.derive_status` vocabulary.
+        # Registered but unreadable, so not N/A-LOW-N, which means there were no clauses.
         assert metric["status"] == "N/A-MISSING-INPUT"

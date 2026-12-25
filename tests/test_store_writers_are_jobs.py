@@ -1,59 +1,8 @@
-"""Every path that writes the production store is a registered job.
+"""Every path that writes the production store is a registered job, so it files a manifest.
 
-Normative source: `AGENTS.md` rule 1 ("manifest or it did not happen") and
-`alpha-engine-config-I10968`.
-
-## The class, and why the first fix did not survive it
-
-`alpha-engine-config-I10459` promoted ONE hand-rolled store write — the
-nightly integration summary, a `store.put_bytes` inside
-`.github/workflows/integration-nightly.yml` — into a registered job. It fixed
-that call site. Two others of the identical shape were still there months
-later, and both fed surfaces that GRADE the system:
-
-* `python -m crucible.review record` wrote the verdict
-  `crucible.gate._clause_independently_reviewed` reads, from a
-  `store.put_bytes` reached out of that module's own `__main__`;
-* `.github/workflows/ci.yml` copied the plan §12 rule-3 acceptance reading
-  into the store with `aws s3 cp` — never through `crucible.store.Store` at
-  all.
-
-Neither filed a manifest, so neither had lineage, spend, a code sha, or
-anything that said it had run. `engagement-protocol-policy` §5: fixing one
-call site of a systemic defect is not a fix. This module is what makes a
-THIRD one fail on the commit that adds it.
-
-## What is checked, precisely — two ENTRY-POINT surfaces, not every write
-
-There are ~30 `store.put_bytes` call sites under `crucible/`, and every one
-of them is legitimate: they sit inside job bodies that `run_job` has already
-wrapped. A predicate over write CALL SITES would therefore have to prove
-reachability from a `run_job` body, which no static scan can do honestly.
-
-What both instances of this class actually share is narrower and decidable:
-**a way to reach a store write that is not `crucible <job>`**. There are
-exactly two such surfaces in this repository, and each is scanned here:
-
-1. **A workflow step that writes to the store with the AWS CLI.** The store
-   is reachable from CI by URI, so a `cp`/`sync`/`put-object` naming
-   `STORE_URI` bypasses the package entirely. Reads stay legal — `deploy.yml`
-   pulls release proof, `board.yml` pulls the board — because a read files
-   nothing and has no lineage to record (`AGENTS.md`, "Reading a gate from
-   the laptop").
-2. **A `crucible/` module with its own `__main__` that reaches a write
-   primitive.** That is precisely what `crucible/review.py` was: an entry
-   point beside the CLI, with a store write behind it. `crucible/cli.py` is
-   the job table itself, and a module named for a declared workflow job
-   (`crucible.models.WORKFLOW_JOB_VALUES` — `crucible/deploy.py`) writes its
-   own `run_manifest.v2` document under its own identity by design. Both are
-   admitted by DERIVATION, never by a file list: `AGENTS.md` rule 4 forbids a
-   suppression collection, and a one-member allowlist is the case that reads
-   as harmless.
-
-Residual, named rather than claimed away: a module with no `__main__` whose
-function is imported and called by something outside the CLI would not be
-caught here. Nothing in this repository does that today, and the two surfaces
-above are the two that were actually used.
+Two ways around the CLI are scanned: a workflow step that writes with the AWS CLI, and a
+`crucible/` module whose own `__main__` reaches a write. Not caught: a module without `__main__`
+that outside code imports and calls.
 """
 
 from __future__ import annotations
@@ -70,21 +19,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = REPO_ROOT / "crucible"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
-#: The RAW store-mutating primitives — `crucible.store.Store`'s own, the ones
-#: that write without a `RunContext` in the picture.
-#: `RunContext.record_output`/`record_output_cas` are deliberately NOT here:
-#: they only exist inside a `run_job` body, which is the correct shape, and
-#: `crucible/review.py` reaches one from the module that also carries the
-#: read-only `authors`/`check` entry point. Listing them would fail the fixed
-#: file for having been fixed. Mirrors
-#: `tests/test_champion_pointer_writer_contract.py::_WRITE_ATTRS`, minus the
-#: two context methods, for the same reason that test names the module rather
-#: than the call.
+#: The store's raw write methods, which need no `RunContext`. `RunContext.record_output` and
+#: `record_output_cas` are left out because they exist only inside a `run_job` body.
 WRITE_ATTRS = ("put_bytes", "compare_and_swap")
 
-#: An AWS CLI form that WRITES. `aws s3 cp` is directional, so the store URI's
-#: position decides it: a destination naming the store is a write, a source
-#: naming it is a read.
+#: AWS CLI forms that can write. `aws s3 cp` writes only when the store is the destination.
 _AWS_WRITE_FORMS = ("aws s3 cp", "aws s3 sync", "aws s3api put-object")
 
 #: How a workflow names the store.
@@ -97,11 +36,9 @@ def _module_entry_points() -> list[Path]:
 
 
 def _admitted_entry_points() -> set[Path]:
-    """The entry points that MAY reach a write, derived from the job tables.
+    """The entry points that may write: `cli.py`, and modules named for a declared workflow job.
 
-    `cli.py` is the job table. A module named for a declared workflow job is
-    run by a workflow under its own identity and writes its own manifest in
-    the same schema (`crucible.models.WORKFLOW_JOB_VALUES`).
+    Derived from the job tables, never a file list.
     """
     admitted = {PACKAGE / "cli.py"}
     admitted |= {PACKAGE / f"{job.split('.')[0]}.py" for job in WORKFLOW_JOB_VALUES}
@@ -111,20 +48,8 @@ def _admitted_entry_points() -> set[Path]:
 def _writes_only_into_the_dispatch_namespace(source: str) -> bool:
     """Does every write in ``source`` key off `crucible.keys.dispatch_exit_key`?
 
-    **The third admission, and it is a PROPERTY rather than a name**
-    (`alpha-engine-config-I11050`). `runs/_dispatch/` is the one store
-    namespace whose documents are written by the SUBSTRATE about a dispatch,
-    not by a job about its work: the request record is written by the
-    dispatcher Lambda in `nous-ergon-ops` (which this guard cannot see at
-    all), and the exit record is written by the box's EXIT trap — which runs
-    after the job's process is over, including on the argparse-refusal and
-    reclaimed paths where there IS no job and no manifest by construction.
-
-    A module admitted here is therefore not an ungraded write beside the CLI;
-    it is the evidence that makes rule 1 honest for the one path that
-    deliberately files no manifest. The admission stays narrow because it is
-    keyed on the key: a module that also wrote anywhere else fails, and
-    `crucible.keys.dispatch_exit_key` refuses any key outside that prefix.
+    `runs/_dispatch/` records a dispatch, including one that died before any job or manifest
+    existed, so its writer cannot be a job. A module that also writes anywhere else still fails.
     """
     tree = ast.parse(source)
     key_arguments = [
@@ -176,11 +101,9 @@ def _write_lines(body: str) -> list[str]:
 
 
 def _run_bodies(text: str) -> list[str]:
-    """Every `run:` block body, read with a regex rather than a YAML load.
+    """Every `run:` block body, read with a regex.
 
-    The point is what the FILE contains: a YAML load of a workflow with a
-    templated expression is lossy in ways that would silently drop a step,
-    and a dropped step reads as a pass.
+    A YAML load of a templated workflow could drop a step, and a dropped step reads as a pass.
     """
     return re.findall(r"run:\s*\|[^\n]*\n((?:[ \t]+.*\n|\n)+)", text)
 
@@ -222,9 +145,7 @@ def test_no_second_entry_point_reaches_a_store_write(module: Path) -> None:
 
 
 def test_the_guard_fires_on_the_shape_it_was_built_for() -> None:
-    """The self-test, both halves — a detector nobody has made fail is a
-    detector nobody knows works. The two sources are the two real instances:
-    `crucible/review.py`'s old `__main__` write and `ci.yml`'s old copy."""
+    """Both scans flag a write from a module's `__main__` and a workflow's `aws s3 cp`."""
     old_review_main = (
         "def record(store, *, document):\n"
         "    store.put_bytes('reviews/x.json', b'{}')\n"
@@ -240,10 +161,7 @@ def test_the_guard_fires_on_the_shape_it_was_built_for() -> None:
 
 
 def test_the_dispatch_namespace_admission_does_not_admit_a_second_write() -> None:
-    """The admission's own self-test. An entry point that writes the exit
-    record AND anything else is exactly the shape this guard exists for, and
-    it must still fail — otherwise the admission is a file list wearing a
-    predicate's clothes."""
+    """An entry point that writes the exit record and anything else must still fail."""
     exit_record_only = (
         "def write(store, document):\n"
         "    store.put_bytes(dispatch_exit_key(document.job, document.dispatch_id), b'{}')\n"

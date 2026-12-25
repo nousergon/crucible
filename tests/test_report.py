@@ -1,10 +1,7 @@
-"""`crucible report` — the five-row attribution table (plan §2 row 5 / §4.5).
+"""`crucible report`: the five-row attribution table.
 
-Every test here asserts against a REAL store written by the real jobs: the
-coverage row is reduced from manifests `run_job` wrote, and the slot rows from
-verdict artifacts in the shape `experiment.grade` writes them. A reducer
-tested against hand-built inputs it will never see in production is a reducer
-tested against itself.
+The coverage row is reduced from manifests `run_job` wrote, and the slot rows from verdict
+artifacts in the shape `experiment.grade` writes.
 """
 
 from __future__ import annotations
@@ -37,13 +34,8 @@ NOW = dt.datetime(2026, 8, 29, 12, 0, tzinfo=dt.UTC)
 ARM = "r:momentum_sleeve:ab12cd"
 S_ARM = "s:momentum_sleeve:ab12cd"
 
-#: The rest of an `ArenaCycleDocument`-conforming `arena_cycle` document,
-#: beyond the min-active-arms finding under test (`alpha-engine-config-I9847`
-#: wave 2: `crucible.report._min_active_arms_note` now validates every cycle
-#: it reads through that model). Mirrors `test_typed_boundary_arena_cycle.
-#: py`'s minimal payload rather than restating it — a second hand-typed
-#: minimal shape is the second copy that migration's own worked example
-#: warns against.
+#: The other fields a valid `ArenaCycleDocument` needs, mirrored from
+#: `test_typed_boundary_arena_cycle.py`.
 _MIN_ARENA_CYCLE_FIELDS: dict[str, object] = {
     "schema_version": 1,
     "slot": "s",
@@ -93,13 +85,7 @@ def _write_data_day(store: LocalStore, day: dt.date, ratio: float | None) -> Non
 
 
 def _write_champion(store: LocalStore, slot: str, arm_id: str) -> None:
-    # `code_sha="a" * 40`, not the all-zero placeholder: `alpha-engine-config-
-    # I9847` (wave 2) validates every champion pointer this module reads
-    # through `crucible.models.ChampionPointerDocument`, whose
-    # `_code_sha_is_not_the_placeholder` validator (alpha-engine-config-
-    # I10506) refuses the placeholder this fixture wrote directly to the
-    # store (bypassing `crucible.champion.write_champion`'s own check) before
-    # this migration reached this reader.
+    # Not the all-zero sha: `ChampionPointerDocument` refuses that placeholder on read.
     pointer = ChampionPointer(
         slot=slot,
         arm_id=arm_id,
@@ -138,9 +124,8 @@ def _write_verdicts(
         )
 
 
-#: A perfectly rank-correlated cross-section (score and realized return agree
-#: on every ordering), sized above :data:`CROSS_SECTION_MIN_NAMES` so a date
-#: built from it always contributes an IC of ``+1.0``.
+#: Score and realized return agree on every ordering, with more than
+#: :data:`CROSS_SECTION_MIN_NAMES` names, so a date built from it has an IC of ``+1.0``.
 _PERFECT_RANK_SECTION: tuple[tuple[str, float, float], ...] = (
     ("AAA", 6.0, 0.060),
     ("BBB", 5.0, 0.050),
@@ -159,8 +144,7 @@ def _write_cross_sections_settled(
     ranks: tuple[tuple[str, float, float | None], ...] = _PERFECT_RANK_SECTION,
     horizon: int = 21,
 ) -> None:
-    """One `cross_section_settled.json` per day — the shape `experiment.grade`
-    writes via `crucible.slots.grading.settle_cross_section`."""
+    """One `cross_section_settled.json` per day, in the shape `experiment.grade` writes."""
     for day in days:
         document = {
             "schema_version": "cross_section_settled.v2",
@@ -188,10 +172,7 @@ class TestShape:
         assert document["schema_version"] == "attribution.v1"
 
     def test_plan_row_is_gone(self, tmp_path) -> None:
-        """alpha-engine-config-I9778: the indirection existed only because the
-        R/M rows disagreed with §4.5's wording. They no longer do — the row
-        name IS the wording now — so there is nothing left for the field to
-        carry."""
+        """The row name is the plan's wording, so no separate field carries it."""
         document, _ = build_attribution(_store(tmp_path), trading_day=DAY, now=NOW, run_id="R" * 26)
         for row in document["rows"]:
             assert "plan_row" not in row
@@ -219,8 +200,9 @@ class TestShape:
         assert "trader" in reasons["execution_shortfall_bps"]
 
     def test_the_execution_row_is_not_run_rather_than_absent(self, tmp_path) -> None:
-        """`alpha-engine-config-I10652`: with the trader switched off the row is
-        present, named, and N/A-NOT-RUN — never absent and never green."""
+        """With the trader off, the row is present and N/A-NOT-RUN, never missing and never
+        green.
+        """
         document, _ = build_attribution(_store(tmp_path), trading_day=DAY, now=NOW, run_id="R" * 26)
         execution = document["rows"][-1]
         assert execution["name"] == "execution_shortfall_bps"
@@ -256,18 +238,9 @@ class TestCoverageRow:
     def test_a_session_with_no_manifest_is_ABSENT_not_an_observation_of_zero(
         self, tmp_path
     ) -> None:
-        """The E4 reproduction, as a test.
+        """A session with no manifest is not a zero.
 
-        The shape this replaces appended 0.0 for each session with no
-        `data.daily` manifest and then reported ``n_samples = 5`` against
-        ``n_floor = 5``: one real observation cleared its own floor and
-        carried a `bootstrap-percentile-2000` interval over four imputed
-        zeros. Every assertion below is false under that shape — it produced
-        ``value 0.196``, ``n_samples 5``, ``ci [0.0, 0.588]``, ``RED``.
-
-        The value is now the mean over the session that ran, and it is the
-        *evidence* that the absences degrade: n against the full window's
-        floor, which is what keeps the row out of GREEN.
+        Counting absences as zeros would let one real observation clear a floor of five.
         """
         store = _store(tmp_path)
         _write_data_day(store, DAY, 1.0)
@@ -283,12 +256,7 @@ class TestCoverageRow:
         assert "ABSENT" in row["status_reason"]
 
     def test_a_partly_covered_window_can_never_read_green(self, tmp_path) -> None:
-        """The escape the zero-fill was defending against, closed by n.
-
-        Three perfect sessions of five is a perfect mean — and WATCH, because
-        n sits below the window's floor. The missing days cannot be made to
-        flatter the row.
-        """
+        """Three perfect sessions of five read WATCH, because n is below the window's floor."""
         store = _store(tmp_path)
         for day in SESSIONS[:3]:
             _write_data_day(store, day, 1.0)
@@ -299,8 +267,7 @@ class TestCoverageRow:
         assert row["status"] == "WATCH"
 
     def test_a_failed_data_run_covers_nothing_and_IS_a_sample(self, tmp_path) -> None:
-        """A layer that ran and covered nothing is a measurement of zero;
-        only a layer that never ran is an absence."""
+        """A run that covered nothing measured zero; only a run that never happened is absent."""
         store = _store(tmp_path)
 
         def boom(ctx):
@@ -317,9 +284,7 @@ class TestCoverageRow:
 
 
 class TestPortfolioAlphaRow:
-    """S: unchanged by I9778 — still `_slot_row`'s realized excess return,
-    reduced from `verdict.json`, because portfolio alpha is a claim about
-    what was actually earned, not a ranking to correlate."""
+    """S reports realized excess return from `verdict.json`: what was earned, not a ranking."""
 
     def test_the_champions_settled_verdicts_become_the_row(self, tmp_path) -> None:
         store = _store(tmp_path)
@@ -371,9 +336,7 @@ class TestPortfolioAlphaRow:
             build_attribution(store, trading_day=DAY, now=NOW, run_id="R" * 26)
 
     def test_a_below_floor_slot_folds_the_finding_into_the_row(self, tmp_path) -> None:
-        """`alpha-engine-config-I10636`: the row's own reason names the floor
-        breach rather than reporting a realized-return number as if the slot
-        were comparing anything."""
+        """The reason names the floor breach, so the row does not read as a real comparison."""
         from crucible.keys import arena_cycle_key
         from crucible.slots.cycle import MIN_ACTIVE_ARMS_FINDING_METRIC
 
@@ -435,12 +398,7 @@ class TestPortfolioAlphaRow:
         assert "min_active_arms" not in row["status_reason"]
 
     def test_an_arena_cycle_that_does_not_conform_raises_named(self, tmp_path) -> None:
-        """`alpha-engine-config-I9847` (wave 2): a cycle document missing the
-        fields a real writer always carries used to read `finding = None`
-        off a bare `.get()`, so this note went silent for a malformed cycle
-        exactly the way a healthy but below-floor slot does — the false-fine
-        `extra="forbid"` boundaries elsewhere in this migration exist to
-        refuse. It now raises, naming the document."""
+        """A malformed cycle raises by name; read leniently, it would look like a healthy slot."""
         from crucible.keys import arena_cycle_key
 
         store = _store(tmp_path)
@@ -459,10 +417,7 @@ class TestPortfolioAlphaRow:
 
 
 class TestRankICRow:
-    """R and M: reduced from `shadow.v2` settled cross-sections into a true
-    Spearman rank IC (alpha-engine-config-I9778), not the realized excess
-    return `signal_excess_return_r_ratio` used to carry under a `plan_row`
-    admitting the mismatch."""
+    """R and M report a Spearman rank IC from settled `shadow.v2` cross-sections."""
 
     def test_the_champions_settled_cross_sections_become_the_row(self, tmp_path) -> None:
         store = _store(tmp_path)
@@ -513,9 +468,7 @@ class TestRankICRow:
         assert "shadow.v2" in row["status_reason"]
 
     def test_a_date_below_the_names_floor_is_skipped_not_counted(self, tmp_path) -> None:
-        """§4.12/`CROSS_SECTION_MIN_NAMES`: a cross-section with too few
-        paired names contributes NO observation — it does not get counted as
-        a zero, and it does not get counted as a date at all."""
+        """A date with too few paired names is neither a zero nor a counted date."""
         store = _store(tmp_path)
         _write_champion(store, "r", ARM)
         thin = tuple(_PERFECT_RANK_SECTION[: CROSS_SECTION_MIN_NAMES - 1])
@@ -610,16 +563,10 @@ class TestRankICRow:
     def test_a_constant_ranker_date_does_not_clear_the_floor_it_carries_no_information(
         self, tmp_path
     ) -> None:
-        """`alpha-engine-config-I9778` review, finding 1, reproduced and closed.
+        """A date with a constant score adds no value and no count.
 
-        Five genuine dates alone sit below `RANK_IC_N_FLOOR` (6) and read
-        `WATCH`. Before the fix, adding a SIXTH date whose ranker emitted a
-        constant score — carrying zero information — was scored as a real
-        `ic=0.0` observation, pushed `n_samples` to 6, and cleared the floor
-        into `GREEN`. That is principle 7 inverted: a date with no data was
-        the thing that turned the row green. After the fix the degenerate
-        date contributes neither a value nor a count: `n_samples` stays 5
-        and the row stays out of GREEN.
+        Scored as `ic=0.0`, a sixth such date would lift five real ones over `RANK_IC_N_FLOOR`
+        into GREEN.
         """
         store = _store(tmp_path)
         _write_champion(store, "r", ARM)
@@ -638,8 +585,7 @@ class TestRankICRow:
         assert row["n_samples"] == 5
         assert row["status"] == "WATCH"
 
-        # Add a sixth date with a constant ranker score across every name —
-        # the "hard-zeroed feature column" shape the review demonstrated.
+        # The sixth date: one constant score across every name.
         constant_section = tuple(
             (ticker, 1.0, realized) for ticker, _score, realized in _PERFECT_RANK_SECTION
         )
@@ -686,26 +632,20 @@ class TestTheJob:
         assert complete["status"] == "OK"
 
     def test_the_run_publishes_its_llm_spend_against_the_declared_cap(self, tmp_path) -> None:
-        """§2 row 3: a cap nobody publishes a figure against is a cap nobody
-        is held to, and zero spend is a measurement, not a silence."""
+        """Spend is published against the cap even when it is zero."""
         _, manifest = self._run(tmp_path)
         spend = next(m for m in manifest["metrics"] if m["name"] == "llm_spend_usd")
         assert spend["value"] == 0.0
         assert spend["unit"] == "usd"
         assert spend["baseline"] == 5.00
         assert spend["status"] == "OK"
-        # `alpha-engine-config-I9823`: the manifest is where `Settings
-        # .llm_cap_usd_measured` now reaches a consumer — it was previously
-        # written only to `Settings.to_dict()`, which nothing in this
-        # package read.
+        # The manifest is the only place `Settings.llm_cap_usd_measured` reaches a reader.
         assert spend["cap_usd_measured"] is False
         pace = next(m for m in manifest["metrics"] if m["name"] == "llm_spend_pace_overrun_ratio")
         assert pace["value"] <= 0.0
 
     def test_the_console_renders_the_table_it_wrote(self, tmp_path) -> None:
-        """The one-line hook already existed: `build_page` reads
-        `report/{trading_day}/attribution.json`. Asserted rather than assumed —
-        a producer and a consumer agreeing about a key is the M0 contract."""
+        """`build_page` reads `report/{trading_day}/attribution.json`, the key this job writes."""
         from crucible.console.render import build_page, render_html
 
         store, _ = self._run(tmp_path)

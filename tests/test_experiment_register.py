@@ -1,13 +1,6 @@
-"""`experiment.register` — the derived registration stage.
+"""`experiment.register` registers every recipe the release declares, with no operator step.
 
-Normative source: `alpha-engine-config-I10927`. The defect, measured
-2026-09-16: `experiment.new` is not an arc stage and is scheduled nowhere, so
-the path from "a recipe is merged" to "an arm is scored" ran only when an
-operator typed it — ten recipes merged into `alpha-engine-config`'s strategy
-tree had never been registered, the U slot had graded the same three arms
-every cycle since 2026-09-12, and no surface anywhere said so.
-
-Every test below was seen failing before the code that makes it pass.
+Without it, a merged recipe is scored only after someone runs `experiment.new` by hand.
 """
 
 from __future__ import annotations
@@ -87,9 +80,9 @@ def seeded(tmp_path) -> LocalStore:
 
 class TestItRegistersWhatTheReleaseDeclares:
     def test_a_recipe_the_register_lacks_gains_a_row(self, tmp_path, seeded) -> None:
-        """The whole defect, as an assertion: two recipes are in the release's
-        tree and neither is in the register, so both must be in the register
-        after the stage runs — with no `--arm` and no operator."""
+        """Two recipes in the release and none in the register: both are registered, with no
+        `--arm`.
+        """
         assert not seeded.exists(arm_register_key("u"))
         _run(tmp_path)
         registered = {
@@ -132,8 +125,7 @@ class TestIdempotent:
         assert _manifest(seeded)["rows_out"] == 0
 
     def test_the_second_run_still_files_a_manifest(self, tmp_path, seeded) -> None:
-        """A quiet week is `ok` with a manifest, never an absent one — an
-        absent manifest past the deadline is the §4.6 absence page."""
+        """A quiet week is `ok` with a manifest; a missing one would page as absent."""
         _run(tmp_path)
         _run(tmp_path)
         assert _manifest(seeded)["status"] == "ok"
@@ -164,11 +156,9 @@ class TestTheManifestSaysWhatHappened:
 
 
 class TestARefusalIsRecordedAndDoesNotFailTheStage:
-    """`sota_directional_combine` is refused at registration BY RULING
-    (`alpha-engine-config-I10695`), and its three producible M siblings must
-    still register. The refusal reaches the manifest — as a rejection with a
-    reason and as an `unservable` MetricRecord — rather than being swallowed
-    or taking the slot down with it."""
+    """A refused arm reaches the manifest as a rejection and an `unservable` metric, and its
+    producible siblings still register.
+    """
 
     @staticmethod
     def _load_with_a_refusal(real_specs) -> RecipeLoad:
@@ -219,9 +209,9 @@ class TestARefusalIsRecordedAndDoesNotFailTheStage:
         assert any(m["status"] == "unservable" for m in manifest["metrics"])
 
     def test_the_rejection_reason_is_fitted_before_the_schema_refuses_it(self) -> None:
-        """`record_rejected` RAISES over 200 characters rather than
-        truncating, and the overflow costs the manifest every row count. The
-        job authors the string, so the job fits it."""
+        """`record_rejected` raises over 200 characters, which would cost the manifest every row
+        count.
+        """
         refusal = InputRefusal(
             arm="x" * 400, unresolvable=("y" * 400,), reason="unresolvable input"
         )
@@ -242,9 +232,7 @@ class TestDryRun:
 
 class TestItIsAnArcStageBeforeTheRun:
     def test_it_is_slot_scoped_and_runs_before_experiment_run(self) -> None:
-        """Derived from the deadline table, never asserted as a literal time:
-        the arm this stage registers is the arm `experiment.run` is supposed
-        to score, so it must be earlier or the first cycle scores nothing."""
+        """It must run before `experiment.run`, or the first cycle has no arm to score."""
         assert "experiment.register" in ARC_SLOT_JOBS
         stages = arc_stages(FRIDAY)
         latest_register = max(s.due_at for s in stages if s.job == "experiment.register")
@@ -256,10 +244,7 @@ class TestItIsAnArcStageBeforeTheRun:
         assert slots == [s.slot for s in arc_stages(FRIDAY) if s.job == "experiment.run"]
 
     def test_experiment_new_still_requires_its_arm(self) -> None:
-        """This stage is NOT a relaxation of `experiment.new --arm`
-        (`alpha-engine-config-I10696`): that flag stays required and that
-        job's meaning is unchanged. The deliberate act moved up a layer, to
-        the release pin — it was not removed."""
+        """This stage does not relax `experiment.new --arm`."""
         from crucible.cli import build_parser
 
         with pytest.raises(SystemExit):
@@ -270,18 +255,16 @@ class TestItIsAnArcStageBeforeTheRun:
 
 
 class TestTheGapIsGradeable:
-    """Deliverable 3. Until this clause existed, every reading that looked at
-    arms looked at the REGISTER, so an arm that never reached it was
-    invisible to all of them — the ten unregistered recipes were found by
-    diffing two listings by hand."""
+    """A recipe that never reached the register is invisible to anything that reads only the
+    register.
+    """
 
     @staticmethod
     def _clause(store: LocalStore, monkeypatch):
         from crucible import gate as gate_module
         from crucible.slots import dispatchable_slots
 
-        # One slot, so the reading is about the recipe/register join rather
-        # than about which slots happen to have entry points today.
+        # One slot, so the reading does not depend on which slots have entry points today.
         monkeypatch.setattr(
             "crucible.slots.dispatchable_slots", lambda: {"u": dispatchable_slots()["u"]}
         )
@@ -307,9 +290,9 @@ class TestTheGapIsGradeable:
     def test_an_edited_recipe_reads_red_against_its_superseded_row(
         self, tmp_path, seeded, monkeypatch
     ) -> None:
-        """The join is on ARM ID — the hash of the spec — because an edited
-        recipe is a NEW arm. Joining on the file name would read MET over a
-        register holding only the superseded version."""
+        """The join is on arm id, the hash of the spec, because an edited recipe is a new arm. A
+        join on file name would accept the superseded version.
+        """
         _run(tmp_path)
         _seed_tree(seeded, ("attractiveness", "attractiveness_blend", 11))
         clause = self._clause(seeded, monkeypatch)
@@ -319,9 +302,7 @@ class TestTheGapIsGradeable:
     def test_a_refused_recipe_is_named_but_is_not_a_gap(
         self, tmp_path, seeded, monkeypatch
     ) -> None:
-        """`sota_directional_combine` does not register BY RULING. A clause
-        that stayed red over a ruled outcome would be muted within a week,
-        and would then be red over nothing."""
+        """A clause that stayed red over an intended refusal would soon be ignored."""
         _run(tmp_path)
         real = load_registrable_recipes("u", store=seeded)
         monkeypatch.setattr(
@@ -379,17 +360,8 @@ spec:
 
 
 class TestTheSSlotIsReadAsOfTheReadDay:
-    """`alpha-engine-config-I11512`. An S recipe declares no `registered_at`,
-    and the loader stamps it — and consults the register at all — only when
-    it is handed a trading day. The clause handed it none, so every S recipe
-    refused and S read UNMET "unservable" whether or not its register
-    existed: a reading that could never turn MET. And while the M champion
-    pointer is absent S registers nothing BY RULING
-    (`alpha-engine-config-I11452`), which the clause graded as a gap.
-
-    Measured 2026-09-24 on `gates/phase3/2026-09-23/gate.json`: UNMET naming
-    `stock_registry` and `stock_registry_sqrt_impact` as refused for want of
-    a `registered_at`, with `champions/m/current.json` absent.
+    """S recipes get `registered_at` from the loader, which needs a trading day; with none, every S
+    recipe is refused. While the M champion pointer is absent, S registers nothing by design.
     """
 
     ARMS = ("stock_registry", "stock_registry_sqrt_impact")
@@ -444,8 +416,7 @@ class TestTheSSlotIsReadAsOfTheReadDay:
         assert champion_key("m") in clause.evidence
 
     def test_the_wait_ends_with_the_absence(self, s_tree, monkeypatch) -> None:
-        """Once the M pointer exists, an unregistered S recipe is a gap like
-        any other — the exclusion is not a standing pass for S."""
+        """Once the M pointer exists, an unregistered S recipe is a gap like any other."""
         self._seat_m_champion(s_tree)
         clause = self._clause(s_tree, monkeypatch)
         assert not clause.met and not clause.unmeasurable
@@ -453,9 +424,9 @@ class TestTheSSlotIsReadAsOfTheReadDay:
         assert "awaiting" not in clause.detail
 
     def test_a_registered_s_arm_reads_registered(self, s_tree, monkeypatch) -> None:
-        """The reading that could never turn MET. Loaded with no day, both
-        recipes refused and the clause read UNMET over a register holding
-        both of them."""
+        """Loaded with no day, the clause would read UNMET over a register that holds both
+        recipes.
+        """
         self._seat_m_champion(s_tree)
         self._register_s(s_tree, *self.ARMS)
         clause = self._clause(s_tree, monkeypatch)
@@ -471,9 +442,7 @@ class TestTheSSlotIsReadAsOfTheReadDay:
         assert "s:stock_registry is declared" not in clause.detail
 
     def test_an_unreadable_pointer_is_unmeasurable_never_a_wait(self, s_tree, monkeypatch) -> None:
-        """Whether S's unregistered recipes are a gap or a ruled wait is
-        unknown when the pointer cannot be read, and an unknown never grades
-        MET."""
+        """An unreadable pointer cannot tell a gap from an intended wait, so it never grades MET."""
         real_exists = LocalStore.exists
 
         def denied(self, key):
@@ -488,17 +457,8 @@ class TestTheSSlotIsReadAsOfTheReadDay:
 
 
 class TestASlotWhereNothingIsRegistrableDoesNotStopTheArc:
-    """`crucible.weekly.run_arc` stops at the FIRST stage that raises, and
-    `experiment.register` runs at 11:00 — ahead of `experiment.run`,
-    `experiment.grade`, `promote`, `report`, `console` and `explain`.
-
-    S refuses every recipe outside a cycle BY DESIGN: an S arm declares no
-    `registered_at`, and `experiment.run --slot s` stamps it from the first
-    run that registers the arm. Measured against the live store on
-    2026-09-17, `experiment.register --slot s` raised `SlotUnservableError`
-    uncaught — which on 2026-09-19 would have taken the whole Saturday arc
-    down over a slot behaving exactly as designed, including the producer
-    phase 1's `explain_walks_a_verdict` depends on.
+    """`run_arc` stops at the first stage that raises, and S refuses every recipe outside a cycle by
+    design, so an uncaught `SlotUnservableError` would take down the whole arc.
     """
 
     def test_it_files_a_reading_instead_of_raising(self, tmp_path, monkeypatch) -> None:
@@ -535,11 +495,8 @@ class TestASlotWhereNothingIsRegistrableDoesNotStopTheArc:
         assert "did not fail the arc" in coverage[-1]["status_reason"]
 
     def test_the_refusals_are_read_structured_not_off_the_message(self) -> None:
-        """`SlotUnservableError.args[0]` is the FORMATTED message, and
-        iterating a str yields characters — one rejection per character, a
-        reading-shaped artifact containing nothing that `record_rejected`
-        raises over at 200. The structured `.refusals` field is what carries
-        the arms.
+        """`SlotUnservableError.args[0]` is a string; iterating it would record one rejection per
+        character.
         """
         from crucible.slots.inputs import InputRefusal, SlotUnservableError
         from crucible.track_a import _refusals_from

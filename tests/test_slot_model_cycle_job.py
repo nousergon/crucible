@@ -1,19 +1,7 @@
 """The M cycle job: `experiment.run --slot m` and `experiment.grade --slot m`.
 
-`alpha-engine-config-I9957`. Until this job existed `crucible/slots/model.py`
-was reachable only from `tests/`: `load_model_recipes` had no production
-caller, so `SlotRecipes.refusal_metrics` — one `unservable` row per refused
-arm — landed on no manifest a scheduled run ever wrote, and a standing
-refusal was a fact nobody was shown.
-
-Every test here drives the REAL path: a real feature layer on disk, the real
-loader, the real `crucible.runner.run_job` wrapper, and the real manifest
-written to a real store. The tracker's closes-when is a property of a written
-`run.json`, and a test that asserted a call site instead would pass on a job
-whose rows reached nothing — which is the defect one frame further out.
-
-Dates are fixed literals off a pinned session axis, never `today` arithmetic
-(AGENTS.md test discipline).
+Every test drives the real path (feature layer, loader, `run_job`, manifest), because the claim
+is about what a written `run.json` holds.
 """
 
 from __future__ import annotations
@@ -63,19 +51,15 @@ from crucible.slots.model import (
 )
 from crucible.store import LocalStore
 
-#: Real names from `crucible.features.CATALOG`. A fixture catalogue would let
-#: a registration check pass against a registry production never sees.
+#: Real names from `crucible.features.CATALOG`, so registration is checked against production's.
 BASE_COLUMN = "momentum_20d_zscore"
 SECOND_COLUMN = "volatility_20d_ratio"
 
-#: A pinned start session and the count needed for a 10-session training
-#: window plus a 2-session label horizon plus room to settle at grade time.
+#: Enough sessions for a 10-session training window, a 2-session label horizon and settlement.
 _START = dt.date(2026, 6, 1)
 _SESSIONS = 60
-#: Twelve names, not eight: an M shadow selects `M_SELECTION_TOP_N` = 10, and
-#: the slot's controls are count-matched to it (`_control_top_n`), so a
-#: population smaller than the selection makes the CONTROL refuse rather than
-#: the arm — a fixture that could never exercise the grader it is checking.
+#: Twelve names, because an M shadow selects `M_SELECTION_TOP_N` = 10 and the controls match that
+#: count. With a smaller population the control would refuse, not the arm.
 _NAMES = (
     "AAA",
     "BBB",
@@ -93,12 +77,7 @@ _NAMES = (
 
 
 def _sessions() -> tuple[str, ...]:
-    """Real NYSE sessions, so a produce date is never refused as a non-session.
-
-    Taken from `crucible.calendar`, not from `weekday() < 5`: 2026-07-03 is a
-    closed weekday and an axis that carried it would make every date literal
-    below name a day the market did not trade.
-    """
+    """Real NYSE sessions from `crucible.calendar`, because a weekday can be a market holiday."""
     days: list[str] = []
     day = _START
     while len(days) < _SESSIONS:
@@ -109,16 +88,14 @@ def _sessions() -> tuple[str, ...]:
 
 
 SESSIONS = _sessions()
-#: The produce/grade date used by every test that needs one artifact deep
-#: enough to train on and shallow enough to leave sessions unsettled.
+#: Deep enough to train on, and early enough to leave sessions unsettled.
 RUN_DAY = SESSIONS[45]
 
-#: The sessions a stacked arm needs its base to have already predicted:
-#: `min_trading_days + label_horizon` rows, plus the anchor.
+#: The sessions that a stacked arm needs its base to have predicted: `min_trading_days +
+#: label_horizon` rows, plus the anchor.
 WARMUP = SESSIONS[32:46]
 
-#: The last session the whole slot produced for, so every arm — the stack
-#: included — has a panel at grade time and a settled shadow behind it.
+#: The last session that the whole slot produced for, so every arm has a panel and a settled shadow.
 GRADE_DAY = SESSIONS[51]
 
 
@@ -132,11 +109,8 @@ def store(tmp_path):
 def stationary_store(tmp_path):
     """The same store over a constant-volatility random walk.
 
-    `store`'s closes are a linear trend plus fixed-size noise, so a return's
-    variance shrinks as the price level rises — a real heteroskedasticity a
-    std estimated on the early window correctly fails to describe later
-    (`alpha-engine-config-I11791`). A test asserting that a CALIBRATED arm
-    stays eligible needs a label whose noise does not move under it.
+    In `store`, the variance of returns shrinks as prices rise, so a std estimated early is wrong
+    later. A calibrated arm can stay eligible only on a label whose noise does not change.
     """
     return _build_store(tmp_path, stationary=True)
 
@@ -210,11 +184,9 @@ class _Settings:
 
 @pytest.fixture
 def strategy(tmp_path):
-    """`base`, `stacked` (consuming `predictions[base]`), and one REFUSED arm.
+    """`base`, `stacked` (which uses `predictions[base]`), and one refused arm.
 
-    `refused_leg` declares a `predictions[...]` input naming an arm this slot
-    does not carry — the live shape of `sota_directional_combine`, whose two
-    legs are unregisterable until phase 5.
+    `refused_leg` names an input arm that this slot does not carry.
     """
     arms = tmp_path / "strategy" / "arms" / SLOT
     _write_recipe(arms, "base", features=[BASE_COLUMN])
@@ -241,13 +213,9 @@ def _manifest(store, job, day):
 
 
 def _warm_the_base(store, settings):
-    """Run `base` alone over the sessions the stacked arm's window covers.
+    """Run `base` alone over the sessions that the stacked arm's window covers.
 
-    A stacked arm reads its base's prediction on EVERY row of its training
-    window, so it cannot produce until the base has actually run that many
-    cycles. Nothing here is a shortcut: each of these is the real produce job
-    for one real session, which is exactly how the history accumulates in
-    production.
+    A stacked arm reads its base's prediction on every training row, so the base must run first.
     """
     for day in WARMUP:
         _run_produce(store, settings, day=day, arm_name="base")
@@ -283,9 +251,9 @@ class TestTheRefusalRowReachesARealManifest:
     def test_the_shadow_and_the_predictions_artifact_rank_the_same_session(
         self, store, strategy
     ) -> None:
-        """One `predict_cross_section` call feeds both writes, so the artifact
-        a stacked arm trains on and the shadow the arena scores can never be
-        two different rankings of one day."""
+        """One `predict_cross_section` call feeds both writes, so they cannot rank a day
+        differently.
+        """
         _warm_the_base(store, strategy)
         _, result = _run_produce(store, strategy)
         arm_id = result["arms"][0]
@@ -327,12 +295,7 @@ class TestTheUnservableSlotPagesEndToEnd:
 
 
 class TestRegistrationCarriesADeclaredLineage:
-    """A recipe's `supersedes` and a register row's `supersedes` are two facts.
-
-    Conflating them broke the M slot outright the first time a real call was
-    made: `directional_combine_residual_stack` supersedes a sibling that is
-    refused until phase 5, so its parent has no register row and never will.
-    """
+    """A recipe can supersede a sibling that is refused and so has no register row."""
 
     def _loaded(self, tmp_path, *, supersedes):
         arms = tmp_path / "lineage" / "arms" / SLOT
@@ -369,9 +332,7 @@ class TestRegistrationCarriesADeclaredLineage:
 
 class TestBaseArmsProduceBeforeTheArmsThatStackOnThem:
     def test_the_stacked_arm_reads_a_prediction_written_this_cycle(self, store, strategy) -> None:
-        """Produced in file-name order the stack would refuse on the one
-        session it could have been satisfied: `base`'s artifact for today does
-        not exist until `base` has run."""
+        """In file-name order the stack could run before `base` has written today's prediction."""
         _warm_the_base(store, strategy)
         _, result = _run_produce(store, strategy)
         assert len(result["arms"]) == 2
@@ -421,11 +382,9 @@ class TestTheLoaderReadsTheStoreAsWellAsACheckout:
 
 
 class TestGradeRunsTheSharedEngine:
-    """`crucible.slots.cycle.run_grade`, unchanged, over M's own recipe set.
+    """M is graded by `crucible.slots.cycle.run_grade`, not by a second copy of the grader.
 
-    `load_arm_specs` refuses slot `m` by name, so the specs are supplied. A
-    second copy of the grader for one slot is the four-drifting-
-    implementations shape v2 exists to remove.
+    `load_arm_specs` refuses slot `m` by name, so the specs are supplied.
     """
 
     def _produce_a_series(self, store, strategy):
@@ -502,21 +461,11 @@ class TestGradeRunsTheSharedEngine:
         assert any(m["name"] == ARM_REFUSED_METRIC for m in document["metrics"])
 
     def test_the_veto_reaches_a_real_verdict_on_a_replayed_cycle(self, store, strategy) -> None:
-        """`alpha-engine-config-I10680`, on the real job over a real store.
+        """The unstacked arm reaches a real verdict. Only the stacked arm, whose base has too short
+        a history, reads `insufficient`.
 
-        Three of the veto's four inputs had no producer, so EVERY arm on
-        EVERY cycle read `insufficient` and the M slot could never serve. Now
-        the unstacked arm reaches a real verdict off 30+ settled out-of-sample
-        decision dates, and `insufficient` is left only for the stacked arm,
-        whose base has not published a panel that deep — a short window, which
-        the artifact states rather than leaving to be inferred.
-
-        The fixture's features are drawn independently of the label, so the
-        verdict on the unstacked arm is `veto`: a model with no edge has a
-        sub-coin-flip hit rate and names nothing it can serve. That is the
-        gate working, not the producer failing — `TestTheVetoProducers` in
-        `tests/test_slot_model.py` asserts the `pass` side on a panel with a
-        planted edge.
+        The features have no edge, so the verdict is `veto`. `tests/test_slot_model.py` covers
+        `pass`.
         """
         self._produce_a_series(store, strategy)
         _, result = self._grade(store, strategy, GRADE_DAY)
@@ -569,14 +518,8 @@ class TestGradeRunsTheSharedEngine:
 
 
 class TestAnArmWithNoCrossSectionForTheDayCannotTakeThePointer:
-    """2026-10-05: the 2026-10-02 shape, on the real grade job.
-
-    `m:v3meta_stack:1bb8d3646649` was refused by that day's `experiment.run[m]`
-    and wrote no `arm_predictions` for the session, yet had a long paired
-    history — and an arm with NO serving precondition is one the engine reads
-    as eligible, so `promote` seated it over a feed naming the old champion.
-    Here the stacked arm's cross-section for the graded day is removed after
-    a real produce run, which is exactly the store that day left behind.
+    """An arm that wrote no predictions for the graded day must not be promoted on its long history.
+    The stacked arm's cross-section is removed after a real produce run.
     """
 
     def _graded(self, store, strategy, *, remove_stacked: bool):
@@ -630,14 +573,10 @@ class TestAnArmWithNoCrossSectionForTheDayCannotTakeThePointer:
 
 
 class TestAnUnsignedArmIsGradedButCannotTakeThePointer:
-    """2026-10-14: the 2026-10-09 weekly arc's shape, on the real grade job.
+    """An arm fitted to `abs_forward_return` predicts size, not direction.
 
-    Replaying that arc, the engine chose `m:v3meta_volatility_head:...` — a
-    magnitude head fitted to `abs_forward_return` — as the evidence winner,
-    and only `promote`'s write-side witness refused it, failing the whole
-    stage. The `signed_target` serving precondition puts that refusal into
-    the DECISION: the head is still graded and scored, and it is named in
-    `decision.ineligible` and on the manifest.
+    It is still graded, but the decision names it ineligible. Otherwise it could win on evidence
+    and fail the whole promote stage.
     """
 
     def _graded(self, store, tmp_path):
@@ -702,13 +641,8 @@ class TestAnUnsignedArmIsGradedButCannotTakeThePointer:
 
 
 class TestAMiscalibratedStdIsIneligibleToServe:
-    """`alpha-engine-config-I11791`, on the real grade job over a real store.
-
-    The calibration reading is a SERVING precondition beside the §5.3 veto,
-    so the engine itself bars a miscalibrated arm from the pointer. The veto
-    is forced to `pass` here so the calibration is the only gate under test:
-    the fixture's features carry no edge, and with the veto live the arm
-    would be ineligible for a reason this class is not about.
+    """A miscalibrated std bars an arm from the pointer. The veto is forced to `pass` so that
+    calibration is the only gate under test.
     """
 
     def _graded(self, store, strategy, monkeypatch, *, shrink: float):
@@ -771,9 +705,9 @@ class TestAMiscalibratedStdIsIneligibleToServe:
 
 class TestTheOutOfSampleClockStartsOnASession:
     def test_a_recipe_registered_on_a_non_session_is_refused(self) -> None:
-        """`ModelRecipe` checks the field is an ISO date and stops there; a
-        date and a session are two different claims, and every ladder rung is
-        counted from this one."""
+        """`ModelRecipe` checks only that the field is an ISO date, and the clock counts sessions
+        from it.
+        """
         from crucible.calendar import NonTradingDayKeyError
         from crucible.slots.model import CPCVSpec, EstimatorSpec, TrainingWindowSpec
 
@@ -793,9 +727,7 @@ class TestTheOutOfSampleClockStartsOnASession:
 
 class TestTheIdIsTheRecipesOwn:
     def test_the_adapter_never_re_derives_an_arm_id(self, tmp_path) -> None:
-        """Wrapping a `ModelRecipe` in a real `ArmSpec` would hash
-        `ranker`/`params` and give one arm two identities — the register, the
-        shadows and the series would each speak about a different one."""
+        """Hashing a `ModelRecipe` again as an `ArmSpec` would give one arm two identities."""
         arms = tmp_path / "id" / "arms" / SLOT
         _write_recipe(arms, "base", features=[BASE_COLUMN])
         loaded = load_model_recipes(arms)
@@ -806,9 +738,9 @@ class TestTheIdIsTheRecipesOwn:
 
 class TestExperimentNewRegistersTheMSlot:
     def test_the_command_no_longer_refuses_m_by_name(self, store, strategy, capsys) -> None:
-        """`experiment.new --slot m` was broken for the whole life of the
-        command: it reached `load_arm_specs`, failed on a missing `ranker`,
-        and read as a malformed recipe tree."""
+        """`experiment.new --slot m` must not reach `load_arm_specs`, which would fail on a missing
+        `ranker`.
+        """
         import argparse
 
         from crucible.track_a import _recipes_for_registration
@@ -820,13 +752,7 @@ class TestExperimentNewRegistersTheMSlot:
         assert "refused_leg" in capsys.readouterr().out
 
     def test_load_arm_specs_still_refuses_s_by_name(self, store) -> None:
-        """`_recipes_for_registration` no longer reaches this refusal for `s`
-        (`alpha-engine-config-I10512`: it dispatches `s` to
-        `load_strategy_slot` before `load_arm_specs` is ever asked for it),
-        but `load_arm_specs` itself still refuses slot `s` BY NAME — it
-        serves U and R only — and that refusal is exercised here directly,
-        at the loader, rather than through a caller that no longer reaches
-        it."""
+        """Tested on the loader itself, because no caller reaches this refusal for `s`."""
         from crucible.slots.arms import ForeignRecipeSchemaError, load_arm_specs
 
         with pytest.raises(ForeignRecipeSchemaError):
@@ -835,10 +761,9 @@ class TestExperimentNewRegistersTheMSlot:
 
 class TestRefusalMetricsAreRecordedBeforeAnyFittingWork:
     def test_a_run_that_raises_later_still_carries_every_refusal(self, store, tmp_path) -> None:
-        """Order matters: the rows are recorded before any fitting, so they
-        reach the manifest whether the rest of the run succeeds or raises.
-        Here the fit is impossible — the declared window exceeds the sessions
-        the layer carries — and the refusal row is on the failed manifest."""
+        """Refusals are recorded before any fitting. Here the fit is impossible, because the window
+        exceeds the sessions, and the failed manifest still has the row.
+        """
         arms = tmp_path / "deep" / "arms" / SLOT
         _write_recipe(arms, "base", features=[BASE_COLUMN], min_days=5000)
         _write_recipe(arms, "refused_leg", features=[BASE_COLUMN], inputs=["predictions[gone]"])
@@ -851,29 +776,21 @@ class TestRefusalMetricsAreRecordedBeforeAnyFittingWork:
 
 class TestTheSlotRecipesRefusalMetricNamesTheSlot:
     def test_the_two_metric_names_are_one_literal(self) -> None:
-        """`crucible.slots.cycle` restates the name rather than importing it,
-        because importing this module would pull the fitting stack onto the
-        U/R path. The two must stay equal."""
+        """`crucible.slots.cycle` restates the name, because importing it would pull the fitting
+        stack onto the U and R path.
+        """
         from crucible.slots.cycle import ARM_REFUSED_METRIC as CYCLE_NAME
 
         assert CYCLE_NAME == ARM_REFUSED_METRIC
 
     def test_an_empty_slot_is_absence_and_not_unservable(self) -> None:
-        """A directory nobody has written an arm for registers nothing and
-        refuses nothing; calling that `unservable` would page for a condition
-        `crucible.alerts` already owns."""
+        """An empty slot refuses nothing. `crucible.alerts` already covers its absence."""
         assert SlotRecipes(registered=()).unservable is False
 
 
 class TestAStackedArmWaitsForItsBaseWithoutTakingTheSlotDown:
-    """The per-arm warm-up refusal, made to fire on both jobs.
-
-    A stacked arm reads its base's prediction on every row of its training
-    window, which is unsatisfiable by construction on the base arm's first
-    `min_trading_days` cycles. Left slot-wide it makes the whole M slot
-    unproducible for as long as any stacked arm is filed — and one is, under
-    Brian's `alpha-engine-config-I9808` ruling (b). This is the same blast
-    radius `alpha-engine-config-I9955` removed one layer in, at registration.
+    """A stacked arm always refuses during its base's first `min_trading_days` cycles. That must
+    cost only the arm, not the slot.
     """
 
     def test_a_cold_slot_produces_its_base_and_refuses_the_stack_by_name(
@@ -942,15 +859,10 @@ class TestAStackedArmWaitsForItsBaseWithoutTakingTheSlotDown:
 
 
 class TestTheIncumbentsMetricsComeFromThePointer:
-    """`_baseline_serving_metrics`: the champion's own cross-section, or `{}`.
+    """`_baseline_serving_metrics` returns the champion's own cross-section, or `{}`.
 
-    `{}` is not a neutral default — every dispersion rule is a RATIO against
-    the incumbent, so an absent one makes the veto `insufficient` rather than
-    a pass. The second return value is whether a champion EXISTS, which is a
-    different question and carries a different reading
-    (`alpha-engine-config-I10680`): no champion at all makes the dispersion
-    family `inapplicable`, while a champion whose cross-section is missing
-    keeps it `uncomputable`.
+    Its second value says whether a champion exists. Without one the dispersion rules are
+    `inapplicable`. With one that has no cross-section they are `uncomputable`.
     """
 
     def _grade_at(self, store, strategy, day):
@@ -966,9 +878,9 @@ class TestTheIncumbentsMetricsComeFromThePointer:
         return result
 
     def test_a_champion_pointer_supplies_the_dispersion_denominator(self, store, strategy) -> None:
-        """A champion NOT graded this cycle still supplies its `alpha_stdev`
-        off the cross-section it published — and nothing else, so the veto
-        reads `insufficient` rather than comparing two constructions."""
+        """A champion not graded this cycle supplies only its `alpha_stdev`, so the veto is
+        `insufficient`.
+        """
         from crucible.keys import champion_key
         from crucible.slots.model import _baseline_serving_metrics, _champion_arm
 
@@ -991,9 +903,7 @@ class TestTheIncumbentsMetricsComeFromThePointer:
         assert metrics["alpha_stdev"] > 0.0
 
     def test_a_champion_graded_this_cycle_supplies_its_own_in_cycle_row(self, store) -> None:
-        """Policy §4: the ratio's numerator and denominator come off the same
-        producer over the same window, so the comparison is between two
-        models rather than between two constructions."""
+        """Both sides of the ratio come from the same producer over the same window."""
         from crucible.slots.model import _baseline_serving_metrics
 
         row = {"alpha_stdev": 0.02, "stdev_p_up": 0.05}
@@ -1009,12 +919,10 @@ class TestTheIncumbentsMetricsComeFromThePointer:
     def test_a_pointer_to_an_arm_that_did_not_predict_today_supplies_nothing(
         self, store, strategy
     ) -> None:
-        """Absent, never fabricated: a stale dispersion figure would let a
-        collapsed candidate clear a ratio against a day it never ran.
+        """A stale figure could let a collapsed candidate pass.
 
-        `has_incumbent` stays TRUE — the champion exists, it just cannot be
-        measured, and reading that as "no champion" would let a candidate walk
-        past the dispersion family on the absolute rules alone."""
+        `has_incumbent` stays true, or the candidate would skip the dispersion rules.
+        """
         from crucible.keys import champion_key
         from crucible.slots.model import _baseline_serving_metrics
 
@@ -1041,10 +949,7 @@ class TestAnUnmeasurableCpcvCarriesNoNumber:
     def test_the_row_omits_value_and_unit_rather_than_reporting_a_zero(
         self, store, tmp_path
     ) -> None:
-        """`unmeasurable` is a first-class status (plan §7). A number beside
-        it would be read as a measurement nobody made — and `CPCVResult.
-        mean_ic` refuses to be read at all in that state, which is what
-        surfaced this."""
+        """A number beside `unmeasurable` would read as a measurement that nobody made."""
         arms = tmp_path / "thin" / "arms" / SLOT
         _write_recipe(arms, "base", features=[BASE_COLUMN])
         settings = _Settings(tmp_path / "thin")
@@ -1073,14 +978,9 @@ class TestAnUnmeasurableCpcvCarriesNoNumber:
 
 
 class TestTheProduceJobServesTheTrader:
-    """The SERVING half of `experiment.run --slot m`: the second document of
-    the trader contract, `predictions/{trading_day}.json`
-    (`alpha-engine-config-I10129`).
+    """`experiment.run --slot m` also writes `predictions/{trading_day}.json` for the trader.
 
-    `crucible/keys.py` named that key from `crucible-PR207` and nothing wrote
-    it, so the harness could hold a valid, attested M champion and serve the
-    trader nothing with no surface saying so. These are the two readings that
-    distinguish "no feed is owed" from "a feed is owed and absent".
+    The manifest must tell "no feed is owed" from "a feed is owed and absent".
     """
 
     def _seat_champion(self, store, arm_id, *, day, status="ok"):
@@ -1132,8 +1032,7 @@ class TestTheProduceJobServesTheTrader:
 
         feed = read_predictions_feed(store, RUN_DAY)
         assert feed.champion == arm_id
-        # The republication property: the trader's numbers ARE the arm's own
-        # artifact, not a fourth derivation of the same fit.
+        # The trader's numbers are the arm's own artifact, not a second derivation.
         assert feed.source_key == arm_predictions_key(arm_id, RUN_DAY)
         assert (
             feed.predicted_alpha
@@ -1161,14 +1060,12 @@ class TestTheProduceJobServesTheTrader:
 
 
 class TestTheCompletenessRecordReachesARealManifest:
-    """`alpha-engine-config-I10688`. The record is only real if a scheduled
-    run writes it: a completeness record the produce job computes and drops is
-    the same silence the excluded rows would have had."""
+    """A completeness record that the produce job computes and drops would hide the excluded
+    rows.
+    """
 
     def test_a_clean_cycle_records_a_zero_exclusion_reading(self, store, strategy) -> None:
-        """Principle 7: absence is not green. A cycle that excluded nothing
-        must still SAY so — a missing row and a zero row must not render
-        alike."""
+        """A missing row and a zero row must not look alike."""
         _warm_the_base(store, strategy)
         _run_produce(store, strategy)
         document = _manifest(store, "experiment.run", RUN_DAY)
@@ -1231,28 +1128,10 @@ class TestTheCompletenessRecordReachesARealManifest:
 
 
 class TestAPureStackerDoesNotEndTheSlot:
-    """`alpha-engine-config-I11021`, on the real job over a real store.
+    """An arm with no features and only `predictions[...]` inputs is valid and must grade.
 
-    Measured in production 2026-09-17, run `35273950392`,
-    `experiment.grade --slot m --date 2026-09-09`, release `947f2c0`::
-
-        ValueError: panel() needs at least one column; a panel of no features
-        would train an arm on an empty design matrix at model.py:797
-
-    `status: failed` for the WHOLE M slot, after three of its arms had already
-    been scored. The arm that raised is `v3meta_stack` — `features: []` plus
-    two `predictions[...]` inputs, the canonical pure meta-learner shape that
-    `alpha-engine-config-I9821` had already established is a real, intended
-    arm and corrected `ModelRecipe.__post_init__` to admit. The correction was
-    never made one frame down, in `design_panel`, which still handed `()` to
-    `FeatureLayerSource.panel()`.
-
-    Two properties, and they are different properties. The first is that a
-    pure stacker GRADES — refusing it would be wrong, because it is
-    producible. The second is the class: when one arm's own inputs do refuse
-    it, the refusal is TYPED, named on the manifest, and costs the slot
-    nothing, which is `alpha-engine-config-I10927`'s "a slot with nothing
-    registrable must not stop the arc" applied at the arm level.
+    When one arm's own inputs do refuse it, the manifest names it and the rest of the slot
+    grades.
     """
 
     @pytest.fixture
@@ -1305,10 +1184,9 @@ class TestAPureStackerDoesNotEndTheSlot:
     def test_one_arms_unusable_input_costs_the_slot_nothing(
         self, store, cold_stack_strategy
     ) -> None:
-        """The CLASS. The stacker's window reaches further back than `base`
-        has run, so its input does not exist — a per-arm refusal. The slot
-        still grades `base`, and the stacker is named on the manifest as
-        `unservable` rather than reading as an arm that scored badly."""
+        """The stacker's window starts before `base` first ran, so its input does not exist. It is
+        named `unservable`, and `base` still grades.
+        """
         for day in [*WARMUP, *SESSIONS[46:52]]:
             _run_produce(store, cold_stack_strategy, day=day, arm_name="base")
         self._grade(store, cold_stack_strategy, GRADE_DAY)
@@ -1324,9 +1202,9 @@ class TestAPureStackerDoesNotEndTheSlot:
         assert refusals[0]["value"] > 0, "a refusal row naming no input is unactionable"
 
     def test_the_layer_itself_still_refuses_a_read_that_names_nothing(self, store) -> None:
-        """`label_panel` is not an opt-out of `panel`'s guard. A caller that
-        resolved no columns still gets the refusal; the featureless read has
-        its own name, and it carries the date axis and the label."""
+        """`label_panel` is the featureless read. `panel` still refuses a caller that resolved no
+        columns.
+        """
         source = FeatureLayerSource(store=store)
         with pytest.raises(ValueError, match="at least one column"):
             source.panel(trading_day=RUN_DAY, columns=())
@@ -1340,26 +1218,16 @@ class TestAPureStackerDoesNotEndTheSlot:
 
 
 class TestAnArmRegisteredAfterTheGradedDay:
-    """`alpha-engine-config-I11037`: a historical grade with a later arm.
+    """A grade for a past day must exclude an arm registered later, not fail on it.
 
-    Measured in production 2026-09-17: `experiment.grade --slot m --date
-    2026-09-09` raised `end_date 2026-09-09 precedes start_date 2026-09-14`,
-    because `v3meta_momentum_head` was registered on 2026-09-14 and the slot
-    grade tried to age it on a day it did not exist. The library half
-    (`nousergon-lib-PR425`, `alpha-engine-config-I11084`) excludes such an arm
-    from the cycle; these tests pin the crucible half on the REAL job over a
-    real store: the day still grades, the other arms still score, and the
-    excluded arm is NAMED — on the manifest, not only inside the artifact —
-    with its reason and both dates. Then the two sibling loops the issue
-    names: `experiment.run` for that day, and `promote` acting on it.
+    The other arms still score, and the manifest names the excluded arm with its reason and both
+    dates.
     """
 
     LATE_DAY = SESSIONS[55]
 
     def _register_late_arm(self, store, strategy) -> str:
-        """Produce the slot's history, then file `late` on a day AFTER
-        `GRADE_DAY` — the production order: the arm is registered today, and
-        the grade that has to exclude it is for a day before today."""
+        """Produce the slot's history, then file `late` on a day after `GRADE_DAY`."""
         _warm_the_base(store, strategy)
         for day in SESSIONS[46:52]:
             _run_produce(store, strategy, day=day)
@@ -1440,9 +1308,7 @@ class TestAnArmRegisteredAfterTheGradedDay:
         assert row["value"] == 0.0
 
     def test_experiment_run_for_the_past_day_does_not_raise(self, store, strategy) -> None:
-        """Sibling loop 1. A produce for a day before an arm's registration
-        is a BACKFILL — the path that feeds the historical grade — and it
-        still runs clean with the later arm in the register."""
+        """A backfill for a past day runs clean with the later arm in the register."""
         self._register_late_arm(store, strategy)
         day = SESSIONS[53]
         _run_produce(store, strategy, day=day)
@@ -1452,10 +1318,7 @@ class TestAnArmRegisteredAfterTheGradedDay:
     def test_promote_reads_the_past_day_without_the_absent_arms_series(
         self, store, strategy
     ) -> None:
-        """Sibling loop 2. `experiment.grade` wrote no series for an arm the
-        day's cycle excluded, and `promote`'s loader used to demand one for
-        every arm in the register — so it raised `KeyError: ... registered
-        in slot 'm' but has no series` for every historical day."""
+        """The excluded arm has no series, and `promote` must not demand one for it."""
         late = self._register_late_arm(store, strategy)
         self._grade(store, strategy)
         inputs = load_slot_inputs(store, SLOT, as_of=GRADE_DAY)

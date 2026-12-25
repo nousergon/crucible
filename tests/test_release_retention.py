@@ -1,7 +1,6 @@
-"""alpha-engine-config-I9898: `crucible release.lock <sha>` — the repair job
-that applies Object Lock retention to a release published before I9787's
-write-time fix, against a fake S3 client, never a mock of
-`crucible.release_retention` itself.
+"""`crucible release.lock <sha>` applies Object Lock retention to a release published without it.
+
+Tested against a fake S3 client, never a mock of `crucible.release_retention`.
 """
 
 from __future__ import annotations
@@ -42,16 +41,7 @@ class _Paginator:
 
 
 class _FakeS3Client:
-    """Enough of boto3's S3 surface for `apply_release_retention` and for
-    `crucible.runner.run_job` to write its own manifest through the same
-    store — a real run against this fake exercises both, same as
-    `crucible.track_c`'s own handler tests do.
-
-    Deliberately separate from `tests/test_release_lock_sweep.py`'s fixture
-    of the same shape: that one has no `put_object`/`put_object_retention`
-    concept, and this one has no need for its race/malform/throttle
-    vocabulary — each fixture models exactly what its own module calls.
-    """
+    """The boto3 S3 calls `apply_release_retention` and the manifest write make."""
 
     def __init__(self) -> None:
         self.objects: dict[str, dict] = {}
@@ -97,10 +87,7 @@ class _FakeS3Client:
         return {}
 
     def put_object(self, **kw) -> dict:
-        # The manifest writer's own call — `S3Store.put_bytes`. Recorded so
-        # a test can assert the manifest landed, never inspected for lock
-        # kwargs (this fake's `put_object_retention` is the only place those
-        # are asserted).
+        # `S3Store.put_bytes`, recorded so a test can see that the manifest landed.
         key = kw["Key"]
         self.blobs[key] = kw["Body"]
         self.objects.setdefault(key, {"LastModified": _PUBLISHED_AT})
@@ -187,8 +174,7 @@ class TestApplyReleaseRetention:
         assert len(client.put_object_retention_calls) == 2
         target = _PUBLISHED_AT + RELEASE_OBJECT_LOCK_RETENTION
         for call in client.put_object_retention_calls:
-            # Extended in place under the SAME mode already on the object —
-            # never substituted for a fresh target mode.
+            # Extended under the mode the object already has.
             assert call["Retention"]["Mode"] == "GOVERNANCE"
             assert call["Retention"]["RetainUntilDate"] == target
         for r in results:
@@ -196,8 +182,7 @@ class TestApplyReleaseRetention:
             assert r.after_retain_until == target.isoformat()
 
     def test_never_shortens_a_compliance_lock_and_preserves_its_mode(self) -> None:
-        """A COMPLIANCE-mode object that already exceeds the target is left
-        alone — same `unchanged` path GOVERNANCE takes, never attempted."""
+        """A COMPLIANCE lock that already exceeds the target is left alone."""
         client = _FakeS3Client()
         store = _store(client)
         far_future = _PUBLISHED_AT + RELEASE_OBJECT_LOCK_RETENTION + dt.timedelta(days=1)
@@ -216,14 +201,11 @@ class TestApplyReleaseRetention:
         assert client.put_object_retention_calls == []
 
     def test_a_target_500ms_short_from_second_precision_skew_is_unchanged(self) -> None:
-        """alpha-engine-config-I9898 round-2 finding 1, reproduced: S3 stores
-        `RetainUntilDate` at millisecond precision, but the target this job
-        recomputes comes from `HeadObject`'s `LastModified`, which S3
-        truncates to the SECOND. A correctly-locked object is therefore
-        always a few hundred milliseconds "short" of a target recomputed
-        this way — `retention_meets_target`'s clock-skew slack must absorb
-        that, or every already-compliant release is read as `extended` and
-        gets a redundant `PutObjectRetention` forever."""
+        """S3 truncates `LastModified` to the second, so a recomputed target can be up to a second
+        off.
+
+        Without slack, every compliant release would be extended again on each run.
+        """
         client = _FakeS3Client()
         store = _store(client)
         target = _PUBLISHED_AT + RELEASE_OBJECT_LOCK_RETENTION
@@ -236,8 +218,7 @@ class TestApplyReleaseRetention:
         assert client.put_object_retention_calls == []
 
     def test_a_target_2_days_short_is_extended_despite_the_skew_slack(self) -> None:
-        """A gap larger than the clock-skew slack is a real shortfall, not
-        skew — it must still extend."""
+        """A gap larger than the clock-skew slack is a real shortfall."""
         client = _FakeS3Client()
         store = _store(client)
         target = _PUBLISHED_AT + RELEASE_OBJECT_LOCK_RETENTION
@@ -254,8 +235,7 @@ class TestApplyReleaseRetention:
     def test_a_sha_with_no_release_json_is_refused(self) -> None:
         client = _FakeS3Client()
         store = _store(client)
-        # The wheel exists but release.json does not — a partial, never-
-        # published prefix.
+        # A wheel without release.json: a prefix that was never published.
         client.put(f"crucible/{wheel_key(SHA)}", locked=False)
 
         with pytest.raises(ReleaseHasNoRecordError):
@@ -302,9 +282,7 @@ class TestApplyReleaseRetention:
 
 
 class TestReleaseLockHandler:
-    """`crucible release.lock <sha>` through `run_job`, exactly like every
-    other job — a real manifest, `ok` on success, `failed` (never a swallow)
-    when `PutObjectRetention` is denied."""
+    """`release.lock` through `run_job`: `ok` on success, `failed` when retention is denied."""
 
     def _args(self, *, sha: str, dry_run: bool = False, store):
         import argparse
@@ -327,9 +305,7 @@ class TestReleaseLockHandler:
             rc = release_lock_handler(self._args(sha=SHA, store=store))
 
         assert rc == 0
-        # The manifest landed at runs/release.lock/{trading_day}/{sha}/run.json
-        # — discriminated by sha (finding 2), not a bare
-        # runs/release.lock/{trading_day}/run.json.
+        # Keyed by sha as well as trading day.
         manifest_bytes = client.blobs[f"crucible/runs/release.lock/2026-08-28/{SHA}/run.json"]
         manifest = json.loads(manifest_bytes)
         assert manifest["status"] == "ok"
@@ -339,11 +315,9 @@ class TestReleaseLockHandler:
         assert "release_object_retention" in names
 
     def test_two_shas_repaired_on_one_trading_day_write_two_manifests(self) -> None:
-        """alpha-engine-config-I9898 round-2 finding 2: without
-        `discriminator=sha`, two repairs on the same trading day both write
-        `runs/release.lock/{trading_day}/run.json` and the second silently
-        overwrites the first — rule 1, manifest or it did not happen,
-        defeated at the second invocation."""
+        """Without the sha in the key, the second repair would overwrite the first one's
+        manifest.
+        """
         client = _FakeS3Client()
         store = _store(client)
         sha_a = "a" * 40
@@ -387,19 +361,11 @@ class TestReleaseLockHandler:
         assert "AccessDenied" in manifest["reason"]
 
     def test_dry_run_writes_no_manifest_at_all(self) -> None:
-        """alpha-engine-config-I9922 round-2 review, non-blocking note:
-        `store.client` passes through `crucible.store.read_only` unchanged
-        (it is not in `Store.MUTATORS`), and `apply_release_retention`
-        mutates Object Lock via `store.client.put_object_retention` directly
-        — a second write path the store guard cannot see at all, double
-        -guarded today only because `release_lock_handler`'s own `--dry-run`
-        branch (`release_retention.py`) never calls `apply_release_retention`
-        with `dry_run=False` in the first place. Pinned here against the
-        FAKE CLIENT itself, not just the higher-level manifest/pointer
-        assertions: no `put_object_retention` call AND no `put_object` call
-        of any kind landed — `client.blobs` is empty, so nothing was written
-        through `S3Store.put_bytes` either (the manifest included, already
-        covered by the assertion below)."""
+        """The dry run makes no S3 write of any kind.
+
+        Checked on the fake client, because retention is set through `store.client`, which the
+        read-only store does not guard.
+        """
         client = _FakeS3Client()
         store = _store(client)
         _publish(client, SHA, locked=False, last_modified=_PUBLISHED_AT)
