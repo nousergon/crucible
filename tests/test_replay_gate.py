@@ -14,6 +14,7 @@ from crucible.replay_gate import (
     ReplayRefusedError,
     judge,
     judge_weekly,
+    main,
     newest_served_day,
     newest_weekly_day,
     seed,
@@ -66,8 +67,17 @@ def test_a_day_replayed_as_production_ran_it_passes(stores: tuple[LocalStore, Lo
         ({"fills": 0}, "at least one simulated fill"),
         ({"feed": {n: -v for n, v in FEED.items()}}, "rank correlation with production -1.00000"),
         ({"feed": dict(list(FEED.items())[:100])}, "rank correlation with production 0.00000"),
+        (
+            {"feed": {n: 100 * v for n, v in FEED.items()}},
+            "rank correlation with production 0.00000",
+        ),
     ],
-    ids=["a session that bought nothing", "a flipped sign", "half of the names lost"],
+    ids=[
+        "a session that bought nothing",
+        "a flipped sign",
+        "half of the names lost",
+        "percentages for fractions",
+    ],
 )
 def test_a_wrong_result_with_every_stage_ok_fails(
     stores: tuple[LocalStore, LocalStore], change: dict[str, Any], failed: str
@@ -140,3 +150,15 @@ def test_the_week_is_the_last_one_that_ended_ok(stores: tuple[LocalStore, LocalS
     _weekly(source)
     _record(source, "weekly", "2026-12-30", status="failed")
     assert newest_weekly_day(source) == DAY
+
+
+def test_a_store_that_fails_ends_the_replay_without_naming_a_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(_: object) -> str:
+        raise PermissionError("experiments/r:secret-arm/2026-12-18")
+
+    monkeypatch.setattr("crucible.replay_gate.newest_served_day", denied)
+    arguments = ["--source", str(tmp_path), "--release", "0" * 40, "--folder", str(tmp_path / "f")]
+    assert main(arguments) == 1
+    assert capsys.readouterr().out == "the replay itself failed: PermissionError\n"

@@ -27,6 +27,7 @@ import json
 import os
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -76,6 +77,8 @@ MIN_RANK_CORRELATION = 0.99
 #: Of one arm's scores. The week of 2026-12-18 gave 0.964 or more: ownership filings that
 #: arrived 40 minutes after production's own run are in the replay.
 MIN_WEEKLY_RANK_CORRELATION = 0.9
+#: A fraction that became a percentage is 100 times as wide; restated prices change it little.
+MAX_SPREAD_RATIO = 2
 #: Far above any order, so that no order is cut.
 NO_CAP_USD = "1e12"
 STEP_TIMEOUT_S = 20 * 60
@@ -211,10 +214,15 @@ def _metric(record: Record, name: str) -> float | None:
 
 
 def _rank_correlation(ours: dict[str, float], theirs: dict[str, float]) -> float:
+    """0 when names are missing, or when the numbers have another size: orders depend on it."""
     names = sorted(ours.keys() & theirs.keys())
     if len(names) < 0.95 * len(theirs):
         return 0.0
-    ranks = [np.argsort(np.argsort([side[n] for n in names])) for side in (ours, theirs)]
+    values = [np.array([side[n] for n in names]) for side in (ours, theirs)]
+    spread, expected = (float(side.std()) for side in values)
+    if not expected / MAX_SPREAD_RATIO <= spread <= expected * MAX_SPREAD_RATIO:
+        return 0.0
+    ranks = [np.argsort(np.argsort(side)) for side in values]
     return float(np.corrcoef(ranks[0], ranks[1])[0, 1])
 
 
@@ -270,14 +278,7 @@ def judge_weekly(source: Store, target: Store, day: str) -> dict[str, bool]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m crucible.replay_gate")
-    parser.add_argument("--source", required=True, help="production's store; opened read-only")
-    parser.add_argument("--release", required=True, help="the installed release's commit")
-    parser.add_argument("--folder", type=Path, required=True, help="a folder that is not there yet")
-    parser.add_argument("--weekly", action="store_true", help="replay the newest weekly run")
-    args = parser.parse_args(argv)
-    args.folder.mkdir(parents=True)
+def _replay(args: argparse.Namespace) -> int:
     source = read_only(store_from_uri(args.source), reason="a replay only reads production")
     day = (newest_weekly_day if args.weekly else newest_served_day)(source)
     seed(source, args.folder / "store", day)
@@ -297,6 +298,24 @@ def main(argv: list[str] | None = None) -> int:
     checks |= verdict(source, LocalStore(args.folder / "store"), day)
     print(json.dumps({"release": args.release, "day": day, "checks": checks}, indent=2))
     return 0 if all(checks.values()) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m crucible.replay_gate")
+    parser.add_argument("--source", required=True, help="production's store; opened read-only")
+    parser.add_argument("--release", required=True, help="the installed release's commit")
+    parser.add_argument("--folder", type=Path, required=True, help="a folder that is not there yet")
+    parser.add_argument("--weekly", action="store_true", help="replay the newest weekly run")
+    args = parser.parse_args(argv)
+    args.folder.mkdir(parents=True)
+    try:
+        return _replay(args)
+    except ReplayRefusedError as exc:
+        print(exc)
+    except Exception as exc:  # noqa: BLE001 - the log is public, and a store's error names keys
+        (args.folder / "error.log").write_text(traceback.format_exc())
+        print(f"the replay itself failed: {type(exc).__name__}")
+    return 1
 
 
 if __name__ == "__main__":

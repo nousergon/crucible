@@ -31,7 +31,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
 
       - name: Install
-        run: uv sync --frozen
+        run: uv sync --frozen --extra arcticdb
 
       - name: Mask the account id in this public log
         run: echo "::add-mask::${{ vars.AWS_ACCOUNT_ID }}"
