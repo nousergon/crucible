@@ -8,8 +8,7 @@ name: Trader pin
 #     `crucible release.pin_request` writes `trader/pin_request.json` with the
 #     pin it was asked from. It moves no pointer.
 #   * the weekday `schedule` APPLIES it: `scripts/trader_pin_guard.py` reads
-#     whether this session's post-close (the trader's own day-end
-#     reconcile, `runs/trader.reconcile/{session}/run.json`) is ok, then
+#     whether this session's post-close pipeline finished cleanly, then
 #     `crucible release.pin_apply` pins the trader iff the request is still
 #     the one pending change — through `crucible.release.pin_trader`, the same
 #     off-market-hours window and passing-`trader.smoke` gate a human
@@ -36,8 +35,8 @@ name: Trader pin
 # (infrastructure/cloudformation/crucible-v2.yaml), NOT by this repository. It
 # may read what `release.pin_trader` reads, write exactly
 # `trader/pin_request.json`, `trader/release_pin` and its own two manifest
-# prefixes, and read the trader's reconcile manifests
-# (`runs/trader.reconcile/*`, alpha-engine-config-I12024).
+# prefixes, and call `states:ListExecutions` on the post-close state machine
+# (v2's `ne-postclose-reconcile-pipeline`, alpha-engine-config-I12024).
 # It is not the deploy role (which moves `releases/current`, never the
 # trader's pin) and not the trader's own role (the running trader must never
 # be able to pin its own release). nous-ergon-ops applies that stack on merge
@@ -47,16 +46,21 @@ name: Trader pin
 #
 # ── Why the evening, and why a deadline ───────────────────────────────────
 #
-# 02:45 UTC Tuesday-Saturday is 22:45 EDT / 21:45 EST Monday-Friday: hours
-# after the trader's day-end reconcile (16:45 New York time on the trading
-# box, filed within minutes). Measured cron delivery lag reached 7-8 hours;
-# the guard maps a late run back to its evening. Until 2026-12 the guard read
-# the `ne-postclose-reconcile-pipeline` state machine and a repository_dispatch
-# from it; that pipeline still ran v1's end-of-day steps, which fail on most
-# days because v2 trades the same account, so it SUCCEEDED on 2 of the 14
-# sessions to 2026-12-23 and no queued pin could apply (T10).
+# 02:45 UTC Tuesday-Saturday is 22:45 EDT / 21:45 EST Monday-Friday: after
+# v2's post-close reconcile has finished (it starts ~20:30 New York time and
+# succeeds in ~2 minutes, measured 2026-10-12..11-10), and 30 minutes after
+# its own 02:15 UTC backstop, so a backstop redrive is read finished rather
+# than RUNNING. The cron used to be 23:15 UTC, which was BEFORE the v2
+# reconcile starts whenever GitHub delivered it on time
+# (alpha-engine-config-I12024). Measured cron delivery lag reached 7–8 hours.
+# Successful reconcile events now trigger the primary apply; cron is a backstop.
+# Both paths retain the blackout, smoke and compare-and-swap gates. Only the
+# event path emits a per-execution receipt, monitored independently by ops;
+# a successful cron cannot conceal broken dispatch delivery.
 
 on:
+  repository_dispatch:
+    types: [postclose-reconciled]
   schedule:
     # Monday-Friday New York evenings, which are Tuesday-Saturday in UTC, on
     # CALENDAR time; the guard maps the run back to the evening it belongs
@@ -84,10 +88,18 @@ env:
   # Visibility; tests/test_no_infra_literals.py): the account id, the role
   # prefix and the store come from repository variables.
   #
+  # The post-close state machine's NAME is a literal, deliberately
+  # (alpha-engine-config-I12024). It used to be the repository variable
+  # CRUCIBLE_POSTCLOSE_STATE_MACHINE, which still named v1's
+  # `ne-postclose-trading-pipeline` (last run 2026-10-30) after v2's cutover,
+  # so every evening read "unclean" and no queued pin could ever apply - and
+  # nothing in this tree could show it. The name carries no account and grants
+  # nothing; the ARN is still built from vars.AWS_ACCOUNT_ID below.
   AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
   TRADER_PIN_ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/${{ vars.CRUCIBLE_ROLE_PREFIX }}-trader-pin
   BOARD_ROLE_NAME: ${{ vars.CRUCIBLE_ROLE_PREFIX }}-board
   STORE_URI: ${{ vars.CRUCIBLE_STORE_URI }}
+  POSTCLOSE_STATE_MACHINE: ne-postclose-reconcile-pipeline
   # ── every value the package refuses to run without ─────────────────────
   # Both jobs run crucible with `--run-mode live`, which
   # tests/test_workflow_required_env.py reads as "reaches the production
@@ -178,7 +190,7 @@ jobs:
 
   apply:
     name: pin the trader to the queued sha after a clean post-close
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'postclose-reconciled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -236,6 +248,8 @@ jobs:
       # nothing is queued).
       - name: Read tonight's post-close
         id: guard
+        env:
+          POSTCLOSE_STATE_MACHINE_ARN: arn:aws:states:${{ env.AWS_REGION }}:${{ vars.AWS_ACCOUNT_ID }}:stateMachine:${{ env.POSTCLOSE_STATE_MACHINE }}
         run: uv run python scripts/trader_pin_guard.py
 
       # A rehearsal first: the same reads and gates, every write captured and
@@ -253,6 +267,12 @@ jobs:
           SESSION: ${{ steps.guard.outputs.session }}
           POSTCLOSE: ${{ steps.guard.outputs.postclose }}
         run: uv run crucible release.pin_apply --date "$SESSION" --postclose "$POSTCLOSE" --run-mode live --store "$STORE_URI"
+
+      - name: Acknowledge the reconcile dispatch
+        if: ${{ github.event_name == 'repository_dispatch' }}
+        env:
+          POSTCLOSE_STATE_MACHINE_ARN: arn:aws:states:${{ env.AWS_REGION }}:${{ vars.AWS_ACCOUNT_ID }}:stateMachine:${{ env.POSTCLOSE_STATE_MACHINE }}
+        run: uv run python scripts/trader_pin_receipt.py
 
   notify-failure:
     needs: [request, apply]
