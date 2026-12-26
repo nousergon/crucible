@@ -822,12 +822,16 @@ components:
     # manifest at all, so the declared watcher watched nothing and the row read
     # as covered. crucible-PR17 makes the heartbeat actually evaluate it.
     absence_watched_by: heartbeat
-    schedule: daily 21:00 ET, every calendar day
+    # 23:30 ET since 2026-12-26 (the crucible-v2 `alerts-sweep` schedule in
+    # system-ops), after `serve.daily`'s 23:00 deadline, so a missing serve is
+    # paged the same night. The deadline is a fixed clock time, not
+    # `close_plus`: a half-day close would put it before the sweep fires.
+    schedule: daily 23:30 ET, every calendar day
     dispatch: scheduler
     deadline:
-      anchor: close_plus
+      anchor: next_calendar_day_at
       cadence: daily
-      offset_hours: 5.5
+      at: "00:30"
 
   heartbeat:
     description: >-

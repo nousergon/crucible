@@ -69,9 +69,13 @@ REGULAR_CLOSE = dt.time(16, 0)
 #: half-day caveat.
 REGULAR_OPEN = dt.time(9, 30)
 
+#: `date.weekday()` of the Saturday the weekly work runs on.
+SATURDAY = 5
+
 #: Exhaustive. `close_plus` is "T hours after the close of trading day d";
 #: `next_calendar_day_at` is "HH:MM ET on the calendar day after trading day
-#: d" — which for a Friday d is the Saturday the weekly work runs on;
+#: d" — which for a Friday d is the Saturday the weekly work runs on, and
+#: for a weekly row is that Saturday in a holiday week too;
 #: `next_open_plus` is "T hours after the open of the first SESSION after
 #: trading day d" — which for a Friday d is Monday's open, or Tuesday's when
 #: Monday is a holiday. It is read from the trading calendar
@@ -233,8 +237,24 @@ class Deadline:
         # next_calendar_day_at. Calendar, deliberately: this is a wall-clock
         # scheduling quantity, which is one of §4.12's exhaustive exceptions.
         assert self.at is not None  # narrowed by __post_init__
-        base = dt.datetime.combine(trading_day + dt.timedelta(days=1), self.at, tzinfo=NYSE_TZ)
-        return base.astimezone(dt.UTC)
+        return dt.datetime.combine(
+            self._calendar_day_after(trading_day), self.at, tzinfo=NYSE_TZ
+        ).astimezone(dt.UTC)
+
+    def _calendar_day_after(self, trading_day: dt.date) -> dt.date:
+        """The wall-clock day a `next_calendar_day_at` row runs on.
+
+        Daily: the next calendar day. Weekly: the Saturday that ends the
+        week, which is when the weekly work is scheduled. For a Friday d the
+        two agree. In a week whose Friday is a holiday the week's final
+        session is Thursday, and "the day after" would be the holiday Friday,
+        a day nothing runs on: 2026-12-24's twelve weekly rows paged on the
+        evening of 12-25 for a run due on 12-26. A weekly row's final
+        session is always Monday to Friday, so this is one to five days on.
+        """
+        if self.cadence == "daily":
+            return trading_day + dt.timedelta(days=1)
+        return trading_day + dt.timedelta(days=SATURDAY - trading_day.weekday())
 
     def describe(self, trading_day: dt.date | None = None) -> str:
         """The operator-facing sentence, rendered FROM the structure.
@@ -258,7 +278,8 @@ class Deadline:
                 f"{rendered} after the open of the first session after trading day {day} ({every})"
             )
         assert self.at is not None
-        return f"{self.at.strftime('%H:%M')} ET the calendar day after trading day {day} ({every})"
+        when = "calendar day" if self.cadence == "daily" else "Saturday"
+        return f"{self.at.strftime('%H:%M')} ET the {when} after trading day {day} ({every})"
 
     @classmethod
     def from_yaml(cls, raw: Mapping[str, object] | None) -> Deadline | None:
