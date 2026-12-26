@@ -24,8 +24,6 @@ SPOT_INTERRUPTION = "spot_interruption"
 #: `crucible.weekly.ARC_JOB`, and the words its failure reason puts before the stage.
 WEEKLY_JOB = "weekly"
 FAILED_STAGE_WORDS = "weekly arc stage "
-#: `crucible.replay.REPLAY_JOB`: reads its own universe and writes its own store.
-REPLAY_JOB = "replay.full_universe"
 #: Jobs the trader's own wheel runs, under the trader's own role.
 TRADER_JOB_PREFIX = "trader."
 #: The jobs whose failure page stops or endangers the day's trading.
