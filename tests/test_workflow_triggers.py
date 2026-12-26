@@ -124,6 +124,16 @@ PR_REACHABLE_JOBS: dict[str, str] = {
         "Target, pin and no-secrets are asserted by "
         "`test_the_claude_md_guard_job_calls_the_pinned_lib_guard_with_no_secrets`."
     ),
+    # A public repository's history can't be taken back, so the secret scan
+    # also runs before the merge.
+    "gitleaks.yml:gitleaks": (
+        "a job-level `uses:` of nousergon-lib's gitleaks-scan.yml, pinned by "
+        "SHA. That workflow checks out this tree and scans its history and the "
+        "lines a pull request adds; it holds no cloud credential and receives "
+        "no secret. Its subject is the diff itself. Target, pin, token and "
+        "no-secrets are asserted by "
+        "`test_the_gitleaks_job_calls_the_pinned_lib_scan_with_no_secrets`."
+    ),
     # The tree-only acceptance reading: alpha-engine-config-I10735.
     "ci.yml:test": (
         "lint, format, the foundation suite, `--collect-only` over "
@@ -212,6 +222,7 @@ REUSABLE_WORKFLOW_JOBS: dict[str, str] = {
     "claude-md-guard.yml:claude-md-untracked": (
         "test_the_claude_md_guard_job_calls_the_pinned_lib_guard_with_no_secrets"
     ),
+    "gitleaks.yml:gitleaks": "test_the_gitleaks_job_calls_the_pinned_lib_scan_with_no_secrets",
     # Pinned by SHA to a nousergon-lib workflow that posts a notification and
     # nothing else, and unreachable on a PR because it needs the excluded
     # `acceptance` job.
@@ -526,14 +537,18 @@ def test_no_live_state_job_runs_on_the_pull_request_path(path: pathlib.Path) -> 
         )
 
 
-def _assert_tree_only_lib_guard(workflow_file: str, job_name: str, target: str) -> None:
+def _assert_tree_only_lib_guard(
+    workflow_file: str, job_name: str, target: str, *, reports_findings: bool = False
+) -> None:
     """A PR-path job that delegates to a nousergon-lib guard: pinned target,
-    no secrets, read-only token. The called workflow is out of this guard's
+    no secrets, read-only token (plus the right to list findings on GitHub's
+    security page, for a scan that reports them there). The called workflow is out of this guard's
     reach, so these three properties are what its PR_REACHABLE_JOBS entry
     rests on."""
     workflow = yaml.safe_load((WORKFLOW_DIR / workflow_file).read_text())
-    assert workflow.get("permissions") == {"contents": "read"}, (
-        f"{workflow_file} must grant the token `contents: read` and nothing else."
+    allowed = {"contents": "read"} | ({"security-events": "write"} if reports_findings else {})
+    assert workflow.get("permissions") == allowed, (
+        f"{workflow_file} must grant the token {allowed} and nothing else."
     )
     job = Workflow.load(WORKFLOW_DIR / workflow_file).jobs[job_name]
     assert re.fullmatch(
@@ -555,6 +570,12 @@ def test_the_provider_linkage_guard_job_calls_the_pinned_lib_guard_with_no_secre
 
 def test_the_claude_md_guard_job_calls_the_pinned_lib_guard_with_no_secrets() -> None:
     _assert_tree_only_lib_guard("claude-md-guard.yml", "claude-md-untracked", "claude-md-guard.yml")
+
+
+def test_the_gitleaks_job_calls_the_pinned_lib_scan_with_no_secrets() -> None:
+    _assert_tree_only_lib_guard(
+        "gitleaks.yml", "gitleaks", "gitleaks-scan.yml", reports_findings=True
+    )
 
 
 def test_the_job_model_accepts_both_legal_needs_forms() -> None:
