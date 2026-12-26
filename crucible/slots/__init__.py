@@ -86,8 +86,6 @@ from nousergon_lib.arena import ArmRegister
 from nousergon_lib.arena.engine import (
     EVIDENCE_ANYTIME_VALID,
     EVIDENCE_POINT,
-    MULTIPLICITY_BONFERRONI,
-    MULTIPLICITY_NONE,
     PROMOTE_AGAINST_EVERY_ARM,
     PROMOTE_AGAINST_INCUMBENT,
     STATISTIC_INFORMATION_RATIO,
@@ -100,8 +98,6 @@ __all__ = [
     "EVIDENCE_ANYTIME_VALID",
     "EVIDENCE_POINT",
     "ESTIMATOR_KINDS",
-    "MULTIPLICITY_BONFERRONI",
-    "MULTIPLICITY_NONE",
     "PROMOTE_AGAINST_EVERY_ARM",
     "PROMOTE_AGAINST_INCUMBENT",
     "EXIT_RULES",
@@ -241,14 +237,6 @@ class SlotSpec:
     #: experimental must declare `information_ratio`, and the library then
     #: requires `promote_evidence=point`.
     promote_statistic: str = STATISTIC_MEAN_DIFF
-    #: How the slot's ``anytime_valid`` bar accounts for racing K challengers at
-    #: once, passed to the library's `ArenaConfig.multiplicity`
-    #: (nousergon-lib#981, strategy#110). ``none`` runs each challenger's
-    #: confidence sequence at ``alpha``, so with K challengers one that does
-    #: not truly lead can promote with probability up to K x alpha;
-    #: ``bonferroni`` runs each at ``alpha / K``. `point` slots have no
-    #: sequence to correct, and the library refuses the field on them.
-    multiplicity: str = MULTIPLICITY_NONE
     #: Whether arm widths (`params.top_n`) are part of the experiment
     #: (:data:`WIDTH_EXPERIMENTAL`) or held equal (:data:`WIDTH_RANKING_ONLY`).
     #: ``None`` = undeclared, which is legal ONLY while every arm the slot
@@ -302,7 +290,6 @@ class SlotSpec:
             promote_evidence=self.promote_evidence,
             promote_against=self.promote_against,
             promote_statistic=self.promote_statistic,
-            multiplicity=self.multiplicity,
         )
 
     def __post_init__(self) -> None:
@@ -492,10 +479,6 @@ SLOTS: dict[str, SlotSpec] = {
         # the cost model, against SPY, is the correct axis here. The
         # population rule above must not be over-applied into a second defect.
         benchmark="SPY",
-        # strategy#110: S is the one `anytime_valid` slot, so it is the one
-        # slot where racing several challengers at the same alpha inflates
-        # the chance of promoting one that does not truly lead.
-        multiplicity=MULTIPLICITY_BONFERRONI,
         control_arms=_controls("s"),
     ),
 }

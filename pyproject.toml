@@ -55,10 +55,7 @@ dependencies = [
     # (nousergon-lib-PR555, alpha-engine-config-I13712): report.morning files
     # each exhausted weekly-arc backstop as an `incident` issue, once per week,
     # even after a human closed it.
-    #
-    # 0.124.459 carries `ArenaConfig.multiplicity` (nousergon-lib-PR981,
-    # strategy#110): the S slot races its challengers at alpha / K.
-    "nousergon-lib[github-app,gates]==0.124.459",
+    "nousergon-lib[github-app,gates]==0.124.222",
     # Trading calendar, dual-date resolution, structured logging, alerts.
     #
     # `[openai]` is NOT optional here (alpha-engine-config-I10473). krepis
@@ -88,8 +85,7 @@ dependencies = [
     # 0.59.129 (krepis-PR339): the SSM source mute is removed.
     # 0.59.159 (krepis-PR376): send_message/send_rollup take explicit severity and
     # source for the alert event; the silent-flag severity proxy is removed.
-    # 0.59.240: the floor nousergon-lib 0.124.459 requires.
-    "krepis[openai]==0.59.240",
+    "krepis[openai]==0.59.159",
     # Run-manifest schema validation. The schema is the enforcement surface
     # for `status in {ok, failed}` (plan §4.2), so validation is a runtime
     # dependency, not a test-only one.
@@ -158,7 +154,7 @@ dependencies = [
 # path it never exercises. `crucible data.daily --source arctic` states the
 # missing extra by name when it is absent — it never falls back to a
 # different source, which would silently change what the run measured.
-arcticdb = ["nousergon-lib[arcticdb]==0.124.459"]
+arcticdb = ["nousergon-lib[arcticdb]==0.124.222"]
 
 [project.scripts]
 crucible = "crucible.cli:main"
