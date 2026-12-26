@@ -2,6 +2,7 @@
 
 from typing import NotRequired, TypedDict, cast
 
+from crucible.dispatcher.aws import LambdaContext
 from crucible.dispatcher.context import Context, current_context
 from crucible.dispatcher.jobs import JobRequest, start_job
 from crucible.dispatcher.relaunch import handle_shutdown, relaunch_reclaimed
@@ -20,9 +21,9 @@ class AlertEvent(TypedDict):
     detail: NotRequired[Alert]
 
 
-def handler(event: dict[str, object], _context: object) -> dict[str, object]:
+def handler(event: dict[str, object], invocation: LambdaContext) -> dict[str, object]:
     """Answer an EC2 or alert event by its type. Anything else is a request to start a job."""
-    context = current_context()
+    context = current_context(invocation.aws_request_id)
     match event.get("detail-type"):
         case "EC2 Spot Instance Interruption Warning":
             return relaunch_reclaimed(context, _instance_id(event))

@@ -16,8 +16,10 @@ import re
 import subprocess
 import sys
 import tarfile
+import uuid
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from types import SimpleNamespace
 
 import botocore.session
 import botocore.validate
@@ -116,6 +118,7 @@ class FakeAws:
             return {"Instances": [], "Errors": [{"ErrorCode": c} for c in self.fleet_errors]}
         pool = request["LaunchTemplateConfigs"][0]["Overrides"][0]
         machine = self._start(request["TagSpecifications"])
+        self.machines[machine]["InstanceLifecycle"] = "spot"
         return {
             "Instances": [
                 {
@@ -136,12 +139,17 @@ class FakeAws:
         return {"Instances": [{"InstanceId": machine, "InstanceType": request["InstanceType"]}]}
 
     def describe_instances(self, request: dict) -> dict:
+        wanted = {f["Name"].removeprefix("tag:"): f["Values"] for f in request.get("Filters", [])}
         found = [
             {"InstanceId": machine} | {k: v for k, v in facts.items() if k != "user_data"}
             for machine, facts in self.machines.items()
-            if machine in request["InstanceIds"]
+            if machine in request.get("InstanceIds", self.machines)
+            and all(
+                any(tag["Key"] == name and tag["Value"] in values for tag in facts["Tags"])
+                for name, values in wanted.items()
+            )
         ]
-        return {"Reservations": [{"Instances": found}]}
+        return {"Reservations": [{"Instances": found}] if found else []}
 
     def put_metric_data(self, _request: dict) -> dict:
         return {}
@@ -149,7 +157,12 @@ class FakeAws:
     def invoke(self, _request: dict) -> dict:
         return {"StatusCode": 202}
 
+    def publish(self, _request: dict) -> dict:
+        return {"MessageId": "page"}
+
     def put_object(self, request: dict) -> dict:
+        if request.get("IfNoneMatch") == "*" and request["Key"] in self.objects:
+            raise _refused("PreconditionFailed", "PutObject")
         self.objects[request["Key"]] = request["Body"]
         self.written_at[request["Key"]] = self.now
         return {}
@@ -226,8 +239,9 @@ class Dispatcher:
         for name, value in variables.items():
             self.monkeypatch.setenv(name, value)
 
-    def send(self, event: dict) -> dict:
-        return handler(event, None)
+    def send(self, event: dict, request_id: str | None = None) -> dict:
+        """Deliver an event. Lambda's retry of a failed one carries the same request id."""
+        return handler(event, SimpleNamespace(aws_request_id=request_id or str(uuid.uuid4())))
 
     def start(self, job: str, args: str = "", **request: object) -> dict:
         return self.send({"job": job, "args": args, **request})
