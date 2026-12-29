@@ -92,13 +92,53 @@ class TestTheCronAgainstTheCalendar:
             assert on_time.astimezone(ET).time() >= dt.time(21, 0), on_time
 
 
-def _store(tmp_path: pathlib.Path, day: dt.date | None = None, status: str | None = None):
+def _manifest(day: dt.date, status: str, **over: object) -> dict[str, object]:
+    """A conforming run_manifest.v2 for the trader's reconcile on ``day``."""
+    manifest: dict[str, object] = {
+        "schema_version": "run_manifest.v2",
+        "run_id": "01JG0000000000000000000000",
+        "job": "trader.reconcile",
+        "trading_day": day.isoformat(),
+        "calendar_date": day.isoformat(),
+        "status": status,
+        "reason": "" if status == "ok" else "the reconcile found a break",
+        "run_mode": "live",
+        "cost_usd": 0.0,
+        "attempts": [{"n": 1, "reason": "initial"}],
+        "started": f"{day.isoformat()}T20:45:00Z",
+        "finished": f"{day.isoformat()}T20:46:00Z",
+        "code_sha": "a" * 40,
+        "release_sha": "a" * 40,
+        "seed": 1,
+        "inputs": [],
+        "outputs": [],
+        "rows_in": 0,
+        "rows_out": 0,
+        "rows_rejected": [],
+        "llm_calls": [],
+        "metrics": [],
+        "resource": {
+            "instance_type": "local",
+            "spot": False,
+            "escalated_to_on_demand": False,
+            "interruptions": 0,
+            "mem_peak_mb": 1.0,
+            "disk_free_mb": 1.0,
+        },
+    }
+    manifest.update(over)
+    return manifest
+
+
+def _store(tmp_path: pathlib.Path, day: dt.date | None = None, status: str | None = None, **over):
     from crucible.keys import manifest_key  # noqa: PLC0415
     from crucible.store import open_store  # noqa: PLC0415
 
     store = open_store(str(tmp_path / "store"))
     if day is not None:
-        body = b"{not json" if status is None else json.dumps({"status": status}).encode()
+        body = (
+            b"{not json" if status is None else json.dumps(_manifest(day, status, **over)).encode()
+        )
         store.put_bytes(manifest_key("trader.reconcile", day.isoformat()), body)
     return store
 
@@ -123,6 +163,38 @@ class TestReading:
     def test_an_unreadable_manifest_is_no_reading_at_all(self, tmp_path) -> None:
         with pytest.raises(guard.UnreadableReconcileError):
             guard.read(ON_TIME, _store(tmp_path, SESSION, None))
+
+    @pytest.mark.parametrize(
+        "over",
+        [
+            {"run_mode": "replay"},
+            {"job": "trader.smoke"},
+            {"trading_day": "2026-09-04"},
+            {"rows_in": "many"},
+        ],
+        ids=["replay", "another-job", "another-day", "not-conforming"],
+    )
+    def test_an_ok_manifest_that_is_not_this_live_reconcile_is_not_clean(
+        self, tmp_path, over
+    ) -> None:
+        reading = guard.read(ON_TIME, _store(tmp_path, SESSION, "ok", **over))
+        assert reading.postclose == "unclean", reading.detail
+
+    def test_a_status_only_document_is_not_clean(self, tmp_path) -> None:
+        from crucible.keys import manifest_key  # noqa: PLC0415
+
+        store = _store(tmp_path)
+        store.put_bytes(manifest_key("trader.reconcile", SESSION.isoformat()), b'{"status": "ok"}')
+        assert guard.read(ON_TIME, store).postclose == "unclean"
+
+    def test_a_store_fault_reaches_the_log_by_class_only(self, tmp_path, capsys) -> None:
+        class Refusing:
+            def list_keys(self, prefix: str) -> list[str]:
+                raise PermissionError("denied: private-detail")
+
+        assert guard.main([], now=ON_TIME, store=Refusing()) == 1
+        out = capsys.readouterr().out
+        assert "PermissionError" in out and "private-detail" not in out
 
     def test_a_holiday_is_a_skip(self, tmp_path) -> None:
         labor_day = dt.datetime(2026, 9, 8, 2, 45, tzinfo=dt.UTC)

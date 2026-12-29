@@ -331,8 +331,8 @@ def release_pin_apply_handler(args: argparse.Namespace) -> int:
     human decides. `fresh` pins through :func:`crucible.release.pin_trader`,
     swapping against the pin version read in the same pass — gated on:
 
-    * ``--postclose clean``: the workflow's guard read today's post-close
-      pipeline as finished cleanly. `unclean` with a fresh request RAISES; with
+    * ``--postclose clean``: the workflow's guard read the trader's day-end
+      reconcile as clean. `unclean` with a fresh request RAISES; with
       nothing to apply it is irrelevant and the run is `ok`.
     * a passing `trader.smoke` for the sha. NO smoke yet is a wait (`ok`) on
       the evening of the session the request was made in or after — the box

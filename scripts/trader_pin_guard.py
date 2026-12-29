@@ -28,8 +28,10 @@ carried v1's end-of-day steps, which fail on most days because v2 trades the
 same account, so it SUCCEEDED on 2 of the 14 sessions to 2026-12-23 and no
 queued pin could apply.
 
-**Clean** means: that manifest exists and its status is `ok`. A failed
-reconcile, or none filed, is `unclean`.
+**Clean** means: that manifest exists, conforms to its declared run-manifest
+schema, names this job and this session, was a `live` run (never a replay), and
+its status is `ok`. A failed reconcile, none filed, or one that does not meet
+every one of those is `unclean`.
 
 Reads the store named by `STORE_URI` (the workflow's own variable): lists
 exactly one key and reads it. Writes `session=` and `postclose=` (`clean` / `unclean` /
@@ -50,8 +52,9 @@ from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
 from crucible.calendar import is_trading_day, resolve_trading_day
-from crucible.documents import read_document
+from crucible.documents import read_listed_document
 from crucible.keys import manifest_key
+from crucible.manifest import ManifestValidationError, validate
 from crucible.store import Store
 
 ET = ZoneInfo("America/New_York")
@@ -104,25 +107,43 @@ def read(now: dt.datetime, store: Store) -> Reading:
     key = manifest_key(RECONCILE_JOB, session.isoformat())
     # Presence by LISTING the exact key, never a HEAD: this identity's list
     # grant is prefix-conditioned, so a HEAD on an absent key is a 403, not a
-    # 404 (the same reason `crucible.release` lists the pin keys).
-    listed = key in set(store.list_keys(key))
-    found = read_document(key, lambda: store.get_bytes(key) if listed else None)
-    if found.problem is not None:
-        raise UnreadableReconcileError(f"{key} could not be read: {found.problem}")
-    if found.document is None:
+    # 404 (the same reason `crucible.release` lists the pin keys). That is why
+    # this reads through `read_listed_document`, not `read_store_document`.
+    if key not in set(store.list_keys(key)):
         return Reading(
             session,
             "unclean",
             f"no clean post-close for {session.isoformat()}: no {RECONCILE_JOB} manifest filed",
         )
-    status = str(found.document.get("status") or "")
+    found = read_listed_document(store, key)
+    if found.problem is not None or found.document is None:
+        # The problem text can carry raw store or parser output; it stays out
+        # of the Actions log.
+        raise UnreadableReconcileError(f"{key} is filed but could not be read as a document")
+    return _judge(session, found.document)
+
+
+def _judge(session: dt.date, manifest: dict[str, object]) -> Reading:
+    """Clean only for a conforming, live, ok manifest of this job and session."""
+    day = session.isoformat()
+    try:
+        validate(manifest)
+    except ManifestValidationError:
+        return Reading(
+            session, "unclean", f"{RECONCILE_JOB} for {day} does not conform to its schema"
+        )
+    if manifest.get("job") != RECONCILE_JOB or manifest.get("trading_day") != day:
+        return Reading(
+            session, "unclean", f"the manifest filed for {day} is not {RECONCILE_JOB} for {day}"
+        )
+    if manifest.get("run_mode") != "live":
+        return Reading(session, "unclean", f"{RECONCILE_JOB} for {day} was not a live run")
+    # A validated manifest's status is one of the schema's own values.
+    status = str(manifest.get("status"))
     if status == "ok":
-        return Reading(session, "clean", f"{RECONCILE_JOB} for {session.isoformat()} is ok")
-    shown = status or "(none)"
+        return Reading(session, "clean", f"{RECONCILE_JOB} for {day} is ok")
     return Reading(
-        session,
-        "unclean",
-        f"no clean post-close for {session.isoformat()}: {RECONCILE_JOB} status {shown}",
+        session, "unclean", f"no clean post-close for {day}: {RECONCILE_JOB} status {status}"
     )
 
 
@@ -139,8 +160,19 @@ def main(
             return 1
         from crucible.store import open_store  # noqa: PLC0415 - only the live path opens a store
 
-        store = open_store(uri)
-    reading = read(now or dt.datetime.now(dt.UTC), store)
+        try:
+            store = open_store(uri)
+        except Exception as exc:  # noqa: BLE001 - reported by class only, never its text
+            print(f"::error::the guard could not open the store ({type(exc).__name__})")
+            return 1
+    try:
+        reading = read(now or dt.datetime.now(dt.UTC), store)
+    except UnreadableReconcileError as exc:
+        print(f"::error::{exc}")
+        return 1
+    except Exception as exc:  # noqa: BLE001 - reported by class only, never its text
+        print(f"::error::the guard could not read the store ({type(exc).__name__})")
+        return 1
     print(f"trader-pin guard: {reading.postclose}: {reading.detail}")
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
