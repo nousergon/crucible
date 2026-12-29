@@ -714,7 +714,7 @@ components:
     # relative, so a holiday pages nothing.
     description: >-
       Pin the trader to the queued release when the request is still pending,
-      the post-close pipeline finished cleanly and the trader's smoke passed.
+      the trader's own day-end reconcile was clean and the trader's smoke passed.
     lifecycle: ACTIVE
     signals:
       execution: run.json
@@ -728,7 +728,7 @@ components:
     console_surface: crucible/releases
     artifact_retention: forever
     absence_watched_by: alerts.sweep
-    schedule: weekdays after the post-close pipeline
+    schedule: weekdays after the trader's day-end reconcile
     dispatch: github-actions
     dispatch_workflow: trader-pin.yml
     deadline:

@@ -67,6 +67,7 @@ from crucible.keys import (
     DISPATCH_ROOT,
     MIGRATIONS_ROOT,
     RUNS_ROOT,
+    TRADER_RECONCILE_JOB,
     TRADER_SHADOW_BOOKS_PREFIX,
     arena_cycle_key,
     champion_key,
@@ -2561,11 +2562,6 @@ def evaluate_order_book(
     return pages
 
 
-#: `alpha-engine-config-I13129`: the job whose manifest carries the back
-#: office's control readings, the label their page goes out under, and the
-#: metric rows that say a control failed. Stated here, not imported from
-#: `crucible_trader`, for the reason `TRADER_SESSION_JOB` gives.
-TRADER_RECONCILE_JOB = "trader.reconcile"
 #: NOT a runner job: a label, like :data:`SHADOW_BOOKS_JOB`. A page under
 #: `trader.reconcile` itself would share an incident with that job's FAILURE
 #: page on the same day, and "the broker disagrees" and "the books did not

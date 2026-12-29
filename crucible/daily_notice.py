@@ -38,7 +38,7 @@ from nousergon_lib.gates import report
 from crucible.daily_chain import DAILY_CHAIN_SERVE_ORDER
 from crucible.documents import read_store_document
 from crucible.execution import EXECUTION_METRIC_NAME
-from crucible.keys import manifest_key
+from crucible.keys import TRADER_RECONCILE_JOB, manifest_key
 from crucible.morning import TELEGRAM_DESTINATION_OVERRIDE_VAR
 from crucible.store import Store
 
@@ -71,7 +71,6 @@ TRADER_SESSION_JOB = "trader.session"
 #: Stated here for the same reason as :data:`ORDER_BOOK_METRIC`.
 PNL_METRIC = "ledger_pnl_today"
 
-TRADER_RECONCILE_JOB = "trader.reconcile"
 
 Document = Mapping[str, object]
 
