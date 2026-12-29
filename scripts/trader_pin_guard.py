@@ -26,7 +26,7 @@ which the trading box runs at 16:45 New York time on the PINNED release
 `ne-postclose-reconcile-pipeline` state machine instead; that pipeline still
 carried v1's end-of-day steps, which fail on most days because v2 trades the
 same account, so it SUCCEEDED on 2 of the 14 sessions to 2026-12-23 and no
-queued pin could apply (alpha-engine-config-I12024, T10).
+queued pin could apply.
 
 **Clean** means: that manifest exists and its status is `ok`. A failed
 reconcile, or none filed, is `unclean`.

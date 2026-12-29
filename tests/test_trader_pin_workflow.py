@@ -34,7 +34,7 @@ def test_the_triggers_are_a_weekday_evening_cron_and_a_sha_only_dispatch() -> No
     triggers = _triggers(_workflow())
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     # 02:45 UTC Tuesday-Saturday = Monday-Friday New York evenings, hours after
-    # the trader's 16:45 ET day-end reconcile (alpha-engine-config-I12024).
+    # the trader's 16:45 ET day-end reconcile.
     assert triggers["schedule"] == [{"cron": "45 2 * * 2-6"}]
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"sha"}, "the dispatch takes the sha and nothing free-form"
@@ -42,7 +42,7 @@ def test_the_triggers_are_a_weekday_evening_cron_and_a_sha_only_dispatch() -> No
 
 
 def test_the_guard_reads_the_trader_reconcile_not_a_state_machine() -> None:
-    """alpha-engine-config-I12024 (T10): the post-close pipeline still ran v1's
+    """The post-close pipeline still ran v1's
     end-of-day steps and failed on most days, so no queued pin could apply.
     The guard reads the trader's own reconcile manifest from the store."""
     workflow = _workflow()

@@ -1,6 +1,5 @@
 """`scripts/trader_pin_guard.py`: "was tonight's post-close clean", read from
-the trader's own `trader.reconcile` manifest in a local store
-(alpha-engine-config-I11545, I12024).
+the trader's own `trader.reconcile` manifest in a local store.
 
 Fixed date literals only. Tuesday 2026-09-08 is the session (EDT); Monday
 2026-09-07 is Labor Day, the holiday a `weekday() < 5` check gets wrong.

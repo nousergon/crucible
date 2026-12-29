@@ -37,7 +37,7 @@ name: Trader pin
 # may read what `release.pin_trader` reads, write exactly
 # `trader/pin_request.json`, `trader/release_pin` and its own two manifest
 # prefixes, and read the trader's reconcile manifests
-# (`runs/trader.reconcile/*`, alpha-engine-config-I12024).
+# (`runs/trader.reconcile/*`).
 # It is not the deploy role (which moves `releases/current`, never the
 # trader's pin) and not the trader's own role (the running trader must never
 # be able to pin its own release). nous-ergon-ops applies that stack on merge
