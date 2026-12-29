@@ -22,11 +22,11 @@ import pytest
 
 from crucible.alerts import evaluate_absence
 from crucible.components import NYSE_TZ, Component, Deadline, load_registry
-from crucible.keys import manifest_key
+from crucible.keys import TRADER_RECONCILE_JOB, manifest_key
 from crucible.release_history import UNDECLARED, Declaration, row_has_a_starter
 from crucible.store import LocalStore
 
-JOB = "trader.reconcile"
+JOB = TRADER_RECONCILE_JOB
 
 #: Friday 2026-10-16; the next session is Monday 10-19.
 FRIDAY = dt.date(2026, 10, 16)

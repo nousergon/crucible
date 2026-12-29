@@ -33,7 +33,7 @@ from crucible.daily_notice import (
     send_notice,
 )
 from crucible.execution import EXECUTION_METRIC_NAME
-from crucible.keys import daily_notice_marker_key, manifest_key
+from crucible.keys import TRADER_RECONCILE_JOB, daily_notice_marker_key, manifest_key
 from crucible.runner import RunContext
 from crucible.store import LocalStore
 
@@ -82,7 +82,7 @@ def _clean_day(store: LocalStore, *, skip: tuple[str, ...] = ()) -> None:
             continue
         metrics = {
             "trader.session": [_metric(ORDER_BOOK_METRIC)],
-            "trader.reconcile": [_metric(PNL_METRIC, value=-1234.5)],
+            TRADER_RECONCILE_JOB: [_metric(PNL_METRIC, value=-1234.5)],
         }.get(job, [])
         _write(store, job, slot, metrics=metrics)
 
@@ -91,18 +91,18 @@ class TestRunsOwed:
     def test_every_served_slot_is_owed(self) -> None:
         serve = [slot for job, slot in daily_runs() if job == "serve.daily"]
         assert tuple(serve) == DAILY_CHAIN_SERVE_ORDER
-        assert [job for job, _ in daily_runs()][-2:] == ["trader.session", "trader.reconcile"]
+        assert [job for job, _ in daily_runs()][-2:] == ["trader.session", TRADER_RECONCILE_JOB]
 
 
 class TestReadRuns:
     def test_missing_failed_and_unreadable_are_told_apart(self, tmp_path) -> None:
         store = LocalStore(tmp_path)
         _write(store, "data.daily", status="failed")
-        store.put_bytes(manifest_key("trader.reconcile", DAY), b"{not json")
+        store.put_bytes(manifest_key(TRADER_RECONCILE_JOB, DAY), b"{not json")
         states = {r.label: r.state for r in read_runs(store, DAY)}
         assert states["data.daily"] == "failed"
         assert states["serve.daily m"] == "missing"
-        assert states["trader.reconcile"] == "unreadable"
+        assert states[TRADER_RECONCILE_JOB] == "unreadable"
 
     def test_a_skip_if_ok_noop_is_not_read_as_the_run(self, tmp_path) -> None:
         """`--skip-if-ok` files under its own discriminator; only the
@@ -198,7 +198,7 @@ class TestRender:
 
 class TestPnlLine:
     def _reconcile(self, *metrics: dict[str, object], state: str = "ok") -> RunReading:
-        return RunReading("trader.reconcile", None, state, {"metrics": list(metrics)})
+        return RunReading(TRADER_RECONCILE_JOB, None, state, {"metrics": list(metrics)})
 
     def test_a_gain_is_signed(self) -> None:
         line = pnl_line(self._reconcile(_metric(PNL_METRIC, value=10239.0)))
@@ -217,7 +217,7 @@ class TestPnlLine:
 
     def test_a_reconcile_that_did_not_succeed_adds_no_line(self) -> None:
         assert pnl_line(self._reconcile(state="failed")) is None
-        assert pnl_line(RunReading("trader.reconcile", None, "missing")) is None
+        assert pnl_line(RunReading(TRADER_RECONCILE_JOB, None, "missing")) is None
 
 
 class TestSend:

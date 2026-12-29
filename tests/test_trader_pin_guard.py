@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from crucible.keys import TRADER_RECONCILE_JOB
+
 _PATH = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "trader_pin_guard.py"
 _spec = importlib.util.spec_from_file_location("trader_pin_guard", _PATH)
 guard = importlib.util.module_from_spec(_spec)
@@ -93,7 +95,7 @@ def _manifest(day: dt.date, status: str, **over: object) -> dict[str, object]:
     manifest: dict[str, object] = {
         "schema_version": "run_manifest.v2",
         "run_id": "01JG0000000000000000000000",
-        "job": "trader.reconcile",
+        "job": TRADER_RECONCILE_JOB,
         "trading_day": day.isoformat(),
         "calendar_date": day.isoformat(),
         "status": status,
@@ -135,7 +137,7 @@ def _store(tmp_path: pathlib.Path, day: dt.date | None = None, status: str | Non
         body = (
             b"{not json" if status is None else json.dumps(_manifest(day, status, **over)).encode()
         )
-        store.put_bytes(manifest_key("trader.reconcile", day.isoformat()), body)
+        store.put_bytes(manifest_key(TRADER_RECONCILE_JOB, day.isoformat()), body)
     return store
 
 
@@ -176,7 +178,9 @@ class TestReading:
         from crucible.keys import manifest_key  # noqa: PLC0415
 
         store = _store(tmp_path)
-        store.put_bytes(manifest_key("trader.reconcile", SESSION.isoformat()), b'{"status": "ok"}')
+        store.put_bytes(
+            manifest_key(TRADER_RECONCILE_JOB, SESSION.isoformat()), b'{"status": "ok"}'
+        )
         assert guard.read(ON_TIME, store).postclose == "unclean"
 
     @pytest.mark.parametrize(
