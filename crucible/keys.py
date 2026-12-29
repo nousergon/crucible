@@ -694,6 +694,11 @@ def strategy_slots_prefix() -> str:
 #: Slot letters (`u`/`r`/`m`/`s`) and ISO calendar dates both already satisfy
 #: this, so no translation table is needed — only a refusal of anything that
 #: would not.
+#: The trader's day-end reconcile job, as crucible-trader files it — one of
+#: `crucible.models.TRADER_JOB_VALUES`. Its one home: every reader of its
+#: manifests imports it from here.
+TRADER_RECONCILE_JOB = "trader.reconcile"
+
 _DISCRIMINATOR_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 

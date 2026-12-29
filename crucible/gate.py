@@ -109,6 +109,7 @@ from crucible.keys import (
     TRADER_EXECUTION_SHORTFALL_PREFIX,
     TRADER_FIRE_DRILL_SCHEDULE_PREFIX,
     TRADER_FIRE_DRILLS_PREFIX,
+    TRADER_RECONCILE_JOB,
     acceptance_reading_key,
     arena_cycle_key,
     arm_register_key,
@@ -9158,11 +9159,6 @@ def _clause_trader_week_on_v2_champion(store: Store, window: list[dt.date]) -> C
         keys,
     )
 
-
-#: The trader's reconciliation job — one of `crucible.models.TRADER_JOB_VALUES`,
-#: which `tests/test_gate_phase4_trader_clauses.py` asserts, so a rename there
-#: cannot leave this clause reading a prefix no manifest is ever written under.
-TRADER_RECONCILE_JOB = "trader.reconcile"
 
 #: The reconciliation result's schema version, as crucible-trader-PR5 writes it.
 BROKER_RECONCILIATION_SCHEMA_VERSION = "broker_reconciliation.v1"
