@@ -206,11 +206,9 @@ class Dispatcher:
     def __post_init__(self) -> None:
         defaults = {f.name.upper(): f"{f.name.replace('_', '-')}-value" for f in fields(Settings)}
         defaults |= {
-            "NE_ENV": "prod",
             "INSTANCE_TYPES": "r6a.large,r6i.large",
             "STORE_BUCKET": STORE,
             "SF_WATCH_ROUTER_FUNCTION": ROUTER,
-            "LLM_CAP_USD": "crucible-default",
             "TRADER_INSTANCE_PROFILE_ARN": "trader-profile",
             "PAGES_TOPIC_ARN": "arn:aws:sns:region:account:pages",
             "MUTED_TOPIC_ARN": "arn:aws:sns:region:account:muted",
@@ -278,9 +276,6 @@ if command == ["s3", "cp"]:
         sys.stdout.buffer.write(local(source).read_bytes())
     else:
         shutil.copy(local(source), target)
-        later = local(source).with_suffix(".later")  # what the next reader finds
-        if later.exists():
-            later.replace(local(source))
 elif command == ["sns", "publish"]:
     subject = option("--subject")
     if len(subject) > 100 or not subject.isascii() or (box / "sns-refuses").exists():
@@ -436,13 +431,13 @@ class Box:
         self.upload(f"s3://{STORE}/crucible/releases/current", json.dumps({"sha": SHA}))
         self.upload("s3://registry/models.yaml", "")
 
-    def publish_manifest(self, env: str, **facts: object) -> str:
+    def publish_manifest(self, **facts: object) -> str:
         """Name a release manifest as the one in force and return its digest."""
         home = f"s3://{RELEASES}/crucible/releases"
         manifest = {"schema": "release_manifest.v1", "repos": {"crucible": SHA}} | facts
         text = json.dumps(manifest)
         digest = hashlib.sha256(text.encode()).hexdigest()
         self.upload(f"{home}/manifests/{digest}.json", text)
-        pointer = {"schema": "release_manifest_pointer.v1", "env": env, "digest": digest}
-        self.upload(f"{home}/env/{env}/current", json.dumps(pointer))
+        pointer = {"schema": "release_manifest_pointer.v1", "env": "prod", "digest": digest}
+        self.upload(f"{home}/env/prod/current", json.dumps(pointer))
         return digest

@@ -12,12 +12,8 @@ from crucible.dispatcher.context import Context, Settings
 from crucible.dispatcher.contract import (
     DISPATCH_ROOT,
     EXIT_RECORD_SUFFIX,
-    REPLAY_JOB,
     TRADER_JOB_PREFIX,
 )
-
-#: The value of `llm_cap_usd` that leaves crucible's own cap in force.
-DEFAULT_LLM_CAP = "crucible-default"
 
 #: What a relaunch adds to the id of the dispatch it follows, before the attempt's number.
 RELAUNCH_MARK = "-r"
@@ -96,19 +92,9 @@ def start_up_script(settings: Settings, dispatch: Dispatch) -> str:
 
 def _blocks(settings: Settings, dispatch: Dispatch) -> dict[str, str]:
     """The lines only some machines run. An empty block leaves no line behind."""
-    staged = not settings.is_production
-    replay = _replay_universe(settings, dispatch)
-    capped = settings.llm_cap_usd != DEFAULT_LLM_CAP
     synthetic = _synthetic_tag(dispatch.args)
     return {
         "job_failed_metric": _read(f"job_failed_metric{'_synthetic' if synthetic else ''}"),
-        "replay_store": (
-            "export CRUCIBLE_REPLAY_STORE=s3://@@{store_bucket}/crucible-replay\n" if replay else ""
-        ),
-        "llm_cap": "export CRUCIBLE_LLM_CAP_USD=@@{llm_cap_usd}\n" if capped else "",
-        "environment_name": "export NE_ENV=@@{ne_env}\n" if staged else "",
-        "crucible_release": _read("release_candidate" if staged else "release_current"),
-        "candidate_confirmed": _read("release_candidate_confirmed") if staged else "",
         "trader_wheel": _read("trader_wheel") if dispatch.for_trader else "",
     }
 
@@ -126,7 +112,6 @@ def _values(settings: Settings, dispatch: Dispatch) -> dict[str, str]:
             f"s3://{settings.store_bucket}/{dispatch.record_stem}{EXIT_RECORD_SUFFIX}"
         ),
         "synthetic_tag": _synthetic_tag(dispatch.args),
-        "job_universe_uri": _replay_universe(settings, dispatch) or settings.universe_uri,
         "job_command": f"/opt/crucible/bin/{command}",
         # The store that owns the release manifest also owns the wheels it names.
         "release_store": settings.release_pointer_uri.rsplit("/releases/env/", 1)[0],
@@ -138,10 +123,6 @@ def _values(settings: Settings, dispatch: Dispatch) -> dict[str, str]:
             else f"{settings.aws_lambda_function_name} re-dispatches it once, on demand"
         ),
     }
-
-
-def _replay_universe(settings: Settings, dispatch: Dispatch) -> str:
-    return settings.replay_universe_uri if dispatch.job == REPLAY_JOB else ""
 
 
 def _synthetic_tag(args: str) -> str:

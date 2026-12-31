@@ -18,8 +18,6 @@ from crucible.dispatcher.aws import (
     S3Client,
 )
 
-PRODUCTION = "prod"
-
 #: New York's offset from UTC in winter. In summer a date taken with it is a day behind for one hour
 #: a night, when no session runs.
 NEW_YORK_OFFSET = dt.timedelta(hours=-5)
@@ -37,7 +35,6 @@ class Settings:
     instance_types: str
     trader_instance_profile_arn: str
     metric_namespace: str
-    ne_env: str
     store_bucket: str
     data_bucket: str
     universe_uri: str
@@ -50,39 +47,27 @@ class Settings:
     muted_topic_arn: str
     job_region: str
     liquidity_floor_usd: str
-    llm_cap_usd: str
     gitleaks_version: str
     gitleaks_sha256: str
     router_edge_url: str
     router_consumer_secret_name: str
-    #: Only outside production: production's history is read for the days before this date.
-    read_through_before: str = ""
-    #: Only where the full-universe replay is offered.
-    replay_universe_uri: str = ""
     #: Only where failures wake the fixer; empty switches that off.
     sf_watch_router_function: str = ""
 
     @classmethod
     def from_environment(cls, environment: Mapping[str, str]) -> "Settings":
-        settings = cls(
+        return cls(
             **{
                 field.name: environment[field.name.upper()]
                 for field in fields(cls)
                 if field.default is MISSING or field.name.upper() in environment
             }
         )
-        if not (settings.is_production or settings.read_through_before):
-            raise RuntimeError("READ_THROUGH_BEFORE must be set outside production")
-        return settings
 
     @property
     def candidate_types(self) -> list[str]:
         """The instance types a job may run on. The first is the one bought on demand."""
         return self.instance_types.split(",")
-
-    @property
-    def is_production(self) -> bool:
-        return self.ne_env == PRODUCTION
 
 
 def _client(service: str) -> object:

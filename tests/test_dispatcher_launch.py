@@ -121,14 +121,6 @@ def test_a_job_runs_under_the_wrong_role(
 
 
 def test_user_data_is_over_the_size_ec2_takes(dispatcher) -> None:
-    dispatcher.use(NE_ENV="staging")
     args = "--fault-capability-class chaos_probe --run-mode replay " + "--date 2026-12-18 " * 50
     started = dispatcher.start("trader.session", args, market="on-demand")
     assert len(dispatcher.aws.user_data(started["instance_id"]).encode()) < 16_384
-
-
-def test_staging_reads_productions_history_without_an_end(dispatcher) -> None:
-    dispatcher.use(NE_ENV="staging", READ_THROUGH_BEFORE="")
-    with pytest.raises(RuntimeError, match="READ_THROUGH_BEFORE"):
-        dispatcher.start("data.heal", market="on-demand")
-    assert dispatcher.aws.machines == {}
