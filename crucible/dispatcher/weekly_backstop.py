@@ -22,12 +22,15 @@ MAX_REASON = 2000
 def redrive_failed_week(context: Context, requested_by: str | None) -> dict[str, object] | None:
     """Relaunch the latest week when it reads failed. Nothing for any other request.
 
-    The machine's own lease makes a duplicate launch harmless.
+    The machine's own lease makes a duplicate launch harmless. Raises when the week cannot be read:
+    the function's error alarm then pages, where a quiet answer would leave a failed week waiting.
     """
     carrier = CARRIERS.get(requested_by or "")
     if carrier is None:
         return None
-    day, status, reason = latest_weekly_run(context)
+    day, status, reason, unread = latest_weekly_run(context)
+    if unread:
+        raise RuntimeError(f"the weekly backstop does not know if the week is done: {unread}")
     if status != "failed":
         return {"week": day, "backstop": f"arc reads {status!r}"}
     folder = f"{BACKSTOP_ROOT}{day}/"

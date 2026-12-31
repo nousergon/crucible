@@ -51,6 +51,8 @@ def test_a_job_the_dispatcher_treats_apart_was_renamed_or_added() -> None:
 def test_the_zip_lacks_a_file_or_imports_something_lambda_does_not_have(tmp_path: Path) -> None:
     shutil.copytree(CRUCIBLE / "dispatcher", tmp_path / "crucible/dispatcher")
     (tmp_path / "boto3.py").write_text("")
+    (tmp_path / "botocore").mkdir()
+    (tmp_path / "botocore/exceptions.py").write_text("class ClientError(Exception): ...")
     program = f"""
 import sys
 sys.path.insert(0, {str(tmp_path)!r})

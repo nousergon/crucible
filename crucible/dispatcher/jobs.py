@@ -1,6 +1,6 @@
 """Start one requested job."""
 
-import os
+import hashlib
 from typing import Literal, NotRequired, TypedDict
 
 from crucible.dispatcher.bootstrap import Attempt, Dispatch
@@ -9,6 +9,7 @@ from crucible.dispatcher.contract import WEEKLY_JOB
 from crucible.dispatcher.launch import (
     Machine,
     NoSpotCapacityError,
+    already_launched,
     launch_on_demand,
     launch_on_spot,
     record_dispatch,
@@ -35,7 +36,8 @@ def start_job(context: Context, request: JobRequest) -> dict[str, object]:
     """Start the job on one machine and record it, or say why nothing was started.
 
     Raises when the machine or its record fails: an error that was only logged would make a missed
-    job look like one that was never due.
+    job look like one that was never due. Lambda then delivers the request again, which finds the
+    machine the first delivery started and finishes the rest.
     """
     job, market = request["job"], request.get("market")
     if market not in (None, "on-demand"):
@@ -44,9 +46,14 @@ def start_job(context: Context, request: JobRequest) -> dict[str, object]:
     if week == "ok" or (request.get("only_if_failed") and week != "failed"):
         return {"instance_id": None, "job": job, "skipped": f"weekly arc reads {week!r}"}
 
-    dispatch = Dispatch(job, request.get("args", ""), os.urandom(16).hex(), [FIRST_ATTEMPT])
+    dispatch = Dispatch(
+        job, request.get("args", ""), _dispatch_id(context.request_id, job), [FIRST_ATTEMPT]
+    )
     requested_by = request.get("requested_by")
-    if market is None:
+    if machine := already_launched(context, dispatch):
+        print(f"{job} {dispatch.dispatch_id}: {machine.instance_id} came of an earlier delivery")
+        record_dispatch(context, dispatch, machine, requested_by=requested_by)
+    elif market is None:
         with template_version(context, dispatch) as version:
             machine = _launch_spot_first(context, dispatch, version)
             record_dispatch(context, dispatch, machine, requested_by=requested_by)
@@ -58,6 +65,15 @@ def start_job(context: Context, request: JobRequest) -> dict[str, object]:
         "job": job,
         "dispatch_id": dispatch.dispatch_id,
     }
+
+
+def _dispatch_id(request_id: str, job: str) -> str:
+    """One id per request and job: a request may also start the week again.
+
+    Never per job and day: the evening schedules, the weekly backstop and the fixer start a job
+    again on the same day on purpose, and the machine's own lease decides what is left to do.
+    """
+    return hashlib.sha256(f"{request_id}|{job}".encode()).hexdigest()[:32]
 
 
 def _launch_spot_first(context: Context, dispatch: Dispatch, version: str) -> Machine:

@@ -9,6 +9,9 @@ from functools import cached_property
 from typing import cast
 
 import boto3  # pyright: ignore[reportMissingTypeStubs] - boto3 ships no types
+from botocore.exceptions import (  # pyright: ignore[reportMissingTypeStubs] - as above
+    ClientError,
+)
 
 from crucible.dispatcher.aws import (
     CloudWatchClient,
@@ -16,6 +19,7 @@ from crucible.dispatcher.aws import (
     LambdaClient,
     ListedObject,
     S3Client,
+    SnsClient,
 )
 
 PRODUCTION = "prod"
@@ -90,10 +94,14 @@ def _client(service: str) -> object:
 
 
 class Context:
-    """The settings, and each AWS client made on first use."""
+    """The settings, the invocation's id, and each AWS client made on first use.
 
-    def __init__(self, settings: Settings) -> None:
+    Lambda gives the retries of a failed invocation the same `request_id`.
+    """
+
+    def __init__(self, settings: Settings, request_id: str) -> None:
         self.settings = settings
+        self.request_id = request_id
 
     @cached_property
     def ec2(self) -> Ec2Client:
@@ -110,6 +118,10 @@ class Context:
     @cached_property
     def functions(self) -> LambdaClient:
         return cast("LambdaClient", _client("lambda"))
+
+    @cached_property
+    def topics(self) -> SnsClient:
+        return cast("SnsClient", _client("sns"))
 
     def now(self) -> dt.datetime:
         return dt.datetime.now(dt.UTC)
@@ -128,6 +140,26 @@ class Context:
     ) -> None:
         self.write_text(name, json.dumps(document, sort_keys=sort_keys), "application/json")
 
+    def created_document(self, name: str, document: Mapping[str, object]) -> bool:
+        """Write a document that must not exist yet. False when another invocation wrote it first.
+
+        Of two writers at once S3 lets exactly one win.
+        """
+        try:
+            self.s3.put_object(
+                Bucket=self.settings.store_bucket,
+                Key=name,
+                Body=json.dumps(document).encode("utf-8"),
+                ContentType="application/json",
+                IfNoneMatch="*",
+            )
+        except ClientError as error:
+            answer = cast("dict[str, dict[str, str]]", error.response)
+            if answer["Error"]["Code"] != "PreconditionFailed":
+                raise
+            return False
+        return True
+
     def write_text(self, name: str, text: str, content_type: str) -> None:
         self.s3.put_object(
             Bucket=self.settings.store_bucket,
@@ -145,5 +177,5 @@ class Context:
         return found.get("Contents", [])
 
 
-def current_context() -> Context:
-    return Context(Settings.from_environment(os.environ))
+def current_context(request_id: str) -> Context:
+    return Context(Settings.from_environment(os.environ), request_id)

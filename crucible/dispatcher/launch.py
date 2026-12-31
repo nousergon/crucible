@@ -45,6 +45,20 @@ class Machine:
     placed: dict[str, str]
 
 
+def already_launched(context: Context, dispatch: Dispatch) -> Machine | None:
+    """The machine an earlier delivery of the same request started, in whatever state it is now.
+
+    EC2 is asked, not the store: the delivery may have failed before it wrote its record.
+    """
+    found = context.ec2.describe_instances(
+        Filters=[{"Name": f"tag:{DISPATCH_ID_TAG}", "Values": [dispatch.dispatch_id]}]
+    )
+    for reservation in found["Reservations"]:
+        for instance in reservation["Instances"]:
+            return Machine(instance["InstanceId"], _place(instance))
+    return None
+
+
 def launch_on_spot(context: Context, dispatch: Dispatch, version: str) -> Machine:
     """Ask for one machine in the best pool of every candidate type in every default subnet.
 
@@ -109,7 +123,7 @@ def launch_on_demand(
         UserData=publish_and_stub(context, dispatch),
     )
     started = result["Instances"][0]
-    return Machine(started["InstanceId"], _on_demand_place(started))
+    return Machine(started["InstanceId"], _place(started))
 
 
 @contextmanager
@@ -245,9 +259,9 @@ def _spot_place(started: FleetInstances) -> dict[str, str]:
     )
 
 
-def _on_demand_place(started: Instance) -> dict[str, str]:
+def _place(started: Instance) -> dict[str, str]:
     return _known(
-        market="on-demand",
+        market=started.get("InstanceLifecycle", "on-demand"),
         instance_type=started.get("InstanceType"),
         subnet_id=started.get("SubnetId"),
         availability_zone=started.get("Placement", {}).get("AvailabilityZone"),

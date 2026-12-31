@@ -35,6 +35,17 @@ def test_an_unreadable_week_is_never_run(dispatcher) -> None:
     assert dispatcher.start("weekly", "--skip-if-ok")["instance_id"]
 
 
+@pytest.mark.parametrize("refused", ["get_object", "list_objects_v2"])
+def test_an_unreadable_failed_week_is_passed_over_in_silence(dispatcher, refused: str) -> None:
+    _file_run(dispatcher, THURSDAY, {"status": "ok"})
+    _file_run(dispatcher, FRIDAY, FAILED)
+    dispatcher.aws.refused = {refused}
+    with pytest.raises(RuntimeError, match=f"{FRIDAY}/run.json unread"):
+        dispatcher.start("data.daily", requested_by="schedule:data-daily")
+    # The day's own job did start.
+    assert len(dispatcher.aws.machines) == 1
+
+
 def test_a_rerun_for_a_failed_week_starts_a_week_that_has_not_failed(dispatcher) -> None:
     answer = dispatcher.start("weekly", "--skip-if-ok", only_if_failed=True)
     assert answer["skipped"] == "weekly arc reads None"

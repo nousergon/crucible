@@ -93,6 +93,29 @@ def test_a_started_job_without_a_record_looks_like_one_never_due(dispatcher) -> 
         dispatcher.start("data.heal")
 
 
+def test_lambdas_retry_of_a_late_error_starts_a_second_machine(dispatcher) -> None:
+    request = {"job": "heartbeat", "requested_by": "schedule:heartbeat"}
+    put, dispatcher.aws.put_object = dispatcher.aws.put_object, _refuse_the_dispatch_record
+    with pytest.raises(PermissionError):
+        dispatcher.send(request, "request-1")
+    dispatcher.aws.put_object = put
+    retried = dispatcher.send(request, "request-1")
+    assert list(dispatcher.aws.machines) == [retried["instance_id"]]
+    assert _record(dispatcher, retried)["placed"]["market"] == "spot"
+
+
+def _refuse_the_dispatch_record(request: dict) -> dict:
+    if request["Key"].endswith(".json"):
+        raise PermissionError(request["Key"])
+    return {}
+
+
+def test_a_second_request_for_the_same_job_and_day_is_swallowed(dispatcher) -> None:
+    for _ in range(2):
+        dispatcher.start("data.daily", "--skip-if-ok")
+    assert len(dispatcher.aws.machines) == 2
+
+
 def test_a_job_that_must_outlive_spot_gets_spot(dispatcher) -> None:
     dispatcher.start("migrate.history", market="on-demand")
     assert dispatcher.aws.requests("create_fleet") == []
