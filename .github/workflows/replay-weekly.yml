@@ -1,0 +1,58 @@
+name: Weekly trial
+
+# Friday's trial of Saturday's weekly run: the code on main replays the last one
+# from a read-only copy of production (`crucible.replay_gate`). A red run leaves the
+# evening to fix it. It replaces nothing on Saturday and holds nothing back.
+
+on:
+  schedule:
+    - cron: "17 18 * * 5"   # GitHub starts it up to some hours late; Saturday's run is at 12:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: replay-weekly
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    name: replay the last weekly run
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      id-token: write   # OIDC only, for a role that can only read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+
+      - name: Install
+        run: uv sync --frozen --extra arcticdb
+
+      - name: Mask the account id in this public log
+        run: echo "::add-mask::${{ vars.AWS_ACCOUNT_ID }}"
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/${{ vars.CRUCIBLE_ROLE_PREFIX }}-replay
+          aws-region: us-east-1
+          role-duration-seconds: 14400
+
+      # Prints the checks and nothing else: the jobs' own output stays on the runner.
+      - name: Replay
+        run: uv run --frozen python -m crucible.replay_gate --weekly --source "$STORE_URI" --release "$GITHUB_SHA" --folder "$RUNNER_TEMP/replay"
+        env:
+          STORE_URI: ${{ vars.CRUCIBLE_STORE_URI }}
+          CRUCIBLE_ARCTIC_BUCKET: ${{ vars.CRUCIBLE_ARCTIC_BUCKET }}
+          CRUCIBLE_LIQUIDITY_FLOOR_USD: ${{ vars.CRUCIBLE_LIQUIDITY_FLOOR_USD }}
+
+  notify-main-failure:
+    needs: [replay]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (failure() || contains(needs.*.result, 'cancelled')) }}
+    uses: nousergon/nousergon-lib/.github/workflows/notify-ci-failure.yml@242fc621cb28b1f310ea67ae8c3db78f1b6479a8
+    secrets: inherit
