@@ -231,6 +231,28 @@ class FeatureSpec:
             "market_wide": self.market_wide,
         }
 
+    @classmethod
+    def from_dict(cls, raw: dict[str, JsonValue]) -> FeatureSpec:
+        """The inverse of :meth:`to_dict`, for a registry document read back.
+
+        `market_wide` and `economic_window_trading_days` may be absent from a
+        document written before they existed (see :meth:`to_dict`); neither is
+        hashed, so a spec rebuilt without them still hashes to its own version.
+        """
+        window = raw.get("window_trading_days")
+        economic = raw.get("economic_window_trading_days")
+        return cls(
+            name=str(raw["name"]),
+            unit=str(raw["unit"]),
+            expression=str(raw["expression"]),
+            description=str(raw["description"]),
+            inputs=tuple(str(i) for i in cast(list[JsonValue], raw["inputs"])),
+            market_wide=bool(raw.get("market_wide", False)),
+            window_trading_days=None if window is None else int(cast(int, window)),
+            economic_window_trading_days=None if economic is None else int(cast(int, economic)),
+            cross_sectional=bool(raw.get("cross_sectional", False)),
+        )
+
 
 #: The phase-1 catalogue. Deliberately small: every column here is consumed
 #: by a registered U or R arm, and a feature nothing reads is a column that
