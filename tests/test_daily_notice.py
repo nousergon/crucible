@@ -204,6 +204,11 @@ class TestPnlLine:
         line = pnl_line(self._reconcile(_metric(PNL_METRIC, value=10239.0)))
         assert line == "P&L: +$10,239.00 (ledger)."
 
+    def test_the_figure_names_the_span_it_covers(self) -> None:
+        # The figure is usually the session before this one's, not this one's.
+        row = _metric(PNL_METRIC, value=-52.5, status_reason="2026-12-29 to 2026-12-30")
+        assert pnl_line(self._reconcile(row)) == "P&L 2026-12-29 to 2026-12-30: -$52.50 (ledger)."
+
     def test_an_unknown_day_is_never_zero(self) -> None:
         row = _metric(PNL_METRIC, "UNREPORTED", value=None, status_reason="no settled close")
         assert pnl_line(self._reconcile(row)) == "P&L: unknown (no settled close)."

@@ -171,7 +171,11 @@ def pnl_line(reconcile: RunReading) -> str | None:
         reason = str(row.get("status_reason") or "no reason recorded").strip()
         return f"P&L: unknown ({reason[:80]})."
     sign = "-" if value < 0 else "+"
-    return f"P&L: {sign}${abs(value):,.2f} (ledger)."
+    # The trader records the newest day its ledger can value, usually the
+    # session before this one (its closes arrive after the reconcile), and
+    # names that span in the reason; say which day the figure is for.
+    span = str(row.get("status_reason") or "").strip()
+    return f"P&L{f' {span[:40]}' if span else ''}: {sign}${abs(value):,.2f} (ledger)."
 
 
 def render_notice(trading_day: str, readings: Sequence[RunReading]) -> str:
